@@ -204,8 +204,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 return DefWindowProcW(h, m, w, l);
             }
-            // ABN_FULLSCREENAPP and friends: look at the windows again.
-            STRIP => push(Ev::Shell(4, 0)),
+            // ABN_FULLSCREENAPP (2): look at the windows again; ignore ABN_POSCHANGED (1) so
+            // our own work-area updates do not bounce back into Shell/raise loops.
+            STRIP if w.0 == 2 => push(Ev::Shell(4, 0)),
+            STRIP => {}
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),

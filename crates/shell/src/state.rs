@@ -34,7 +34,6 @@ pub enum WallTab {
 pub enum WallCmd {
     Pause,
     Play,
-    Next,
     Open,
 }
 
@@ -249,6 +248,8 @@ pub enum Act {
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
+    /// Download, verify, and install the newest release from GitHub.
+    InstallUpdate,
     ColorPicker,
     /// Confirms enabling Liquid Glass after the resource warning.
     EnableGlass,
@@ -325,6 +326,7 @@ pub enum Stage {
     #[default]
     Rest,
     Looking,
+    Downloading(f32),
     Failed(String),
 }
 impl Update {
@@ -333,7 +335,7 @@ impl Update {
         self.release.as_ref().filter(|r| r.version > Version::own())
     }
     pub fn busy(&self) -> bool {
-        self.stage == Stage::Looking
+        matches!(self.stage, Stage::Looking | Stage::Downloading(_))
     }
 }
 

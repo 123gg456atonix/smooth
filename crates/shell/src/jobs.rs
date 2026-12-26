@@ -61,6 +61,8 @@ pub enum Msg {
     Mouse(Option<os::mouse::Mouse>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
+    UpdateProgress(f32),
+    UpdateReady(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, blurred ones for glass, and sharper unblurred ones for Liquid Glass, by screen.

@@ -1,4 +1,4 @@
-//! A new version: what is new in it. Report only; nothing is downloaded or installed from here.
+//! A new version: release notes, download, SHA-256 verification, and handover.
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
@@ -60,6 +60,7 @@ pub fn draw(ui: &mut Ui) {
     let shown = u.release.as_ref().map_or(own, |r| r.version);
     ui.text(&format!("{} {shown}", smooth_core::APP), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     let sub = match (&u.stage, newer) {
+        (Stage::Downloading(p), _) => format!("Downloading… {}%", (*p * 100.0).round() as i32),
         (_, true) => tr("You have {}").replace("{}", &own.to_string()),
         (Stage::Looking, _) => tr("Looking for a new version…").into(),
         _ => tr("This is the newest version").into(),
@@ -68,6 +69,12 @@ pub fn draw(ui: &mut Ui) {
 
     let mut foot = a.cut_bottom(FOOT);
     a.cut_bottom(18.0);
+    if let Stage::Downloading(p) = &u.stage {
+        let bar = a.cut_bottom(6.0);
+        ui.p.fill(bar, 3.0, c.track);
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * p.clamp(0.0, 1.0)).max(6.0), bar.h), 3.0, c.accent);
+        a.cut_bottom(8.0);
+    }
     if let Stage::Failed(e) = &u.stage {
         let r = a.cut_bottom(trouble(st, ui.p.shared()));
         ui.para(e, rect(r.x, r.y + 16.0, r.w, r.h - 16.0), 12.5, c.bad);
@@ -92,9 +99,11 @@ pub fn draw(ui: &mut Ui) {
         ui.button(foot.cut_right(w), None, label, kind, act);
         foot.cut_right(6.0);
     };
-    if newer {
-        // Report only: no download or install button in this build.
-        last(tr("Close"), Kind::Primary, Act::Close);
+    if matches!(u.stage, Stage::Downloading(_)) {
+        last(tr("Close"), Kind::Normal, Act::Close);
+    } else if newer {
+        last("Download & install", Kind::Primary, Act::InstallUpdate);
+        last(tr("Close"), Kind::Quiet, Act::Close);
     } else {
         last(tr("Close"), Kind::Normal, Act::Close);
     }

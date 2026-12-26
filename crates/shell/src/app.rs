@@ -83,6 +83,15 @@ pub enum Tick {
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
+    /// Check whether a tray app's context menu is still open.
+    TrayMenu,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TrayMenu {
+    pub pid: u32,
+    pub since: Instant,
+    pub seen: bool,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -191,6 +200,9 @@ pub struct App {
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
+    /// Set briefly after right-clicking a tray icon so Smooth neither slams Quick Settings
+    /// shut nor calls `SetWindowPos(HWND_TOPMOST)` over the app's popup menu.
+    pub tray_menu: Option<TrayMenu>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
@@ -294,6 +306,7 @@ impl App {
             said: (String::new(), Instant::now()),
             failed: 0,
             tray_click: None,
+            tray_menu: None,
             starting: vec![],
             switch_all: vec![],
             pasting: None,
@@ -581,9 +594,12 @@ impl App {
             Tick::Cover => {
                 taskbar::cover();
                 let c = &self.st.cfg;
-                if c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial {
+                if c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial && !self.game {
                     let top = c.bar.edge == Edge::Top;
                     let missing = self.screens.iter().any(|s| {
+                        if self.covered.contains(&s.m.id) {
+                            return false;
+                        }
                         let h = (crate::layout::STRIP * s.scale).round() as i32;
                         !taskbar::work_area_reserved(&s.m, top, h)
                     });
@@ -714,6 +730,25 @@ impl App {
                 self.after(Tick::Trim, 30_000);
             }
             Tick::TrayClick => self.tray_click = None,
+            Tick::TrayMenu => {
+                let Some(mut g) = self.tray_menu else { return };
+                let menu_up = wins::popup_menu_open();
+                let fg_owner = g.pid != 0 && wins::foreground_pid() == g.pid;
+                if menu_up || fg_owner {
+                    g.seen = true;
+                }
+                let elapsed = g.since.elapsed();
+                let done = elapsed >= Duration::from_secs(30) || (!menu_up && !fg_owner && (g.seen || elapsed >= Duration::from_millis(1200)));
+                if done {
+                    self.tray_menu = None;
+                    if !self.active {
+                        self.close(false);
+                    }
+                } else {
+                    self.tray_menu = Some(g);
+                    self.after(Tick::TrayMenu, 180);
+                }
+            }
         }
     }
 
@@ -726,10 +761,14 @@ impl App {
                     return;
                 }
                 self.active = on;
-                // Clicking anywhere else closes what is open.
-                if !on && !self.soft && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
+                if on && self.tray_menu.take().is_some() {
+                    self.cancel(Tick::TrayMenu);
+                }
+                // Clicking anywhere else closes what is open (except while a tray app's menu is up).
+                let hold_for_tray = self.tray_menu.is_some();
+                if !on && !self.soft && !hold_for_tray && self.shown.panel.is_some() && !matches!(self.panel(), Some(What::Switcher | What::Welcome(_))) {
                     self.close(false);
-                } else if !on {
+                } else if !on && !hold_for_tray {
                     self.close_menu();
                 }
             }
@@ -756,7 +795,11 @@ impl App {
                         self.wallpaper();
                     }
                 }
-                self.after(Tick::Display, 400);
+                // Ignore SPI_SETWORKAREA (0x2F) and wallpaper changes (0x14) so our own work-area
+                // updates never bounce back into Tick::Display / reserve loops.
+                if !matches!(what, 0x14 | 0x2F) {
+                    self.after(Tick::Display, 400);
+                }
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
@@ -814,8 +857,10 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
-            for s in &self.screens {
-                s.raise();
+            if !self.tray_menu_open() {
+                for s in &self.screens {
+                    s.raise();
+                }
             }
         }
         self.after(Tick::Windows, 40);
@@ -1116,6 +1161,19 @@ impl App {
                 self.limits();
             }
             Msg::Release(a) => self.newest(a),
+            Msg::UpdateProgress(p) => {
+                if matches!(self.st.update.stage, Stage::Downloading(_)) {
+                    self.st.update.stage = Stage::Downloading(p);
+                    self.dirty |= topic::UPDATE;
+                }
+            }
+            Msg::UpdateReady(res) => match res {
+                Ok(()) => self.quit(),
+                Err(e) => {
+                    self.st.update.stage = Stage::Failed(e);
+                    self.dirty |= topic::UPDATE;
+                }
+            },
             Msg::Agents(now) => {
                 if now != st.agents {
                     self.agents(now);
@@ -1267,6 +1325,18 @@ impl App {
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
+        let front = wins::foreground();
+        let on_desktop = wins::is_desktop(front);
+        self.covered = self
+            .screens
+            .iter()
+            .filter(|s| {
+                let desk_here = on_desktop && wins::desktop_covers_monitor(front, s.m.id);
+                let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
+                wins::fullscreen(front) == Some(s.m.id) || (!desk_here && top.is_some_and(|h| !wins::desktop_above(h) && wins::fullscreen(h) == Some(s.m.id)))
+            })
+            .map(|s| s.m.id)
+            .collect();
         self.restyle();
         self.reserve();
         Ok(())
@@ -1341,8 +1411,9 @@ impl App {
     fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let base_on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial && !self.game;
         for s in &mut self.screens {
+            let on = base_on && !self.covered.contains(&s.m.id);
             s.reserve(&self.st, on);
         }
     }
@@ -1482,17 +1553,27 @@ impl App {
         }
         let covered_changed = covered != self.covered;
         self.covered = covered;
+        if covered_changed || game_changed {
+            self.reserve();
+        }
         self.aside();
         // Keep the bar raised above the desktop after Win+D / Show Desktop.
         let entered_desktop = on_desktop && !self.on_desktop;
         self.on_desktop = on_desktop;
-        if on_desktop && (game_changed || covered_changed || entered_desktop) {
+        if on_desktop && (game_changed || covered_changed || entered_desktop) && !self.tray_menu_open() {
             for s in &self.screens {
                 if s.side != Side::Gone && !self.covered.contains(&s.m.id) {
                     s.raise();
                 }
             }
         }
+    }
+    /// Whether a tray icon's right-click context menu is currently opening or visible.
+    fn tray_menu_open(&self) -> bool {
+        wins::popup_menu_open()
+            || self.tray_menu.is_some_and(|g| {
+                g.since.elapsed() < Duration::from_millis(900) || (g.pid != 0 && wins::foreground_pid() == g.pid)
+            })
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
@@ -1946,15 +2027,32 @@ impl App {
             crate::update::look(&self.link);
         }
     }
+    pub fn install_update(&mut self) {
+        if self.st.update.busy() {
+            return;
+        }
+        let Some(r) = self.st.update.newer().cloned() else { return };
+        self.st.update.stage = Stage::Downloading(0.0);
+        self.dirty |= topic::UPDATE;
+        crate::update::install(&self.link, r);
+    }
     fn newest(&mut self, a: Answer) {
         let u = &mut self.st.update;
-        if u.busy() {
+        if matches!(u.stage, Stage::Downloading(_)) {
             return;
         }
         let asked = u.stage == Stage::Looking;
         u.stage = Stage::Rest;
         match a {
-            Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
+            Answer::Newest(r) => {
+                let is_new = r.version > smooth_core::release::Version::own();
+                let ver = r.version.to_string();
+                (u.release, u.looked) = (Some(r), Some(util::local_now()));
+                if is_new && self.memory.tell(smooth_core::release::Version::parse(&ver).unwrap_or_default()) {
+                    let _ = store::save(&crate::update::memory_file(), &self.memory);
+                    self.say_update(&tr("Smooth {} is here").replace("{}", &ver), tr("See what is new"));
+                }
+            }
             Answer::Nothing => u.looked = Some(util::local_now()),
             Answer::Silence => {
                 if asked {
@@ -1962,7 +2060,6 @@ impl App {
                 }
             }
         }
-        let _ = asked;
         self.dirty |= topic::UPDATE;
     }
     /// A timer goes on in the next copy.

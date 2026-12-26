@@ -1,11 +1,10 @@
-//! Looking for a new version, by hand only. Nothing is downloaded or installed from inside this
-//! build: a newer version is integrated by rebasing the fork. The handover below stays so a copy
-//! left by an older build can still put things back.
+//! Looking for, downloading, verifying, and installing new versions from the configured GitHub repo.
 use crate::jobs::{Link, Msg};
 use crate::{guard, win};
-use smooth_core::release::{self, Memory, Release, REPO};
+use smooth_core::i18n::tr;
+use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
 use smooth_core::store;
-use smooth_platform::util::thread;
+use smooth_platform::util::{self, thread};
 use smooth_platform::web;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -61,6 +60,62 @@ pub fn look(link: &Link) {
             Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, Answer::Newest),
             Err(_) => Answer::Silence,
         }));
+    });
+}
+
+/// Download `r`, verify its size and SHA-256 digest, swap `smooth.exe` in place, and launch the
+/// handover helper so the new binary takes over once this copy exits (rolling back if it fails).
+pub fn install(link: &Link, r: Release) {
+    let link = link.clone();
+    thread("update-dl", move || {
+        let total = r.size.max(1) as f32;
+        let mut last_pct = -1i32;
+        let bytes = match web::fetch(&r.url, LARGEST as usize, |got| {
+            let pct = ((got as f32 / total).clamp(0.0, 1.0) * 100.0).round() as i32;
+            if pct != last_pct {
+                last_pct = pct;
+                link.send(Msg::UpdateProgress(pct as f32 / 100.0));
+            }
+        }) {
+            Ok(b) => b,
+            Err(e) if web::missing(&e) => match gh(&["-H", "Accept: application/octet-stream", &r.api]) {
+                Some(b) => b,
+                None => return link.send(Msg::UpdateReady(Err(tr("GitHub does not answer").into()))),
+            },
+            Err(e) => return link.send(Msg::UpdateReady(Err(e.message()))),
+        };
+        if bytes.len() as u64 != r.size || util::sha256(&bytes) != r.sum {
+            return link.send(Msg::UpdateReady(Err(tr("What arrived is not what was published").into())));
+        }
+        let me = exe();
+        let next = new(&me);
+        let prev = old(&me);
+        if let Err(e) = std::fs::write(&next, &bytes) {
+            return link.send(Msg::UpdateReady(Err(e.to_string())));
+        }
+        let _ = std::fs::remove_file(&prev);
+        if let Err(e) = std::fs::rename(&me, &prev) {
+            let _ = std::fs::remove_file(&next);
+            return link.send(Msg::UpdateReady(Err(e.to_string())));
+        }
+        if let Err(e) = std::fs::rename(&next, &me) {
+            let _ = std::fs::rename(&prev, &me);
+            let _ = std::fs::remove_file(&next);
+            return link.send(Msg::UpdateReady(Err(e.to_string())));
+        }
+        let pid = std::process::id().to_string();
+        let ver = r.version.to_string();
+        let spawned = Command::new(&prev)
+            .args(["--handover", &pid, &ver])
+            .creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0)
+            .spawn();
+        if let Err(e) = spawned {
+            let _ = std::fs::rename(&me, &next);
+            let _ = std::fs::rename(&prev, &me);
+            let _ = std::fs::remove_file(&next);
+            return link.send(Msg::UpdateReady(Err(e.to_string())));
+        }
+        link.send(Msg::UpdateReady(Ok(())));
     });
 }
 

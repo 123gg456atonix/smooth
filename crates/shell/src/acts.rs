@@ -348,7 +348,13 @@ impl App {
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
-            Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::TrayMenu(i) => {
+                if let Some(t) = self.st.tray.get(i) {
+                    self.tray_menu = Some(crate::app::TrayMenu { pid: tray::owner_pid(t), since: Instant::now(), seen: false });
+                    self.after(Tick::TrayMenu, 150);
+                }
+                self.tray_icon(i, at, tray::Click::Right);
+            }
 
             Act::Wallpaper(p) => {
                 if smooth_core::wallpaper_engine::is_project(&p) && smooth_platform::wallpaper_engine::is_elevated_mismatch() {
@@ -392,19 +398,6 @@ impl App {
                     util::thread("we play", || {
                         smooth_platform::wallpaper_engine::control("play");
                     });
-                }
-                WallCmd::Next => {
-                    let single = self.screens.len() <= 1;
-                    let idx = (!single)
-                        .then(|| self.shown.panel.as_ref().map(|x| x.monitor))
-                        .flatten()
-                        .and_then(|m| self.screens.iter().position(|s| s.m.id == m))
-                        .map(|i| i as u32);
-                    util::thread("we next", move || {
-                        smooth_platform::wallpaper_engine::next_wallpaper(idx);
-                    });
-                    self.after(Tick::Wallpaper, 400);
-                    jobs::wallpapers(&self.link);
                 }
                 WallCmd::Open => {
                     self.expect();
@@ -463,6 +456,7 @@ impl App {
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
             Act::LookForUpdate => self.look_for_update(),
+            Act::InstallUpdate => self.install_update(),
             Act::RunDialog => {
                 self.close(false);
                 util::run_dialog();

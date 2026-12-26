@@ -186,6 +186,7 @@ pub fn settle() {
 pub struct Strip {
     hwnd: isize,
     mon: Option<crate::util::Monitor>,
+    last: Option<(i32, i32, i32, i32, bool, i32)>,
 }
 impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
@@ -194,9 +195,14 @@ impl Strip {
             d.uCallbackMessage = message;
             unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
         });
-        Strip { hwnd, mon: None }
+        Strip { hwnd, mon: None, last: None }
     }
     pub fn set(&mut self, m: &crate::util::Monitor, top: bool, height: i32) {
+        let key = (m.x, m.y, m.w, m.h, top, height);
+        if self.last == Some(key) && work_area_reserved(m, top, height) {
+            return;
+        }
+        self.last = Some(key);
         self.mon = Some(m.clone());
         let (from, to) = if top { (m.y, m.y + height) } else { (m.y + m.h - height, m.y + m.h) };
         let edge = if top { ABE_TOP } else { ABE_BOTTOM };
@@ -206,8 +212,8 @@ impl Strip {
             send_out(strip);
             // When Smooth runs elevated (Administrator), Explorer may ignore or reject the
             // AppBar `ABM_SETPOS` IPC, leaving `rcWork == rcMonitor` so maximized windows cover
-            // the taskbar. Fall back to setting the monitor's work area directly.
-            if !work_area_reserved(&mc, top, height) {
+            // the taskbar. Fall back to setting the primary monitor's work area directly.
+            if mc.primary && !work_area_reserved(&mc, top, height) {
                 apply_work_area(&mc, top, height);
             }
         });
@@ -231,7 +237,7 @@ impl Drop for Strip {
 static WORK_AREA_SET: AtomicBool = AtomicBool::new(false);
 
 fn apply_work_area(m: &crate::util::Monitor, top: bool, height: i32) {
-    if height <= 0 || height >= m.h / 2 {
+    if !m.primary || height <= 0 || height >= m.h / 2 {
         return;
     }
     let mut r = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
@@ -241,6 +247,11 @@ fn apply_work_area(m: &crate::util::Monitor, top: bool, height: i32) {
         r.bottom -= height;
     }
     unsafe {
+        let hm = MonitorFromPoint(POINT { x: m.x + m.w / 2, y: m.y + m.h / 2 }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(hm, &mut info).as_bool() && info.rcWork == r {
+            return;
+        }
         if SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut _ as _), SPIF_SENDCHANGE).is_ok() {
             WORK_AREA_SET.store(true, SeqCst);
         }
