@@ -3,6 +3,26 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.4.2
+
+### New
+
+- Liquid Glass appearance mode (D3D11 HLSL) with bevel refraction, depth, dispersion, linear zero-tint frost, directional light, splay, and border controls, plus a GPU resource warning and collapsible options.
+- Option in *Settings → General → Windows* to switch from Liquid Glass to Blur and prune unused memory automatically while a game or full-screen app is active.
+- Wallpaper Engine integration with active/recent items, Pause/Play and Open Wallpaper Engine controls, and direct CLI switching.
+- Local Spotify integration with Prefer Spotify, green fallback accent, clickable album cover, and Shuffle/Repeat controls.
+- Custom Smooth logo upload, backdrop shadow controls, and Bubbly / macOS / Windows press animation styles.
+- Working in-app updater pointing at `123gg456atonix/smooth` with download progress, SHA-256 verification, and safe handover/rollback.
+
+### Fixed
+
+- Right-click menus on background tray icons now stay open instead of closing or slipping behind Smooth.
+- Fixed the taskbar space repeatedly hiding and unhiding when starting Smooth while another app is maximized or full-screen.
+- Alt+Tab previews now appear immediately over full-screen games without flashing the wallpaper behind empty tiles.
+- Smooth stays visible in screenshots (`Win+Shift+S`, PrintScreen, OBS) when using Live Liquid Glass via the Windows Magnification API.
+- Elevated autostart uses Task Scheduler (`HighestAvailable`) so Windows starts Smooth without a UAC prompt, and keeps the bar visible after `Win+D`.
+- Removed the extra `Next` button from the Wallpaper Engine menu.
+
 ## 0.4.1
 
 ### Fixed
