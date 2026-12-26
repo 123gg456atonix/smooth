@@ -69,13 +69,16 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    Widgets,
+    /// Ask the mouse dongle how much charge is left.
+    Mouse,
     Agents,
-    /// Is there a new version?
-    Update,
     /// What an update has left behind can go.
     Clean,
     Save,
     Restyle,
+    Wallpaper,
+    Glass,
     Display,
     Trim,
     /// The second click of a double click on a tray icon did not come.
@@ -86,9 +89,6 @@ pub enum Tick {
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
-/// How often to look for a new version, in milliseconds.
-const LOOK: u64 = 6 * 60 * 60_000;
-
 /// What must be written to disk.
 #[derive(Default)]
 pub struct Unsaved {
@@ -97,6 +97,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub wallpapers: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -148,6 +149,7 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    raw_walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -158,6 +160,8 @@ pub struct App {
     pub pointer: Option<(isize, f32, f32)>,
     /// Where the last event had it, on the desktop.
     pub last: (i32, i32),
+    /// Cursor position when the switcher opened; hover selection waits until it moves.
+    pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
     pub grab: crate::input::Grab,
@@ -224,11 +228,13 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
+        st.accent = util::system_accent().unwrap_or(st.accent);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
+        st.wall_recent = store::load(&file("wallpapers.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -258,11 +264,13 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            raw_walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
             pointer: None,
             last: (0, 0),
+            switch_cursor: None,
             turned: 0,
             grab: crate::input::Grab::None,
             focus_tray: false,
@@ -305,13 +313,18 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        os::wallpaper_engine::watch(a.link.post(|()| Msg::WallpaperChanged));
         a.refresh_apps();
         a.wallpaper();
+        if a.st.cfg.look.material == smooth_core::config::Material::Glass && a.st.cfg.look.glass != Glass::Solid {
+            a.after(Tick::Glass, 16);
+        }
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        a.after(Tick::Trim, 30_000);
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -395,10 +408,16 @@ impl App {
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
+        let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
+            failed.extend(s.failed_thumbs().iter().copied());
+        }
+        if *self.st.thumb_failed.borrow() != failed {
+            *self.st.thumb_failed.borrow_mut() = failed;
+            self.dirty |= topic::VIEW;
         }
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
@@ -470,12 +489,13 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if playing && (home || self.st.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty())) {
+            // One repaint a second, only while a song and its words are up.
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until), self.st.device.as_ref().map(|d| d.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -507,7 +527,7 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                self.dirty |= topic::TIMER | topic::MEDIA;
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -521,6 +541,9 @@ impl App {
                 let now = Instant::now();
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
+                }
+                if self.st.device.as_ref().is_some_and(|d| d.until <= now) {
+                    self.st.device = None;
                 }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
@@ -551,7 +574,20 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover(),
+            Tick::Cover => {
+                taskbar::cover();
+                let c = &self.st.cfg;
+                if c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial {
+                    let top = c.bar.edge == Edge::Top;
+                    let missing = self.screens.iter().any(|s| {
+                        let h = (crate::layout::STRIP * s.scale).round() as i32;
+                        !taskbar::work_area_reserved(&s.m, top, h)
+                    });
+                    if missing {
+                        self.reserve();
+                    }
+                }
+            }
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -614,6 +650,20 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
+            Tick::Widgets => {
+                let wanted = self.st.cfg.bar.order.contains(&Island::Custom) || matches!(self.panel(), Some(What::Widget(Island::Custom)));
+                if wanted && !self.st.cfg.widgets.is_empty() {
+                    jobs::widgets(&self.link, self.st.cfg.widgets.clone());
+                    let mins = self.st.cfg.widgets.iter().map(|w| w.refresh_minutes).min().unwrap_or(15).max(5);
+                    self.after(Tick::Widgets, mins as u64 * 60_000);
+                }
+            }
+            Tick::Mouse => {
+                if self.st.cfg.bar.mouse_battery {
+                    jobs::mouse(&self.link);
+                    self.after(Tick::Mouse, 5 * 60_000);
+                }
+            }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
                 if now != self.agents_at {
@@ -626,23 +676,36 @@ impl App {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL;
             }
-            Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
-                    self.after(Tick::Update, LOOK);
-                }
-            }
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
+            Tick::Wallpaper => self.wallpaper(),
+            Tick::Glass => {
+                if self.st.cfg.look.material == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
+                    let live = self.visible && !self.game;
+                    let live_apps = self.st.cfg.look.glass == Glass::Live;
+                    self.sync_capture_affinity();
+                    let coords: Vec<_> = self.screens.iter().filter(|s| s.side != Side::Gone).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+                    let hz = self.screens.iter().map(|s| os::util::refresh_rate(Some(&s.m.name))).max().unwrap_or(60).max(60);
+                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, hz);
+                    self.after(Tick::Glass, 500);
+                } else {
+                    self.sync_capture_affinity();
+                    jobs::set_glass_target(&self.link, false, false, vec![], 60);
+                }
+            }
             Tick::Display => self.rebuild(),
             Tick::Trim => {
-                if self.shown.panel.is_none() {
-                    self.thin_out();
-                    self.gfx.trim();
-                    util::give_back();
+                self.thin_out();
+                if self.st.cfg.look.material != smooth_core::config::Material::Glass || self.game || !self.visible {
+                    self.raw_walls.clear();
+                    smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
                 }
+                self.gfx.trim();
+                util::give_back();
+                // Keep unused RAM and GPU caches trimmed automatically over long sessions.
+                self.after(Tick::Trim, 30_000);
             }
             Tick::TrayClick => self.tray_click = None,
         }
@@ -676,11 +739,16 @@ impl App {
                     self.wallpaper();
                 }
                 let look = util::system_look();
-                if look != self.st.look {
+                let sys_accent = util::system_accent().unwrap_or(self.st.accent);
+                let look_changed = look != self.st.look;
+                if look_changed || sys_accent != self.st.accent {
                     self.st.look = look;
+                    self.st.accent = sys_accent;
                     self.look();
                     self.restyle();
-                    self.wallpaper();
+                    if look_changed {
+                        self.wallpaper();
+                    }
                 }
                 self.after(Tick::Display, 400);
             }
@@ -785,6 +853,10 @@ impl App {
         self.st.tasks.iter().find(|t| t.id == id).map_or(0, |t| t.windows.len())
     }
     fn hop(&mut self) {
+        if self.st.cfg.look.press == smooth_core::config::PressStyle::Windows {
+            self.starting.clear();
+            return;
+        }
         let mut list = std::mem::take(&mut self.starting);
         list.retain_mut(|(id, had, left)| {
             let on = *left > 0 && self.open_windows(id) <= *had;
@@ -830,7 +902,25 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                let key = t.as_ref().map(|t| format!("{}\0{}\0{}", t.title, t.artist, t.duration.round() as i64)).unwrap_or_default();
+                let changed = key != st.lyrics_for;
+                if changed {
+                    st.lyrics = None;
+                    st.lyrics_for = key.clone();
+                }
+                let fetch = changed
+                    .then(|| {
+                        let t = t.as_ref()?;
+                        if !st.cfg.home.lyrics {
+                            return None;
+                        }
+                        smooth_core::lyrics::query_url(&t.title, &t.artist, t.duration)
+                    })
+                    .flatten();
                 st.track = t;
+                if let Some(url) = fetch {
+                    jobs::lyrics(&self.link, key, url);
+                }
                 self.dirty |= topic::MEDIA;
             }
             Msg::Levels(v) => {
@@ -849,9 +939,38 @@ impl App {
             }
             Msg::Net(n) => {
                 if st.net != n {
+                    // A device that has just connected says its battery in the
+                    // pill; the quick panel already listed it.
+                    let fresh = n.devices.iter().find(|d| d.connected && !st.net.devices.iter().any(|o| o.name == d.name && o.connected)).cloned();
                     st.net = n;
+                    if let Some(d) = fresh {
+                        st.device = Some(DeviceToast { name: d.name, battery: d.battery, until: Instant::now() + Duration::from_secs(6) });
+                        self.dirty |= topic::PILL;
+                    }
                     self.dirty |= topic::NET;
                 }
+            }
+            Msg::Lyrics(key, found) => {
+                if key == st.lyrics_for {
+                    st.lyrics = found;
+                    self.dirty |= topic::MEDIA;
+                }
+            }
+            Msg::Mouse(m) => {
+                // No answer keeps the last level, dimmed: the mouse is
+                // asleep or off, not gone.
+                let stale = m.is_none() && st.mouse.is_some();
+                if m.is_some() {
+                    st.mouse = m;
+                }
+                if stale != st.mouse_stale {
+                    st.mouse_stale = stale;
+                    self.dirty |= topic::NET;
+                }
+            }
+            Msg::Readings(v) => {
+                st.readings = v;
+                self.dirty |= topic::VIEW;
             }
             Msg::Screens(v) => {
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
@@ -991,45 +1110,64 @@ impl App {
                 self.limits();
             }
             Msg::Release(a) => self.newest(a),
-            Msg::Fetched(v) => {
-                if st.update.busy() {
-                    st.update.stage = Stage::Fetching(v);
-                    self.dirty |= topic::UPDATE;
-                }
-            }
-            Msg::Updated(Ok(())) => {
-                st.update.stage = Stage::Ready;
-                self.dirty |= topic::UPDATE;
-                self.keep_timer();
-                self.quit();
-            }
-            Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
-                    self.say(tr("That did not work"), &e);
-                }
-                self.st.update.stage = Stage::Failed(e);
-                self.dirty |= topic::UPDATE;
-            }
             Msg::Agents(now) => {
                 if now != st.agents {
                     self.agents(now);
                 }
             }
-            Msg::Wallpaper(small, accent, blurred) => {
+            Msg::Wallpaper(small, _accent, blurred, raw) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
-                let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
-                let glass = !self.walls.is_empty();
-                if accent != st.accent || glass {
-                    st.accent = accent;
+                self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                if !self.walls.is_empty() || !self.raw_walls.is_empty() {
                     self.look();
                     self.restyle();
                 }
                 self.dirty |= topic::WALL;
             }
-            Msg::Wallpapers(v) => {
+            Msg::GlassFrame(frames) => {
+                jobs::glass_frame_done();
+                if self.st.cfg.look.material != smooth_core::config::Material::Glass || self.st.cfg.look.glass == Glass::Solid {
+                    return;
+                }
+                for (id, p) in frames {
+                    let bmp = Bitmap::new(p.w, p.h, p.bgra);
+                    if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) {
+                        s.update_glass(&bmp);
+                    }
+                    self.raw_walls.insert(id, bmp);
+                }
+            }
+            Msg::WallpaperChanged => {
+                self.after(Tick::Wallpaper, 150);
+                jobs::wallpapers(&self.link);
+            }
+            Msg::Wallpapers(v, active, recent, installed, running) => {
+                let mut changed = false;
+                for p in recent.iter().rev() {
+                    changed |= st.mark_wall_recent(p);
+                }
+                for p in active.iter().rev() {
+                    changed |= st.mark_wall_recent(p);
+                }
                 st.wallpapers = v;
+                st.wall_active = active;
+                st.wall_engine = installed;
+                st.wall_engine_running = running;
+                if !installed && st.wall_tab == WallTab::Engine {
+                    st.wall_tab = WallTab::All;
+                }
+                if changed {
+                    self.unsaved.wallpapers = true;
+                    self.after(Tick::Save, 400);
+                }
                 self.dirty |= topic::WALL;
+            }
+            Msg::ChosenIcon(id, path) if id == "__logo__" => {
+                self.set(move |c| {
+                    c.look.logo = path.clone();
+                });
+                self.dirty |= topic::VIEW | topic::ICONS | topic::APPS | topic::PILL;
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
@@ -1069,18 +1207,32 @@ impl App {
     fn solid(&self) -> bool {
         !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
     }
+    fn sync_capture_affinity(&self) {
+        let live_apps = self.st.cfg.look.material == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live;
+        for s in &self.screens {
+            win::exclude_from_capture(s.show, live_apps);
+        }
+    }
     pub fn restyle(&mut self) {
         let solid = self.solid();
+        let liquid = self.st.cfg.look.material == smooth_core::config::Material::Glass;
+        self.sync_capture_affinity();
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| self.st.cfg.look.glass == Glass::Wallpaper);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let raw = self.raw_walls.get(&s.m.id).filter(|_| liquid && !solid);
+            let _ = s.restyle(&self.st, self.motion, solid, wall, raw);
         }
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let v = if self.st.cfg.look.glass == Glass::Wallpaper { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
+        let need_blur = self.st.cfg.look.glass == Glass::Wallpaper;
+        let need_raw = self.st.cfg.look.material == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid;
+        let live_apps = need_raw && self.st.cfg.look.glass == Glass::Live;
+        let coords = || self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+        let v = if need_blur { coords() } else { vec![] };
+        let raw = if need_raw { coords() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+        jobs::wallpaper(&self.link, main, v, raw, live_apps, self.st.cfg.look.blur as usize);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1124,7 +1276,7 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     pub fn start_over(&mut self) {
-        (self.shown, self.hover, self.pointer, self.focus) = (Shown::default(), None, None, None);
+        (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -1452,8 +1604,14 @@ impl App {
         self.st.monitor = monitor;
         self.focus = None;
         self.set_field(None);
+        if fresh {
+            self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
+        }
         if fresh || was {
             self.prepare(&what);
+        }
+        if matches!(what, What::Settings(_)) {
+            self.later(Tick::Trim, 5000);
         }
         self.dirty |= topic::VIEW;
         if what != What::Switcher && !self.run.hands_off {
@@ -1477,6 +1635,7 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
+        self.st.mixer = false;
         let watch = matches!(w, What::Quick(Quick::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
@@ -1512,6 +1671,7 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Custom) => self.after(Tick::Widgets, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -1545,6 +1705,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
+        self.switch_cursor = None;
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
         let mine = wins::foreground();
@@ -1732,7 +1893,6 @@ impl App {
             let _ = store::save(&crate::update::memory_file(), &self.memory);
         }
         // Whoever has just updated may ask at once what is new. Otherwise there is no hurry, and maybe no network yet.
-        self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
         // By then the old copy has seen that this one is well.
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
@@ -1771,20 +1931,10 @@ impl App {
                 if asked {
                     u.stage = Stage::Failed(tr("GitHub does not answer").into());
                 }
-                self.later(Tick::Update, 30 * 60_000);
             }
         }
+        let _ = asked;
         self.dirty |= topic::UPDATE;
-        // Told once for each version, and not while somebody wants quiet. A later look tells it then.
-        let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
-        let looking = asked || matches!(self.panel(), Some(What::Update));
-        if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
-            let _ = store::save(&crate::update::memory_file(), &self.memory);
-            if looking {
-                return;
-            }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
-        }
     }
     /// A timer goes on in the next copy.
     fn keep_timer(&self) {
@@ -1818,14 +1968,56 @@ impl App {
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
         if was.look != now.look || was.general.language != now.general.language {
-            if was.look.font != now.look.font {
-                self.gfx.shared.set_family(&now.look.font);
+            let mut stripped_was = was.look.clone();
+            stripped_was.glass_refraction = now.look.glass_refraction;
+            stripped_was.glass_depth = now.look.glass_depth;
+            stripped_was.glass_dispersion = now.look.glass_dispersion;
+            stripped_was.glass_frost = now.look.glass_frost;
+            stripped_was.glass_light_angle = now.look.glass_light_angle;
+            stripped_was.glass_light_intensity = now.look.glass_light_intensity;
+            stripped_was.glass_splay = now.look.glass_splay;
+            stripped_was.glass_border = now.look.glass_border;
+            let liquid_only = was.general.language == now.general.language
+                && stripped_was == now.look
+                && now.look.material == smooth_core::config::Material::Glass;
+            if liquid_only {
+                let liq = smooth_compose::Liquid {
+                    refraction: now.look.glass_refraction,
+                    depth: now.look.glass_depth,
+                    dispersion: now.look.glass_dispersion,
+                    frost: now.look.glass_frost,
+                    light_angle: now.look.glass_light_angle,
+                    light_intensity: now.look.glass_light_intensity,
+                    splay: now.look.glass_splay,
+                    border: now.look.glass_border,
+                };
+                for s in &mut self.screens {
+                    s.update_liquid(liq);
+                }
+                self.dirty |= topic::VIEW;
+            } else {
+                if was.look.font != now.look.font {
+                    self.gfx.shared.set_family(&now.look.font);
+                }
+                self.look();
+                if was.look.glass != now.look.glass || was.look.material != now.look.material {
+                    self.sync_capture_affinity();
+                    self.wallpaper();
+                    if now.look.material == smooth_core::config::Material::Glass && now.look.glass != Glass::Solid {
+                        self.later(Tick::Glass, 16);
+                    } else {
+                        self.cancel(Tick::Glass);
+                        jobs::set_glass_target(&self.link, false, false, vec![], 60);
+                        self.raw_walls.clear();
+                        smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+                        self.gfx.trim();
+                        util::give_back();
+                    }
+                } else if was.look.blur != now.look.blur && now.look.glass == Glass::Wallpaper {
+                    self.after(Tick::Wallpaper, 60);
+                }
+                self.after(Tick::Restyle, 25);
             }
-            self.look();
-            if was.look.glass != now.look.glass {
-                self.wallpaper();
-            }
-            self.after(Tick::Restyle, 25);
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
@@ -1855,14 +2047,33 @@ impl App {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
+        if was.bar.mouse_battery != now.bar.mouse_battery {
+            if now.bar.mouse_battery {
+                self.after(Tick::Mouse, 0);
+            } else {
+                self.cancel(Tick::Mouse);
+                self.st.mouse = None;
+            }
+        }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates {
-            self.look_for_update();
+        if was.widgets != now.widgets || was.bar.order.contains(&Island::Custom) != now.bar.order.contains(&Island::Custom) {
+            self.st.readings.clear();
+            self.later(Tick::Widgets, 0);
+        }
+        if now.home.lyrics && !was.home.lyrics {
+            // Ask again for the song that is already playing.
+            self.st.lyrics_for.clear();
+            if let Some(t) = self.st.track.clone() {
+                self.message(Msg::Track(Some(t)));
+            }
+        }
+        if was.home.lyrics && !now.home.lyrics {
+            self.st.lyrics = None;
         }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
@@ -1899,6 +2110,9 @@ impl App {
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
         }
+        if u.wallpapers {
+            ok &= store::save(&file("wallpapers.json"), &st.wall_recent).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -1910,6 +2124,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.keep_timer();
         self.screen_time();
         self.save();
         audio::stop_listening();

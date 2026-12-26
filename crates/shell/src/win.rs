@@ -298,6 +298,13 @@ pub fn destroy(h: isize) {
         let _ = DestroyWindow(hwnd(h));
     }
 }
+/// Excludes (or restores) a window from screen capture APIs so live screen refraction
+/// never captures Smooth itself.
+pub fn exclude_from_capture(h: isize, on: bool) {
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd(h), if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+    }
+}
 /// Make the thread that owns a window look at the list of events.
 pub fn nudge(h: isize) {
     unsafe {

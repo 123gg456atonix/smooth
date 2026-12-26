@@ -228,15 +228,37 @@ fn send_out(strip: [i64; 6]) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+/// Checks whether Windows is currently reserving space along the bar's edge on `m`.
+pub fn work_area_reserved(m: &crate::util::Monitor, top: bool, min_h: i32) -> bool {
+    unsafe {
+        let hm = MonitorFromPoint(POINT { x: m.x + m.w / 2, y: m.y + m.h / 2 }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(hm, &mut info).as_bool() {
+            return true;
+        }
+        let need = (min_h / 2).max(1);
+        if top {
+            info.rcWork.top - info.rcMonitor.top >= need
+        } else {
+            info.rcMonitor.bottom - info.rcWork.bottom >= need
+        }
+    }
+}
+
 /// The other process: window, edge, left, top, right, bottom. The window must have its `Strip` already.
 pub fn place(args: &[String]) {
     let n: Vec<i64> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let [h, edge, left, top, right, bottom] = n[..] else { return };
+    let target = RECT { left: left as i32, top: top as i32, right: right as i32, bottom: bottom as i32 };
     let mut d = data(crate::util::hwnd(h as isize));
     d.uEdge = edge as u32;
-    d.rc = RECT { left: left as i32, top: top as i32, right: right as i32, bottom: bottom as i32 };
-    // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
-    unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+    d.rc = target;
+    // Query before setting so Windows 11 reliably commits the reserved strip alongside autohide.
+    unsafe {
+        SHAppBarMessage(ABM_QUERYPOS, &mut d);
+        d.rc = target;
+        SHAppBarMessage(ABM_SETPOS, &mut d);
+    }
 }
 
 #[cfg(test)]

@@ -125,15 +125,26 @@ impl List<'_, '_, '_> {
         }
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
-        let w = items.iter().map(|i| self.ui.p.measure(i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
+        let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
+        self.pick_acts(title, sub, &v);
+    }
+    fn pick_acts(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
+        let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
-        let v: Vec<_> = items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect();
         let from = self.ui.out.spots.len();
-        self.ui.segments(r, &v);
+        self.ui.segments(r, items);
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+    }
+    fn collapse(&mut self, title: &str, sub: &str, open: bool, act: Act) {
+        if let Some(r) = self.card(title, sub, 28.0) {
+            let q = r.inset(ROW_PAD, 0.0);
+            let ch = if open { g::DOWN } else { g::RIGHT };
+            self.ui.p.icon(ch, rect(q.right() - 18.0, q.cy() - 9.0, 18.0, 18.0), 13.0, self.ui.c.dim);
+            self.ui.spot(r, title, ROW_RADIUS, act);
+        }
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
@@ -180,6 +191,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Custom => tr("Custom widgets"),
     }
 }
 
@@ -207,14 +219,95 @@ fn rows(l: &mut List, p: Page) {
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            let mat_items = [
+                (tr("Blur").to_string(), cfg.look.material == Material::Blur, Act::Set(Rc::new(|c: &mut Config| c.look.material = Material::Blur))),
+                (
+                    tr("Glass").to_string(),
+                    cfg.look.material == Material::Glass,
+                    if cfg.look.material == Material::Glass {
+                        Act::None
+                    } else {
+                        Act::Open(What::Menu(Menu::GlassWarning))
+                    },
+                ),
+            ];
+            l.pick_acts(
+                tr("Material"),
+                if cfg.look.material == Material::Glass {
+                    tr("Liquid Glass with bevel refraction, dispersion and directional light")
+                } else {
+                    tr("Classic frosted blur surface")
+                },
+                &mat_items,
+            );
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            if cfg.look.material == Material::Glass {
+                let glass_open = st.glass_open;
+                l.collapse(
+                    tr("Liquid Glass options"),
+                    tr("Refraction, depth, dispersion, frost, light and splay"),
+                    glass_open,
+                    Act::ToggleGlassOptions,
+                );
+                if glass_open {
+                    if cfg.look.glass == Glass::Live {
+                        l.note(tr("Tip: switch Background to Wallpaper for crystal-clear refraction with low frost."));
+                    }
+                    for (title, sub, value, slide) in [
+                        (tr("Refraction"), tr("Curved-bevel lens bending"), cfg.look.glass_refraction / 100.0, Slide::GlassRefraction),
+                        (tr("Depth"), tr("Thickness of the refractive edge"), (cfg.look.glass_depth - 4.0) / 56.0, Slide::GlassDepth),
+                        (tr("Dispersion"), tr("RGB chromatic split along the rim"), cfg.look.glass_dispersion / 100.0, Slide::GlassDispersion),
+                        (tr("Frost"), tr("Diffusion blur inside the glass"), cfg.look.glass_frost / 24.0, Slide::GlassFrost),
+                        (tr("Light angle"), tr("Direction of the specular highlight"), (cfg.look.glass_light_angle + 180.0) / 360.0, Slide::GlassLightAngle),
+                        (tr("Light intensity"), tr("Brightness of the rim highlight"), cfg.look.glass_light_intensity / 100.0, Slide::GlassLightIntensity),
+                        (tr("Splay"), tr("Spread of the inner bevel sheen"), cfg.look.glass_splay / 100.0, Slide::GlassSplay),
+                        (tr("Border"), tr("Opacity of the subtle glass rim outline"), cfg.look.glass_border / 100.0, Slide::GlassBorder),
+                    ] {
+                        if let Some(q) = l.row(title, sub, 230.0) {
+                            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                            l.ui.slider(r, value.clamp(0.0, 1.0), None, title, slide);
+                        }
+                    }
+                }
+            } else if cfg.look.glass != Glass::Solid {
+                let sub = if cfg.look.glass == Glass::Wallpaper {
+                    tr("Strength of the wallpaper blur; zero removes it")
+                } else {
+                    tr("Strength of the live blur; zero removes it")
+                };
+                if let Some(q) = l.row(tr("Blur"), sub, 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.blur as f32 / 24.0, None, tr("Blur"), Slide::Blur);
+                }
+            }
+            l.toggle(tr("Shadow"), tr("Soft dark glow behind the bar and panels"), cfg.look.shadow, |c| c.look.shadow ^= true);
+            if cfg.look.shadow {
+                if let Some(q) = l.row(tr("Shadow radius"), tr("How far the shadow spreads and blurs"), 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.shadow_radius / 64.0, None, tr("Shadow radius"), Slide::ShadowRadius);
+                }
+                if let Some(q) = l.row(tr("Shadow opacity"), tr("How dark the shadow is"), 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.shadow_opacity, None, tr("Shadow opacity"), Slide::ShadowOpacity);
+                }
+            }
             accent(l);
+            if cfg.look.logo.is_empty() {
+                l.button(tr("Logo"), tr("Replace the Smooth logo with your own image"), tr("Choose…"), Act::ChooseLogo);
+            } else {
+                l.button(tr("Logo"), &smooth_platform::util::file_stem(&cfg.look.logo), tr("Original logo"), Act::Set(Rc::new(|c| c.look.logo.clear())));
+            }
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
+            l.pick(
+                tr("App press"),
+                "",
+                picks!(cfg.look.press, look.press; tr("Bubbly") => PressStyle::Bubbly, "macOS" => PressStyle::Macos, "Windows" => PressStyle::Windows),
+            );
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
@@ -236,6 +329,7 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            l.toggle(tr("Mouse battery"), tr("A wireless mouse's charge beside the laptop's, asked of its dongle every few minutes"), cfg.bar.mouse_battery, |c| c.bar.mouse_battery ^= true);
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
@@ -253,6 +347,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            l.toggle(tr("Lyrics"), tr("Synced words from LRCLIB; sends the song title and artist"), cfg.home.lyrics, |c| c.home.lyrics ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
@@ -347,6 +442,11 @@ fn rows(l: &mut List, p: Page) {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
             }
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            if st.found.antigravity {
+                l.toggle("Antigravity", tr("Reads your limits from the Antigravity CLI"), cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+            } else {
+                l.row("Antigravity", tr("Not on this PC. Install the Antigravity CLI to read its limits"), 0.0);
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
@@ -374,11 +474,17 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.section(tr("On the bar"));
-            l.pick(
-                tr("How much to show"),
-                tr("A click always shows everything"),
-                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names),
-            );
+            l.pick(tr("How much to show"), tr("A click always shows everything"), picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Per account") => Detail::Accounts));
+            if cfg.ai.detail == Detail::Accounts {
+                l.pick(
+                    tr("Rings"),
+                    if cfg.ai.rings == Ring::Dual { tr("Outer: week, inner: session") } else { "" },
+                    picks!(cfg.ai.rings, ai.rings; tr("Off") => Ring::Off, tr("Single") => Ring::Single, tr("Dual") => Ring::Dual),
+                );
+                l.toggle(tr("Show logo"), "", cfg.ai.logos, |c| c.ai.logos ^= true);
+                l.toggle(tr("Show name"), "", cfg.ai.names, |c| c.ai.names ^= true);
+                l.toggle(tr("Show percentage"), "", cfg.ai.numbers, |c| c.ai.numbers ^= true);
+            }
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
             let on = cfg.bar.order.contains(&Island::Ai);
@@ -412,6 +518,16 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.section(tr("Custom widgets"));
+            if cfg.widgets.is_empty() {
+                l.note(tr("Add [[widgets]] entries to config.toml: name, source (JSON file or https address), path, unit and link. At most twelve, refreshed at most every five minutes."));
+            } else {
+                for w in &cfg.widgets {
+                    l.row(&w.name, &w.source, 0.0);
+                }
+            }
+            let on = cfg.bar.order.contains(&Island::Custom);
+            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Custom) } else { c.bar.order.push(Island::Custom) })));
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
@@ -420,7 +536,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("GitHub is asked for new versions only when you click to look in About. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -429,14 +545,13 @@ fn rows(l: &mut List, p: Page) {
             let title = format!("{} {}", tr("Version"), Version::own());
             let last = || u.looked.map_or(String::new(), |t| format!("{} {}", tr("looked at"), st.clock(minutes(t))));
             match (&u.stage, u.newer()) {
-                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
                 (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
                 (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
                 (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.note(tr("New versions are only looked for when you click above. Nothing is downloaded or installed from here."));
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
@@ -449,7 +564,7 @@ const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "use
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 290.0) else { return };
+    let Some(q) = l.row(tr("Accent"), tr("Automatic follows Windows"), 290.0) else { return };
     let c = l.ui.c;
     let choices = ["", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
     let mut x = q.right();

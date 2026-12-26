@@ -61,17 +61,14 @@ pub fn draw(ui: &mut Ui) {
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
-        if i < 9 {
-            ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
-        }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
         ui.p.fill(shot, 11.0, c.card);
-        if win.minimized {
+        if st.thumb_failed.borrow().contains(hwnd) {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
-        } else {
-            ui.out.thumbs.push((*hwnd, shot));
         }
+        // DWM keeps cached thumbnails for minimized windows (e.g. after Win+D).
+        ui.out.thumbs.push((*hwnd, shot));
     }
 }
 

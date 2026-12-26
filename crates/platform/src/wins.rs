@@ -72,6 +72,18 @@ fn overlay_style(ex: WINDOW_EX_STYLE) -> bool {
     click_through(ex) || ex.contains(WS_EX_NOACTIVATE)
 }
 
+fn is_engine_host(h: HWND, cls: &str, style: WINDOW_STYLE) -> bool {
+    if cls.starts_with("WPELiveWallpaper") || cls.starts_with("WPEWallpaper") {
+        return true;
+    }
+    if style.contains(WS_CAPTION) || style.contains(WS_THICKFRAME) {
+        return false;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    crate::util::process_path(pid).is_some_and(|p| smooth_core::wallpaper_engine::is_host_window(&p, cls, false))
+}
+
 /// Would the taskbar show it?
 fn on_taskbar(h: HWND) -> bool {
     unsafe {
@@ -90,7 +102,12 @@ fn on_taskbar(h: HWND) -> bool {
         if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) {
             return false;
         }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        let cls = class(h);
+        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+            return false;
+        }
+        let style = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+        !is_engine_host(h, &cls, style)
     }
 }
 
@@ -171,17 +188,55 @@ pub fn pid(h: HWND) -> u32 {
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
+/// Whether bringing a window forward is worth another try: it exists, it is not the one in
+/// front, and what is in front is only us or the desktop — never a program the user chose
+/// instead in the meantime.
+fn retry_forward(target_alive: bool, target_front: bool, front_is_ours_or_desktop: bool, tries: u32) -> bool {
+    target_alive && !target_front && front_is_ours_or_desktop && tries < 4
+}
+fn front_is_ours_or_desktop() -> bool {
+    unsafe {
+        let f = GetForegroundWindow();
+        f.0.is_null() || pid(f) == GetCurrentProcessId() || matches!(class(f).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    }
+}
 pub fn activate(h: isize) {
+    let was_iconic = unsafe { IsIconic(hwnd(h)).as_bool() };
     unsafe {
         let w = hwnd(h);
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
         // which brings them back as well.
-        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
+        if was_iconic && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
             crate::util::earn_foreground();
             SwitchToThisWindow(w, true);
         }
     }
     front(h);
+    if !was_iconic {
+        return;
+    }
+    // A minimised fullscreen game at another resolution takes a moment to come back: the
+    // display mode changes, the window is restored, and the first SetForegroundWindow is
+    // quietly dropped, so Alt+Tab into the game needed two or three tries. Keep asking for
+    // about a second, but only while nothing the user chose is in front instead.
+    crate::util::thread("activate", move || {
+        for tries in 0..4u32 {
+            std::thread::sleep(Duration::from_millis(120 + u64::from(tries) * 120));
+            let target_front = root_owner(foreground()) == root_owner(h) && foreground() != 0;
+            if !retry_forward(exists(h), target_front, front_is_ours_or_desktop(), tries) {
+                return;
+            }
+            unsafe {
+                let w = hwnd(h);
+                if IsIconic(w).as_bool() {
+                    let _ = ShowWindowAsync(w, SW_RESTORE);
+                }
+                crate::util::earn_foreground();
+                SwitchToThisWindow(w, true);
+            }
+            front(h);
+        }
+    });
 }
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
@@ -378,7 +433,11 @@ pub fn fullscreen(h: isize) -> Option<isize> {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
+        let cls = class(w);
+        if is_engine_host(w, &cls, style) {
+            return None;
+        }
+        is_fullscreen_window(&cls, style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
@@ -526,6 +585,14 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn forward_retries_only_while_nothing_else_was_chosen() {
+        assert!(retry_forward(true, false, true, 0));
+        assert!(!retry_forward(true, true, true, 0), "already in front");
+        assert!(!retry_forward(true, false, false, 0), "the user went somewhere else");
+        assert!(!retry_forward(false, false, true, 0), "gone");
+        assert!(!retry_forward(true, false, true, 4), "bounded");
+    }
     #[test]
     fn borderless_maximised_windows_are_not_full_screen() {
         let screen = RECT { left: 0, top: 0, right: 2560, bottom: 1600 };

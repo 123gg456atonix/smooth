@@ -29,8 +29,12 @@ choice!(
     Count { Left, Used }
 );
 choice!(
-    /// How much of the AI limits the bar shows: only rings, one inside the other, or also words.
-    Detail { Rings, Numbers, Names }
+    /// How the AI limits appear on the bar: one nested ring, or each account on its own.
+    Detail { Rings, Accounts }
+);
+choice!(
+    /// How each account's ring is drawn on the bar.
+    Ring { Single, Dual, Off }
 );
 choice!(
     /// Which news of the agents in T3 Code the pill tells: none, only when one cannot go on alone, or also when one is done.
@@ -41,8 +45,16 @@ choice!(
     Seat { Bar, Panel, Hidden }
 );
 choice!(Glass { Live, Wallpaper, Solid });
+choice!(
+    /// Surface material mode: classic frosted blur or iOS-style Liquid Glass.
+    Material { Blur, Glass }
+);
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
+choice!(
+    /// How app icons react when pressed and launched.
+    PressStyle { Bubbly, Macos, Windows }
+);
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
@@ -95,11 +107,12 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    Custom,
 }
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Custom];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -119,6 +132,8 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    /// User-defined JSON metric widgets; empty means no fetching at all.
+    pub widgets: Vec<WidgetCfg>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,7 +151,8 @@ pub struct General {
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
-    /// Ask GitHub for new versions.
+    /// Kept for old files. New versions are only looked for by hand, in Settings;
+    /// this is always repaired to false so nothing is asked in the background.
     pub updates: bool,
 }
 
@@ -144,14 +160,42 @@ pub struct General {
 #[serde(default)]
 pub struct Look {
     pub theme: Theme,
+    pub material: Material,
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// Soft dark shadow behind the bar and panels.
+    pub shadow: bool,
+    /// Spread and blur radius of the shadow, in logical pixels (0 – 64).
+    pub shadow_radius: f32,
+    /// Opacity multiplier of the shadow (0.0 – 1.0).
+    pub shadow_opacity: f32,
+    /// Blur radius for the wallpaper backdrop and overlapping glass (0 – 24).
+    pub blur: u32,
+    /// Liquid Glass refraction strength (0 – 100).
+    pub glass_refraction: f32,
+    /// Liquid Glass bevel/lens depth in logical pixels (4 – 60).
+    pub glass_depth: f32,
+    /// Liquid Glass chromatic dispersion / RGB split (0 – 100).
+    pub glass_dispersion: f32,
+    /// Liquid Glass frost/diffusion blur radius (0 – 24).
+    pub glass_frost: f32,
+    /// Liquid Glass light direction in degrees (-180 – 180).
+    pub glass_light_angle: f32,
+    /// Liquid Glass specular highlight intensity (0 – 100).
+    pub glass_light_intensity: f32,
+    /// Liquid Glass inner bevel sheen spread (0 – 100).
+    pub glass_splay: f32,
+    /// Liquid Glass border hairline opacity (0 – 100; zero removes it).
+    pub glass_border: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// Custom image path replacing the built-in Smooth logo; empty keeps the default.
+    pub logo: String,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    pub press: PressStyle,
     pub marquee: bool,
     pub album_colour: bool,
 }
@@ -167,6 +211,9 @@ pub struct Bar {
     pub reserve_space: bool,
     pub magnify: bool,
     pub labels: bool,
+    /// A wireless mouse's battery beside the laptop's, asked of its
+    /// dongle every few minutes. Nothing is shown when no mouse answers.
+    pub mouse_battery: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -183,6 +230,9 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    /// Fetch synced lyrics from LRCLIB for the playing song. Off by default:
+    /// it is the one media feature that sends a song title off the PC.
+    pub lyrics: bool,
     pub focus_minutes: i64,
 }
 
@@ -231,17 +281,50 @@ pub struct Feeds {
     pub clipboard: bool,
 }
 
+/// One custom metric widget: a JSON file or HTTPS address plus a dotted
+/// path into it, e.g. `sales.today`. No headers are supported on purpose, so
+/// no other service's key is ever stored in this file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WidgetCfg {
+    pub name: String,
+    /// Local JSON file path or an `https://` address.
+    pub source: String,
+    /// Dotted path, with numbers for arrays: `data.0.value`.
+    pub path: String,
+    pub unit: String,
+    /// Optional `https://` page a click opens.
+    pub link: String,
+    /// Never below five minutes; see `Config::repair`.
+    pub refresh_minutes: u32,
+}
+impl Default for WidgetCfg {
+    fn default() -> Self {
+        Self { name: String::new(), source: String::new(), path: String::new(), unit: String::new(), link: String::new(), refresh_minutes: 15 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
     pub codex: bool,
+    /// Read limits from the Antigravity CLI (`agy`).
+    pub antigravity: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
     pub count: Count,
     pub detail: Detail,
+    /// Per-account rings on the bar: one limit, week (outer) + session (inner), or none.
+    pub rings: Ring,
+    /// Show each service's logo on the bar.
+    pub logos: bool,
+    /// Show each account's name on the bar.
+    pub names: bool,
+    /// Show each account's percentage on the bar.
+    pub numbers: bool,
     pub warn: bool,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
@@ -261,7 +344,7 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
-            updates: true,
+            updates: false,
         }
     }
 }
@@ -269,12 +352,27 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
+            material: Material::Blur,
             glass: Glass::Live,
             tint: 0.62,
+            shadow: true,
+            shadow_radius: 34.0,
+            shadow_opacity: 1.0,
+            blur: 9,
+            glass_refraction: 50.0,
+            glass_depth: 20.0,
+            glass_dispersion: 35.0,
+            glass_frost: 6.0,
+            glass_light_angle: -45.0,
+            glass_light_intensity: 80.0,
+            glass_splay: 30.0,
+            glass_border: 0.0,
             accent: String::new(),
+            logo: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            press: PressStyle::Bubbly,
             marquee: true,
             album_colour: true,
         }
@@ -291,6 +389,7 @@ impl Default for Bar {
             reserve_space: true,
             magnify: true,
             labels: true,
+            mouse_battery: true,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -300,7 +399,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -331,7 +430,21 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            codex: true,
+            antigravity: false,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            rings: Ring::Single,
+            logos: true,
+            names: false,
+            numbers: true,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
@@ -374,7 +487,22 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            widgets: t.get("widgets").and_then(|v| v.clone().try_into().ok()).unwrap_or_default(),
         };
+        if let Some(tbl) = t.get("ai").and_then(toml::Value::as_table) {
+            if let Some(old) = tbl.get("detail").and_then(toml::Value::as_str).filter(|s| matches!(*s, "numbers" | "names")) {
+                c.ai.detail = Detail::Accounts;
+                if !tbl.contains_key("logos") {
+                    c.ai.logos = false;
+                }
+                if !tbl.contains_key("names") {
+                    c.ai.names = old == "names";
+                }
+                if !tbl.contains_key("numbers") {
+                    c.ai.numbers = true;
+                }
+            }
+        }
         c.repair();
         c
     }
@@ -387,11 +515,39 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 34.0 };
+        self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
+        self.look.blur = self.look.blur.min(24);
+        let clamp_f = |v: f32, def: f32, min: f32, max: f32| if v.is_finite() { v.clamp(min, max) } else { def };
+        self.look.glass_refraction = clamp_f(self.look.glass_refraction, 50.0, 0.0, 100.0);
+        self.look.glass_depth = clamp_f(self.look.glass_depth, 20.0, 4.0, 60.0);
+        self.look.glass_dispersion = clamp_f(self.look.glass_dispersion, 35.0, 0.0, 100.0);
+        self.look.glass_frost = clamp_f(self.look.glass_frost, 6.0, 0.0, 24.0);
+        self.look.glass_light_angle = clamp_f(self.look.glass_light_angle, -45.0, -180.0, 180.0);
+        self.look.glass_light_intensity = clamp_f(self.look.glass_light_intensity, 80.0, 0.0, 100.0);
+        self.look.glass_splay = clamp_f(self.look.glass_splay, 30.0, 0.0, 100.0);
+        self.look.glass_border = clamp_f(self.look.glass_border, 0.0, 0.0, 100.0);
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        // Updates are manual-only: an old `updates = true` must not restart background checks.
+        self.general.updates = false;
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        // Bounded on purpose: at most a dozen tiny readings, refreshed rarely.
+        self.widgets.truncate(12);
+        for w in &mut self.widgets {
+            w.name = w.name.trim().chars().take(40).collect();
+            w.source = w.source.trim().chars().take(500).collect();
+            w.path = w.path.trim().chars().take(200).collect();
+            w.unit = w.unit.trim().chars().take(12).collect();
+            w.link = if w.link.trim().starts_with("https://") { w.link.trim().chars().take(500).collect() } else { String::new() };
+            w.refresh_minutes = w.refresh_minutes.clamp(5, 1440);
+        }
+        self.widgets.retain(|w| !w.name.is_empty() && !w.source.is_empty());
+        if self.ai.rings == Ring::Off && !self.ai.logos && !self.ai.names && !self.ai.numbers {
+            self.ai.rings = Ring::Single;
+        }
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -428,6 +584,11 @@ mod tests {
         assert_eq!(Config::parse("not toml ["), Config::default());
     }
     #[test]
+    fn updates_are_manual_only() {
+        assert!(!Config::default().general.updates);
+        assert!(!Config::parse("[general]\nupdates = true\n").general.updates, "an old file cannot turn background checks back on");
+    }
+    #[test]
     fn limits_count_down_unless_told_otherwise() {
         let ai = |s: &str| Config::parse(s).ai;
         assert_eq!((ai("").shown(0.25), ai("[ai]\ncount = \"used\"\n").shown(0.25)), (0.75, 0.25));
@@ -443,7 +604,32 @@ mod tests {
     }
     #[test]
     fn values_are_clamped() {
-        let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
-        assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        let c = Config::parse("[look]\ntint = 9.0\nshadow_radius = 120.0\nshadow_opacity = -0.5\nblur = 99\naccent = \"red\"\n[alerts]\nseconds = 0\n");
+        assert_eq!((c.look.tint, c.look.shadow_radius, c.look.shadow_opacity, c.look.blur, c.look.accent.as_str(), c.alerts.seconds), (0.95, 64.0, 0.0, 24, "", 2));
+        let nan = Config::parse("[look]\nshadow_radius = nan\nshadow_opacity = inf\n");
+        assert_eq!((nan.look.shadow_radius, nan.look.shadow_opacity), (34.0, 1.0));
+    }
+    #[test]
+    fn legacy_ai_detail_migrates() {
+        let nums = Config::parse("[ai]\ndetail = \"numbers\"\n").ai;
+        assert_eq!((nums.detail, nums.rings, nums.logos, nums.names, nums.numbers), (Detail::Accounts, Ring::Single, false, false, true));
+        let names = Config::parse("[ai]\ndetail = \"names\"\n").ai;
+        assert_eq!((names.detail, names.rings, names.logos, names.names, names.numbers), (Detail::Accounts, Ring::Single, false, true, true));
+        let empty = Config::parse("[ai]\ndetail = \"accounts\"\nrings = \"off\"\nlogos = false\nnames = false\nnumbers = false\n").ai;
+        assert_eq!(empty.rings, Ring::Single);
+        assert!(!Config::default().ai.antigravity);
+    }
+    #[test]
+    fn press_styles_parse() {
+        assert_eq!(Config::default().look.press, PressStyle::Bubbly);
+        assert_eq!(Config::parse("[look]\npress = \"macos\"\n").look.press, PressStyle::Macos);
+        assert_eq!(Config::parse("[look]\npress = \"windows\"\n").look.press, PressStyle::Windows);
+    }
+    #[test]
+    fn liquid_glass_values_clamp() {
+        let c = Config::parse("[look]\nmaterial = \"glass\"\nglass_refraction = 999\nglass_depth = 1\nglass_dispersion = -5\nglass_frost = 80\nglass_light_angle = 500\nglass_light_intensity = nan\nglass_splay = 150\nglass_border = 250\n");
+        let l = c.look;
+        assert_eq!(l.material, Material::Glass);
+        assert_eq!((l.glass_refraction, l.glass_depth, l.glass_dispersion, l.glass_frost, l.glass_light_angle, l.glass_light_intensity, l.glass_splay, l.glass_border), (100.0, 4.0, 0.0, 24.0, 180.0, 80.0, 100.0, 100.0));
     }
 }

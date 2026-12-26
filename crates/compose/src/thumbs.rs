@@ -29,6 +29,7 @@ pub struct Thumbs {
     win: HWND,
     tree: Option<Tree>,
     shown: Vec<Pic>,
+    failed: Vec<isize>,
 }
 
 struct Pic {
@@ -44,7 +45,7 @@ struct Pic {
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], failed: vec![] }
     }
     fn tree(&mut self) -> Option<&Tree> {
         if self.tree.is_none() {
@@ -67,6 +68,7 @@ impl Thumbs {
             return;
         }
         let mut old = std::mem::take(&mut self.shown);
+        self.failed.clear();
         for (source, at) in list {
             // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
             // pixels may have changed its size by one.
@@ -75,7 +77,10 @@ impl Thumbs {
                 Some(i) => Some(old.remove(i).moved(*at)),
                 None => self.add(*source, *at, radius),
             };
-            self.shown.extend(pic);
+            match pic {
+                Some(p) => self.shown.push(p),
+                None => self.failed.push(*source),
+            }
         }
         for p in old {
             self.drop_pic(p);
@@ -86,7 +91,15 @@ impl Thumbs {
             }
         }
     }
+    pub fn is_empty(&self) -> bool {
+        self.shown.is_empty()
+    }
+    /// Source windows for which DWM could not provide a thumbnail on the last `show()`.
+    pub fn failed(&self) -> &[isize] {
+        &self.failed
+    }
     pub fn clear(&mut self) {
+        self.failed.clear();
         if self.shown.is_empty() {
             return;
         }

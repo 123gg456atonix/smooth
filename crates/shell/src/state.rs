@@ -7,11 +7,13 @@ use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
+use smooth_core::lyrics::Lyrics;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
+use smooth_core::widgets::Reading;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::RefCell;
@@ -19,6 +21,21 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WallTab {
+    #[default]
+    All,
+    Engine,
+    Windows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallCmd {
+    Pause,
+    Play,
+    Open,
+}
 
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +85,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(u32),
+    /// Warns about extra GPU/memory use before enabling Liquid Glass.
+    GlassWarning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +141,17 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    Blur,
+    ShadowRadius,
+    ShadowOpacity,
+    GlassRefraction,
+    GlassDepth,
+    GlassDispersion,
+    GlassFrost,
+    GlassLightAngle,
+    GlassLightIntensity,
+    GlassSplay,
+    GlassBorder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +193,7 @@ pub enum Act {
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
+    FocusFor(i64),
     TimerPause,
     TimerStop,
     Tab(Tab),
@@ -196,6 +227,7 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    Mixer,
     Mute,
     MuteApp(String, bool),
     Mode(os::power::Mode),
@@ -203,6 +235,8 @@ pub enum Act {
     Tray(usize),
     TrayMenu(usize),
     Wallpaper(String),
+    WallTab(WallTab),
+    WallEngine(WallCmd),
     ScreenDay(i64),
     Url(String),
     Reveal(String),
@@ -213,8 +247,15 @@ pub enum Act {
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
-    Update,
     ColorPicker,
+    /// Confirms enabling Liquid Glass after the resource warning.
+    EnableGlass,
+    /// Expands or collapses the Liquid Glass tuning sliders in Settings.
+    ToggleGlassOptions,
+    /// Lets the user choose a custom image to replace the Smooth logo.
+    ChooseLogo,
+    /// The Run dialog of Windows.
+    RunDialog,
     Quit,
     RestartExplorer,
 }
@@ -282,9 +323,6 @@ pub enum Stage {
     #[default]
     Rest,
     Looking,
-    Fetching(f32),
-    /// In place; this copy is about to end.
-    Ready,
     Failed(String),
 }
 impl Update {
@@ -293,7 +331,7 @@ impl Update {
         self.release.as_ref().filter(|r| r.version > Version::own())
     }
     pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Fetching(_) | Stage::Ready)
+        self.stage == Stage::Looking
     }
 }
 
@@ -302,6 +340,14 @@ pub struct Code {
     pub digits: String,
     pub from: String,
     pub copied: bool,
+    pub until: Instant,
+}
+
+/// A Bluetooth device that has just connected, with its battery if known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceToast {
+    pub name: String,
+    pub battery: Option<u8>,
     pub until: Instant,
 }
 
@@ -323,6 +369,7 @@ pub enum Pill {
     Toast,
     Shot,
     Code,
+    Device,
     Timer,
     Media,
     Next(usize),
@@ -355,11 +402,20 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    pub lyrics: Option<Lyrics>,
+    /// Title/artist/duration the lyrics belong to; stale answers are dropped.
+    pub lyrics_for: String,
+    pub readings: Vec<Reading>,
+    pub device: Option<DeviceToast>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
+    pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    pub mouse: Option<os::mouse::Mouse>,
+    /// The mouse did not answer the last look; its level is the last known.
+    pub mouse_stale: bool,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -392,7 +448,13 @@ pub struct State {
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
-    pub wallpapers: Vec<String>,
+    pub wallpapers: Vec<(String, String)>,
+    pub wall_active: Vec<String>,
+    pub wall_recent: Vec<String>,
+    pub wall_tab: WallTab,
+    pub wall_engine: bool,
+    pub wall_engine_running: bool,
+    pub wall_paused: bool,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
 
@@ -414,6 +476,9 @@ pub struct State {
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub glass_open: bool,
+    /// Windows whose DWM thumbnail could not be registered (fallback icon is shown).
+    pub thumb_failed: RefCell<HashSet<isize>>,
 }
 
 impl State {
@@ -441,11 +506,18 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            lyrics: None,
+            lyrics_for: String::new(),
+            readings: vec![],
+            device: None,
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
+            mixer: false,
             net: Default::default(),
             battery: None,
+            mouse: None,
+            mouse_stale: false,
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -474,6 +546,12 @@ impl State {
             update: Update::default(),
             wallpaper: None,
             wallpapers: vec![],
+            wall_active: vec![],
+            wall_recent: vec![],
+            wall_tab: WallTab::All,
+            wall_engine: false,
+            wall_engine_running: false,
+            wall_paused: false,
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
@@ -491,6 +569,8 @@ impl State {
             monitor: 0,
             claude_ready: false,
             autostart: false,
+            glass_open: false,
+            thumb_failed: Default::default(),
         }
     }
     pub fn today(&self) -> Date {
@@ -534,6 +614,46 @@ impl State {
         let app = self.apps.iter().find(|a| a.id == *id).or_else(|| self.apps.iter().filter(|a| under(&a.id)).max_by_key(|a| a.id.len()));
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
     }
+    pub fn is_wall_active(&self, path: &str) -> bool {
+        self.wall_active.iter().any(|a| smooth_core::wallpaper_engine::same_path(a, path))
+    }
+    pub fn is_wall_recent(&self, path: &str) -> bool {
+        !self.is_wall_active(path) && self.wall_recent.iter().any(|r| smooth_core::wallpaper_engine::same_path(r, path))
+    }
+    /// Marks a wallpaper as recently used (moving it to the front) and active. Returns true if `wall_recent` changed.
+    pub fn mark_wall_recent(&mut self, path: &str) -> bool {
+        if self.wall_recent.first().is_some_and(|f| smooth_core::wallpaper_engine::same_path(f, path)) {
+            return false;
+        }
+        self.wall_recent.retain(|r| !smooth_core::wallpaper_engine::same_path(r, path));
+        self.wall_recent.insert(0, path.to_string());
+        self.wall_recent.truncate(30);
+        true
+    }
+    pub fn mark_wall_used(&mut self, path: &str) {
+        self.mark_wall_recent(path);
+        self.wall_active.retain(|a| !smooth_core::wallpaper_engine::same_path(a, path));
+        self.wall_active.insert(0, path.to_string());
+    }
+    pub fn shown_wallpapers(&self) -> Vec<&(String, String)> {
+        let mut out: Vec<_> = self
+            .wallpapers
+            .iter()
+            .filter(|(p, _)| {
+                let engine = smooth_core::wallpaper_engine::is_project(p);
+                if self.wall_engine_running {
+                    return engine;
+                }
+                match self.wall_tab {
+                    WallTab::All => true,
+                    WallTab::Engine => engine,
+                    WallTab::Windows => !engine,
+                }
+            })
+            .collect();
+        out.sort_by_key(|(p, _)| smooth_core::wallpaper_engine::sort_key(p, &self.wall_active, &self.wall_recent));
+        out
+    }
     pub fn app_name(&self, id: &str) -> String {
         if let Some(a) = self.app(id) {
             return a.name.clone();
@@ -559,6 +679,8 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.device.as_ref().is_some_and(|d| d.until > now) {
+            Pill::Device
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
@@ -607,6 +729,13 @@ impl State {
         v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
+    }
+    /// The lyric line for the current position, if lyrics are on and loaded.
+    pub fn lyric(&self) -> Option<&str> {
+        if !self.cfg.home.lyrics {
+            return None;
+        }
+        self.lyrics.as_ref()?.at(self.track.as_ref()?.now())
     }
     pub fn unread(&self) -> usize {
         self.notes.len()

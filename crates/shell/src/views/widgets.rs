@@ -2,6 +2,7 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::Bitmap;
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{span, Date, DAY};
 use smooth_core::i18n::{capital, plural, tr, weekday, weekday_short};
@@ -31,6 +32,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Custom => (380.0, (PAD * 2.0 + 34.0 + st.cfg.widgets.len().max(1) as f32 * 58.0).min(max)),
             Island::Apps => {
                 let n = st.tasks.len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -134,12 +136,67 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
-            title(ui, &mut a, tr("Wallpaper"), "");
-            a.cut_top(4.0);
+            title(ui, &mut a, tr("Wallpaper"), if st.wall_engine_running { "Wallpaper Engine" } else { "" });
+            let has_engine = st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p));
+            if has_engine && !st.wall_engine_running {
+                let tabs = [
+                    (tr("All").to_string(), st.wall_tab == WallTab::All, Act::WallTab(WallTab::All)),
+                    ("Wallpaper Engine".to_string(), st.wall_tab == WallTab::Engine, Act::WallTab(WallTab::Engine)),
+                    ("Windows".to_string(), st.wall_tab == WallTab::Windows, Act::WallTab(WallTab::Windows)),
+                ];
+                ui.segments(a.cut_top(34.0), &tabs);
+                a.cut_top(10.0);
+            } else {
+                a.cut_top(4.0);
+            }
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
-            ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
-            ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
+            if st.wall_engine_running {
+                let cols = foot.columns(2, 8.0);
+                if st.wall_paused {
+                    ui.button(cols[0], Some(g::PLAY), tr("Play"), Kind::Normal, Act::WallEngine(WallCmd::Play));
+                } else {
+                    ui.button(cols[0], Some(g::PAUSE), tr("Pause"), Kind::Normal, Act::WallEngine(WallCmd::Pause));
+                }
+                ui.button(cols[1], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
+            } else if st.wall_engine {
+                let cols = foot.columns(2, 8.0);
+                ui.button(cols[0], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
+                ui.button(cols[1], None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
+            } else {
+                ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
+            }
+            let items = st.shown_wallpapers();
+            if items.is_empty() && (st.wall_engine_running || st.wall_tab == WallTab::Engine) {
+                ui.empty(a, g::PICTURE, tr("No Wallpaper Engine wallpapers"), tr("Subscribe or create one in Wallpaper Engine"));
+            } else {
+                ui.out.body = Some((a, items.len().div_ceil(3) as f32 * 88.0));
+            }
+        }
+        Island::Custom => {
+            title(ui, &mut a, tr("Custom widgets"), "");
+            if st.cfg.widgets.is_empty() {
+                ui.empty(a, g::BOLT, tr("No custom widgets yet"), tr("Add them in config.toml; see the example in settings"));
+            } else {
+                for cfg in &st.cfg.widgets {
+                    let r = a.cut_top(58.0).inset(0.0, 4.0);
+                    ui.card(r);
+                    let mut q = r.inset(14.0, 9.0);
+                    let reading = st.readings.iter().find(|x| x.name == cfg.name);
+                    let value = match reading {
+                        Some(x) if x.ok => format!("{}{}", x.value, if x.unit.is_empty() { String::new() } else { format!(" {}", x.unit) }),
+                        Some(_) => tr("No reading").to_string(),
+                        None => "…".to_string(),
+                    };
+                    let w = ui.p.measure(&value, 16.0, 600) + 8.0;
+                    ui.right(&value, q.cut_right(w), 16.0, 600, c.text);
+                    ui.text(&cfg.name, rect(q.x, q.y, q.w, 20.0), 13.5, 600, c.text);
+                    ui.text(&cfg.source, rect(q.x, q.y + 20.0, q.w, 16.0), 11.0, 400, c.faint);
+                    if !cfg.link.is_empty() {
+                        ui.spot(r, &cfg.name, 16.0, Act::Url(cfg.link.clone()));
+                    }
+                }
+            }
         }
         Island::Apps => {
             let rest = &st.tasks[ui.ctx.apps.min(st.tasks.len())..];
@@ -298,19 +355,49 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     }
     ui.out.body = Some((a, plans_height(st)));
 }
+/// Official embedded logo for known AI services; falls back to an installed app icon or initial letter.
+pub fn ai_logo(ui: &Ui, maker: &str, r: Rect) {
+    let bytes: Option<&'static [u8]> = if maker.eq_ignore_ascii_case("claude") {
+        Some(include_bytes!("../../assets/claude.png"))
+    } else if maker.eq_ignore_ascii_case("codex") || maker.eq_ignore_ascii_case("openai") {
+        Some(if ui.c.dark { include_bytes!("../../assets/openai-dark.png") } else { include_bytes!("../../assets/openai-light.png") })
+    } else if maker.eq_ignore_ascii_case("antigravity") {
+        Some(include_bytes!("../../assets/antigravity.png"))
+    } else {
+        None
+    };
+    if let Some(b) = bytes.and_then(embedded_logo) {
+        ui.p.image_fit(&b, r, 1.0);
+        return;
+    }
+    // The program of that service lends its icon, if it is here.
+    let app = ui.st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(maker)).or_else(|| ui.st.apps.iter().find(|a| a.name.starts_with(maker)));
+    match app {
+        Some(a) => ui.picture(&IconRef::App(a.id.clone()), r),
+        None => letter(ui.p, &ui.c, maker, r),
+    }
+}
+
+fn embedded_logo(bytes: &'static [u8]) -> Option<std::rc::Rc<Bitmap>> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<usize, Option<std::rc::Rc<Bitmap>>>> = Default::default();
+    }
+    CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        map.entry(bytes.as_ptr() as usize).or_insert_with(|| smooth_platform::image::decode(bytes, 0).ok().map(|p| Bitmap::new(p.w, p.h, p.bgra))).clone()
+    })
+}
+
 fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let (st, c, now) = (ui.st, ui.c, utc(ui.st));
     ui.card(r);
     let mut q = r.inset(15.0, 13.0);
     let mut h = q.cut_top(HEAD).inset(0.0, 1.0);
     h.h = 22.0;
-    // The program of that service lends its icon, if it is here.
-    let app = st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
     let icon = h.cut_left(22.0);
-    match app {
-        Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
-        None => letter(ui.p, &c, &p.maker, icon),
-    }
+    ai_logo(ui, &p.maker, icon);
     h.cut_left(9.0);
     if now - p.seen > 1800 {
         let old = format!("{} {}", tr("Last seen"), span(now - p.seen));
@@ -479,14 +566,21 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
     if closes {
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
     }
+    let owner = ui.st.owner.get(&w.hwnd).cloned();
+    if let Some(id) = &owner {
+        ui.picture(&IconRef::App(id.clone()), h.cut_left(18.0).center(17.0, 17.0));
+        h.cut_left(7.0);
+    }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
     ui.p.fill(shot, 9.0, ui.c.card);
-    if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
-        ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
+    if ui.st.thumb_failed.borrow().contains(&w.hwnd) {
+        if let Some(id) = owner {
+            ui.picture(&IconRef::App(id), shot.center(40.0, 40.0));
+        }
     }
+    // Always request DWM thumbnail (works for minimized windows too after Win+D).
+    ui.out.thumbs.push((w.hwnd, shot));
 }
 
 pub fn body(ui: &mut Ui, w: &What) {
@@ -503,15 +597,37 @@ pub fn body(ui: &mut Ui, w: &What) {
     if *w != What::Widget(Island::Wallpaper) {
         return;
     }
-    for row in st.wallpapers.chunks(3) {
-        for (p, r) in row.iter().zip(a.cut_top(88.0).columns(3, 8.0)) {
+    let items = st.shown_wallpapers();
+    for row in items.chunks(3) {
+        for ((p, name), r) in row.iter().zip(a.cut_top(88.0).columns(3, 8.0)) {
             let r = rect(r.x, r.y, r.w, r.h - 8.0);
             match st.icon(&format!("wall:{p}")) {
                 Some(b) => ui.p.image(&b, r, 12.0, 1.0),
                 None => ui.p.fill(r, 12.0, ui.c.card),
             }
-            let name = smooth_platform::util::file_stem(p);
-            ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
+            if smooth_core::wallpaper_engine::is_project(p) {
+                let badge = rect(r.x + 6.0, r.bottom() - 24.0, r.w - 12.0, 18.0);
+                ui.p.fill(badge, 9.0, smooth_core::color::Color::BLACK.alpha(0.58));
+                let mut q = badge.inset(6.0, 0.0);
+                ui.p.icon(g::PLAY, q.cut_left(12.0), 8.5, smooth_core::color::Color::WHITE);
+                q.cut_left(4.0);
+                ui.text(name, q, 10.5, 600, smooth_core::color::Color::WHITE);
+            }
+            if st.is_wall_active(p) {
+                ui.p.stroke(r, 12.0, 2.5, ui.c.accent);
+                let label = tr("Active");
+                let w = ui.p.measure(label, 10.0, 600) + 12.0;
+                let pill = rect(r.x + 6.0, r.y + 6.0, w, 17.0);
+                ui.p.fill(pill, 8.5, ui.c.accent);
+                ui.center(label, pill, 10.0, 600, ui.c.on_accent);
+            } else if st.is_wall_recent(p) {
+                let label = tr("Recent");
+                let w = ui.p.measure(label, 10.0, 600) + 12.0;
+                let pill = rect(r.x + 6.0, r.y + 6.0, w, 17.0);
+                ui.p.fill(pill, 8.5, smooth_core::color::Color::BLACK.alpha(0.58));
+                ui.center(label, pill, 10.0, 600, smooth_core::color::Color::WHITE);
+            }
+            ui.spot(r, name, 12.0, Act::Wallpaper(p.clone()));
         }
     }
 }

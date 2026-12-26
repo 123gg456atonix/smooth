@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Detail, Island, Ring};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -104,7 +104,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
             match name {
-                "updating" => st.update.stage = Stage::Fetching(0.46),
+                "updating" => st.update.stage = Stage::Looking,
                 "stuck" => st.update.stage = Stage::Failed(tr("What arrived is not what was published").into()),
                 _ => {}
             }
@@ -147,6 +147,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "quick" => What::Quick(Quick::Main),
         "wifi" => What::Quick(Quick::Wifi),
         "bluetooth" => What::Quick(Quick::Bluetooth),
+        "mixer" | "mixer-empty" => {
+            st.mixer = true;
+            if name == "mixer-empty" {
+                st.sound.sessions.clear();
+            }
+            What::Quick(Quick::Main)
+        }
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
@@ -158,7 +165,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
-            Some(("settings", p)) => What::Settings(page(p)?),
+            Some(("settings", p)) => {
+                if p == "ai-open" {
+                    st.cfg.ai.detail = Detail::Accounts;
+                    st.cfg.ai.rings = Ring::Dual;
+                    What::Settings(Page::Ai)
+                } else {
+                    What::Settings(page(p)?)
+                }
+            }
+            Some(("ai", mode)) => {
+                st.cfg.ai.detail = Detail::Accounts;
+                match mode {
+                    "logos" => (st.cfg.ai.rings, st.cfg.ai.logos, st.cfg.ai.names, st.cfg.ai.numbers) = (Ring::Single, true, false, true),
+                    "dual" => (st.cfg.ai.rings, st.cfg.ai.logos, st.cfg.ai.names, st.cfg.ai.numbers) = (Ring::Dual, true, false, true),
+                    "minimal" => (st.cfg.ai.rings, st.cfg.ai.logos, st.cfg.ai.names, st.cfg.ai.numbers) = (Ring::Dual, true, false, false),
+                    "names" => (st.cfg.ai.rings, st.cfg.ai.logos, st.cfg.ai.names, st.cfg.ai.numbers) = (Ring::Dual, true, true, true),
+                    _ => return None,
+                }
+                What::Island(Island::Ai)
+            }
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("pill", mode)) => {
                 if mode != "music" {
@@ -324,7 +350,7 @@ fn new_version(newer: bool) -> Update {
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
         Note::Head("New".into()),
-        item("Smooth updates itself: the pill tells when there is a new version, one click brings it."),
+        item("New versions are only looked for when you click in Settings; nothing installs itself."),
         item("Windows can be moved to another screen by dragging their preview."),
         Note::Head("Better".into()),
         item("Alt+Tab lays windows out wider than tall."),
@@ -340,9 +366,14 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
-    for i in (1..=14).rev() {
-        let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+    if st.cfg.look.shadow && st.cfg.look.shadow_opacity > 0.0 && st.cfg.look.shadow_radius > 0.0 {
+        let base = if st.pal.dark { 0.018 } else { 0.007 };
+        let alpha = base * st.cfg.look.shadow_opacity;
+        let step = 1.6 * (st.cfg.look.shadow_radius / 34.0);
+        for i in (1..=14).rev() {
+            let g = i as f32 * step;
+            p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(alpha));
+        }
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, 1.0, st.pal.rim);
@@ -458,7 +489,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             }
             None => {
                 st.accent = smooth_core::color::accent(&p.rgba()).unwrap_or(st.accent);
-                p.blur(9);
+                p.blur(st.cfg.look.blur as usize);
             }
         }
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
@@ -600,8 +631,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.accounts = vec![
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
+        plan("antigravity", "Antigravity", "Antigravity", vec![win("", 12.0, 14400, 18000), win("", 24.0, 5 * 86400, 7 * 86400)], 60),
     ];
-    st.found = crate::jobs::Found { t3: Some(2), own: vec![] };
+    st.found = crate::jobs::Found { t3: Some(2), antigravity: true, own: vec![] };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {
@@ -609,7 +641,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
-    st.wallpapers = os::wallpaper::choices(12);
+    st.wallpapers = os::wallpaper::choices_named(12, 12);
     st.towns = vec![];
     st
 }

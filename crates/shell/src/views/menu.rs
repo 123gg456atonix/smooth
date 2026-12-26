@@ -86,9 +86,6 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Bar => {
             let mut v = vec![];
-            if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
-            }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
@@ -109,6 +106,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
         Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
+        Menu::GlassWarning => vec![],
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![
@@ -139,7 +137,15 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
     }
 }
 
+const GLASS_WARN_W: f32 = 340.0;
+const GLASS_WARN_TITLE: &str = "Liquid Glass uses more resources";
+const GLASS_WARN_BODY: &str = "Smooth is built to stay lightweight. Liquid Glass renders real-time refraction and dispersion textures, which uses more GPU and memory than Blur.";
+
 pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
+    if matches!(m, Menu::GlassWarning) {
+        let body_h = sh.measure(tr(GLASS_WARN_BODY), 12.5, 400, Some(GLASS_WARN_W - 32.0)).1;
+        return (GLASS_WARN_W, 16.0 + 24.0 + 8.0 + body_h + 16.0 + 34.0 + 16.0);
+    }
     let v = items(st, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
     let w = w.fold(120.0, f32::max).min(320.0);
@@ -148,6 +154,20 @@ pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
     let c = ui.c;
+    if matches!(m, Menu::GlassWarning) {
+        let mut a = ui.p.area().inset(16.0, 16.0);
+        let mut head = a.cut_top(24.0);
+        ui.p.icon(g::INFO, head.cut_left(18.0), 15.0, c.accent);
+        head.cut_left(8.0);
+        ui.text(tr(GLASS_WARN_TITLE), head, 13.5, 600, c.text);
+        a.cut_top(8.0);
+        let h = ui.para(tr(GLASS_WARN_BODY), a, 12.5, c.dim);
+        a.cut_top(h + 16.0);
+        let btns = a.cut_top(34.0).columns(2, 8.0);
+        ui.button(btns[0], None, tr("Cancel"), Kind::Normal, Act::None);
+        ui.button(btns[1], None, tr("Enable"), Kind::Primary, Act::EnableGlass);
+        return;
+    }
     let mut a = ui.p.area().inset(7.0, 7.0);
     for i in items(ui.st, m) {
         let Some(i) = i else {
