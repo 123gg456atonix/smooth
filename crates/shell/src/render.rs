@@ -464,7 +464,10 @@ fn liquid_showcase_seq(
         }
     }
 
-    let islands = layout::islands(st, sh, &mut ctx, None);
+    st.cfg.bar.order.retain(|i| !matches!(i, Island::Github | Island::Disk));
+    let islands_rest = layout::islands(st, sh, &mut ctx, None);
+    let home_sz = views::size(st, sh, ctx, &What::Home);
+    let islands_home = layout::islands(st, sh, &mut ctx, Some((Island::Pill, home_sz)));
     let liq = smooth_compose::Liquid {
         refraction: st.cfg.look.glass_refraction,
         depth: st.cfg.look.glass_depth,
@@ -476,33 +479,18 @@ fn liquid_showcase_seq(
         border: st.cfg.look.glass_border,
     };
 
-    // Pre-render the static base layer (wallpaper + Liquid Glass floating bar).
-    let mut bar_lenses = Vec::with_capacity(islands.len());
-    for (i, r) in &islands {
-        let what = What::Island(*i);
-        let rad = views::radius(&what, r.h);
-        let shape = smooth_compose::Shape { rect: rect(r.x * scale, r.y * scale, r.w * scale, r.h * scale), radius: rad * scale };
-        let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(&bg_bmp, (pw as f32, ph as f32), shape, &liq, scale, true);
-        bar_lenses.push((*i, *r, rad, Bitmap::new(lw, lh, lpx)));
+    // Pre-render each island's resting content bitmap once (so islands can glide smoothly apart
+    // and the Pill's own text can cross-fade cleanly into Home, matching real Smooth).
+    let mut island_cbmps = std::collections::HashMap::new();
+    for (i, r) in &islands_rest {
+        let px_buf = gfx.offscreen((r.w * scale).ceil() as u32, (r.h * scale).ceil() as u32, scale, |p| {
+            view(p, st, ctx, &What::Island(*i), rect(0.0, 0.0, r.w, r.h));
+        })?;
+        island_cbmps.insert(*i, Bitmap::new((r.w * scale).ceil() as u32, (r.h * scale).ceil() as u32, px_buf));
     }
-    let base_px = gfx.offscreen(pw, ph, scale, |p| {
-        p.image(&bg_bmp, rect(0.0, 0.0, w, h), 0.0, 1.0);
-        for (i, r, rad, bmp) in &bar_lenses {
-            for k in (1..=8).rev() {
-                let g = k as f32 * 1.8;
-                p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), rad + g, Color::BLACK.alpha(0.018));
-            }
-            p.image(bmp, *r, *rad, 1.0);
-            p.fill_gradient(*r, *rad, &[(0.0, Color::WHITE.alpha(0.08)), (1.0, Color::BLACK.alpha(0.06))], false);
-            view(p, st, ctx, &What::Island(*i), *r);
-        }
-    })?;
-    let base_bmp = Bitmap::new(pw, ph, base_px);
 
     // Pre-render Home and Settings->Appearance content layers once.
-    let pill_r = islands.iter().find(|(i, _)| *i == Island::Pill).map(|(_, r)| *r).unwrap_or(rect(w / 2.0 - 110.0, h - 56.0, 220.0, 46.0));
-    let home_sz = views::size(st, sh, ctx, &What::Home);
-    let home_target = rect((w - home_sz.0) * 0.5, h - 70.0 - home_sz.1.min(h - 92.0), home_sz.0, home_sz.1.min(h - 92.0));
+    let home_target = islands_home.iter().find(|(i, _)| *i == Island::Pill).map(|(_, r)| *r).unwrap_or(rect((w - home_sz.0) * 0.5, h - 10.0 - home_sz.1, home_sz.0, home_sz.1));
     let home_rad = views::radius(&What::Home, home_target.h);
     let home_cpx = gfx.offscreen((home_target.w * scale).ceil() as u32, (home_target.h * scale).ceil() as u32, scale, |p| {
         view(p, st, ctx, &What::Home, rect(0.0, 0.0, home_target.w, home_target.h));
@@ -511,115 +499,179 @@ fn liquid_showcase_seq(
 
     let set_what = What::Settings(Page::Look);
     let set_sz = views::size(st, sh, ctx, &set_what);
-    let set_target = rect((w - set_sz.0) * 0.5, (h - 70.0 - set_sz.1) * 0.5, set_sz.0, set_sz.1);
+    let set_target = layout::middle(ctx, set_sz);
     let set_rad = views::radius(&set_what, set_target.h);
     let set_cpx = gfx.offscreen((set_target.w * scale).ceil() as u32, (set_target.h * scale).ceil() as u32, scale, |p| {
         view(p, st, ctx, &set_what, rect(0.0, 0.0, set_target.w, set_target.h));
     })?;
     let set_cbmp = Bitmap::new((set_target.w * scale).ceil() as u32, (set_target.h * scale).ceil() as u32, set_cpx);
 
+    // Pre-render resting lenses & full resting frame (used whenever bar islands are settled).
+    let mut rest_lenses = Vec::with_capacity(islands_rest.len());
+    for (i, r) in &islands_rest {
+        let what = What::Island(*i);
+        let rad = views::radius(&what, r.h);
+        let shape = smooth_compose::Shape { rect: rect(r.x * scale, r.y * scale, r.w * scale, r.h * scale), radius: rad * scale };
+        let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(&bg_bmp, (pw as f32, ph as f32), shape, &liq, scale, true);
+        rest_lenses.push((*i, *r, rad, Bitmap::new(lw, lh, lpx)));
+    }
+    let rest_px = gfx.offscreen(pw, ph, scale, |p| {
+        p.image(&bg_bmp, rect(0.0, 0.0, w, h), 0.0, 1.0);
+        for (i, r, rad, bmp) in &rest_lenses {
+            for k in (1..=8).rev() {
+                let g = k as f32 * 1.8;
+                p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), rad + g, Color::BLACK.alpha(0.018));
+            }
+            p.image(bmp, *r, *rad, 1.0);
+            p.fill_gradient(*r, *rad, &[(0.0, Color::WHITE.alpha(0.08)), (1.0, Color::BLACK.alpha(0.06))], false);
+            if let Some(cb) = island_cbmps.get(i) {
+                p.image(cb, *r, *rad, 1.0);
+            }
+        }
+    })?;
+    let rest_bmp = Bitmap::new(pw, ph, rest_px);
+
+    // Pre-render fully parted bar (open Home) lenses too so steady hold frames reuse them cleanly.
+    let home_map: std::collections::HashMap<Island, Rect> = islands_home.iter().copied().collect();
+    let lerp_r = |a: Rect, b: Rect, t: f32| rect(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, (a.w + (b.w - a.w) * t).max(8.0), (a.h + (b.h - a.h) * t).max(8.0));
+
     let motion = smooth_motion::Motion::default();
     let sp_open = motion.panel().unwrap(); // omega=15.0, zeta=0.78 (exact Smooth spring)
     let sp_close = motion.retreat().unwrap(); // omega=19.0, zeta=1.0 (no overshoot on exit)
     let ease_out = |u: f32| 1.0 - (1.0 - u.clamp(0.0, 1.0)).powi(3);
+    let ease_in_out = |u: f32| {
+        let u = u.clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    };
 
-    type DemoPanel<'a> = Option<(Rect, Rect, f32, &'a Bitmap, f32, f32, f32, f32)>;
-    // Paint one panel frame using real Liquid Glass refraction over the static wallpaper.
-    let paint_frame = |path: &str, panel: DemoPanel<'_>| -> Result<()> {
-        let panel_lens = if let Some((cur, _, rad, _, glass_a, _, _, _)) = panel {
-            if glass_a > 0.01 && cur.w >= 8.0 && cur.h >= 8.0 {
-                let shape = smooth_compose::Shape { rect: rect(cur.x * scale, cur.y * scale, cur.w * scale, cur.h * scale), radius: rad * scale };
-                let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(&bg_bmp, (pw as f32, ph as f32), shape, &liq, scale, true);
-                Some(Bitmap::new(lw, lh, lpx))
+    let render_morph = |path: &str, open_v: f32, pill_a: f32, home_a: f32, home_zoom: f32| -> Result<()> {
+        let mut draw_list = Vec::with_capacity(islands_rest.len());
+        for (i, rr) in &islands_rest {
+            let hr = home_map.get(i).copied().unwrap_or(*rr);
+            let cur = lerp_r(*rr, hr, open_v);
+            let rad = if *i == Island::Pill {
+                let r0 = views::radius(&What::Island(Island::Pill), rr.h);
+                (r0 + (home_rad - r0) * open_v.clamp(0.0, 1.0)).min(cur.h * 0.5)
             } else {
-                None
-            }
-        } else {
-            None
-        };
+                views::radius(&What::Island(*i), cur.h)
+            };
+            let shape = smooth_compose::Shape { rect: rect(cur.x * scale, cur.y * scale, cur.w * scale, cur.h * scale), radius: rad * scale };
+            let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(&bg_bmp, (pw as f32, ph as f32), shape, &liq, scale, true);
+            draw_list.push((*i, *rr, cur, rad, Bitmap::new(lw, lh, lpx)));
+        }
         let out_px = gfx.offscreen(pw, ph, scale, |p| {
-            p.image(&base_bmp, rect(0.0, 0.0, w, h), 0.0, 1.0);
-            if let (Some((cur, target, rad, cbmp, glass_a, cont_a, zoom, ay)), Some(lbmp)) = (panel, &panel_lens) {
-                for k in (1..=12).rev() {
-                    let g = k as f32 * 2.0;
-                    p.fill(rect(cur.x - g, cur.y - g + 6.0, cur.w + 2.0 * g, cur.h + 2.0 * g), rad + g, Color::BLACK.alpha(0.015 * glass_a));
-                }
-                p.image(lbmp, cur, rad, glass_a);
-                p.fill_gradient(cur, rad, &[(0.0, Color::WHITE.alpha(0.055 * glass_a)), (1.0, Color::BLACK.alpha(0.14 * glass_a))], false);
-                if cont_a > 0.01 {
-                    let zw = target.w * zoom;
-                    let zh = target.h * zoom;
-                    let ox = cur.cx() - zw * 0.5;
-                    let oy = cur.y + (cur.h - zh) * ay;
-                    p.clip(cur);
-                    p.image(cbmp, rect(ox, oy, zw, zh), rad, cont_a);
-                    p.unclip();
+            p.image(&bg_bmp, rect(0.0, 0.0, w, h), 0.0, 1.0);
+            // Draw non-Pill islands first so the growing Home panel always lies above its neighbours.
+            for pass in 0..2 {
+                for (i, rr, cur, rad, lbmp) in &draw_list {
+                    if (pass == 0) == (*i == Island::Pill) {
+                        continue;
+                    }
+                    let is_pill = *i == Island::Pill;
+                    let shadow_steps = if is_pill && open_v > 0.05 { 12 } else { 8 };
+                    for k in (1..=shadow_steps).rev() {
+                        let g = k as f32 * if is_pill && open_v > 0.05 { 2.0 } else { 1.8 };
+                        let a = if is_pill && open_v > 0.05 { 0.015 } else { 0.018 };
+                        p.fill(rect(cur.x - g, cur.y - g + 5.0, cur.w + 2.0 * g, cur.h + 2.0 * g), rad + g, Color::BLACK.alpha(a));
+                    }
+                    p.image(lbmp, *cur, *rad, 1.0);
+                    let bottom_shade = if is_pill { 0.06 + 0.08 * open_v.clamp(0.0, 1.0) } else { 0.06 };
+                    p.fill_gradient(*cur, *rad, &[(0.0, Color::WHITE.alpha(0.07)), (1.0, Color::BLACK.alpha(bottom_shade))], false);
+                    if is_pill {
+                        p.clip(*cur);
+                        if pill_a > 0.01 {
+                            if let Some(cb) = island_cbmps.get(i) {
+                                p.image(cb, rect(cur.cx() - rr.w * 0.5, cur.bottom() - rr.h, rr.w, rr.h), *rad, pill_a);
+                            }
+                        }
+                        if home_a > 0.01 {
+                            let zw = home_target.w * home_zoom;
+                            let zh = home_target.h * home_zoom;
+                            p.image(&home_cbmp, rect(cur.cx() - zw * 0.5, cur.bottom() - zh, zw, zh), *rad, home_a);
+                        }
+                        p.unclip();
+                    } else if let Some(cb) = island_cbmps.get(i) {
+                        p.clip(*cur);
+                        p.image(cb, rect(cur.x, cur.y, rr.w, rr.h), *rad, 1.0);
+                        p.unclip();
+                    }
                 }
             }
         })?;
         os::image::save_png(std::path::Path::new(path), &Pixels { w: pw, h: ph, bgra: out_px })
     };
 
+    // Paint Settings sheet using exact Glass::pop_in / Glass::pop_out (fade + scale over resting bar).
+    let render_sheet = |path: &str, sheet: Option<(f32, f32)>| -> Result<()> {
+        let Some((s_v, alpha)) = sheet else {
+            return os::image::save_png(std::path::Path::new(path), &Pixels { w: pw, h: ph, bgra: rest_bmp.bgra.clone() });
+        };
+        let cw = set_target.w * s_v;
+        let ch = set_target.h * s_v;
+        let cur = rect(set_target.cx() - cw * 0.5, set_target.cy() - ch * 0.5, cw.max(12.0), ch.max(12.0));
+        let rad = set_rad * s_v;
+        let shape = smooth_compose::Shape { rect: rect(cur.x * scale, cur.y * scale, cur.w * scale, cur.h * scale), radius: rad * scale };
+        let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(&bg_bmp, (pw as f32, ph as f32), shape, &liq, scale, true);
+        let lbmp = Bitmap::new(lw, lh, lpx);
+        let out_px = gfx.offscreen(pw, ph, scale, |p| {
+            p.image(&rest_bmp, rect(0.0, 0.0, w, h), 0.0, 1.0);
+            for k in (1..=12).rev() {
+                let g = k as f32 * 2.0;
+                p.fill(rect(cur.x - g, cur.y - g + 6.0, cur.w + 2.0 * g, cur.h + 2.0 * g), rad + g, Color::BLACK.alpha(0.015 * alpha));
+            }
+            p.image(&lbmp, cur, rad, alpha);
+            p.fill_gradient(cur, rad, &[(0.0, Color::WHITE.alpha(0.055 * alpha)), (1.0, Color::BLACK.alpha(0.14 * alpha))], false);
+            p.image(&set_cbmp, cur, rad, alpha);
+        })?;
+        os::image::save_png(std::path::Path::new(path), &Pixels { w: pw, h: ph, bgra: out_px })
+    };
+
     if let Some(out) = single_out {
-        return paint_frame(out, Some((home_target, home_target, home_rad, &home_cbmp, 1.0, 1.0, 1.0, 1.0)));
+        return render_morph(out, 1.0, 0.0, 1.0, 1.0);
     }
 
     let Some(dir) = frames_dir else { return Ok(()) };
-    // Timeline (4.2s @ 30 FPS = 126 frames, seamless loop back to bare bar):
-    //   0.00..0.30s : clean bar at rest
-    //   0.30..1.80s : Home springs open from Pill (real Motion::panel()) & holds
-    //   1.80..2.22s : Home retreats smoothly into Pill (real Motion::retreat())
-    //   2.22..3.72s : Settings -> Appearance springs open in center & holds
-    //   3.72..4.20s : Settings retreats cleanly back to bar
+    // Timeline (4.5s @ 30 FPS = 135 frames, seamless loop back to bare bar):
+    //   0.00..0.35s : clean bar at rest
+    //   0.35..1.90s : Pill morphs into Home while neighbours part aside (real Motion::panel())
+    //   1.90..2.35s : Home retreats cleanly back into Pill (real Motion::retreat(), zero overshoot)
+    //   2.35..2.65s : brief clean bar beat
+    //   2.65..4.15s : Settings -> Appearance pops in (exact Glass::pop_in: 0.93->1.0, 140ms) & holds
+    //   4.15..4.50s : Settings -> Appearance pops out (exact Glass::pop_out: 1.0->0.96, 140ms)
     let cin = motion.content_in().as_secs_f32();
     let cout = motion.content_out().as_secs_f32();
-    let total_s = 4.2_f32;
+    let pop = motion.popover().as_secs_f32();
+    let total_s = 4.5_f32;
     for i in 0..count {
         let t = (i as f32 / count as f32) * total_s;
-        let panel: DemoPanel<'_> = if (0.30..2.22).contains(&t) {
-            let (open_v, glass_a, cont_a, zoom) = if t < 1.80 {
-                let dt = t - 0.30;
-                let (p, _) = sp_open.sample(0.0, 0.0, 1.0, dt);
-                let ga = ease_out(dt / 0.14);
-                let ca = ease_out((dt - cout * 0.5) / cin);
-                let z = 0.95 + 0.05 * ease_out(dt / (cin * 3.0));
-                (p, ga, ca, z)
+        let out_path = dir.join(format!("frame_{i:03}.png"));
+        let out_s = out_path.to_string_lossy();
+        if (0.35..2.35).contains(&t) {
+            if t < 1.90 {
+                let dt = t - 0.35;
+                let (open_v, _) = sp_open.sample(0.0, 0.0, 1.0, dt);
+                let pill_a = (1.0 - dt / cout).clamp(0.0, 1.0);
+                let home_a = ease_out((dt - cout * 0.5) / cin);
+                let home_z = 0.95 + 0.05 * ease_out(dt / (cin * 3.0));
+                render_morph(&out_s, open_v, pill_a, home_a, home_z)?;
             } else {
-                let dt = t - 1.80;
-                let (p, _) = sp_close.sample(1.0, 0.0, 0.0, dt);
-                let ga = (1.0 - dt / 0.24).clamp(0.0, 1.0);
-                let ca = (1.0 - dt / cout).clamp(0.0, 1.0);
-                (p, ga, ca, 1.0)
-            };
-            let cw = pill_r.w + (home_target.w - pill_r.w) * open_v;
-            let ch = pill_r.h + (home_target.h - pill_r.h) * open_v;
-            let cx = pill_r.cx() + (home_target.cx() - pill_r.cx()) * open_v;
-            let bot = pill_r.bottom() + (home_target.bottom() - pill_r.bottom()) * open_v;
-            let cur = rect(cx - cw * 0.5, bot - ch, cw.max(12.0), ch.max(12.0));
-            Some((cur, home_target, home_rad.min(cur.h * 0.5), &home_cbmp, glass_a, cont_a, zoom, 1.0))
-        } else if (2.22..4.12).contains(&t) {
-            let (s_v, glass_a, cont_a, zoom) = if t < 3.72 {
-                let dt = t - 2.22;
-                let (p, _) = sp_open.sample(0.92, 0.0, 1.0, dt);
-                let ga = ease_out(dt / 0.14);
-                let ca = ease_out((dt - cout * 0.5) / cin);
-                let z = 0.95 + 0.05 * ease_out(dt / (cin * 3.0));
-                (p, ga, ca, z)
+                let dt = t - 1.90;
+                let (open_v, _) = sp_close.sample(1.0, 0.0, 0.0, dt);
+                let home_a = (1.0 - dt / cout).clamp(0.0, 1.0);
+                let pill_a = ease_out((dt - cout * 0.5) / cin);
+                render_morph(&out_s, open_v, pill_a, home_a, 1.0)?;
+            }
+        } else if (2.65..4.15 + pop).contains(&t) {
+            if t < 4.15 {
+                let u = ease_out((t - 2.65) / pop);
+                render_sheet(&out_s, Some((0.93 + 0.07 * u, u)))?;
             } else {
-                let dt = t - 3.72;
-                let (p, _) = sp_close.sample(1.0, 0.0, 0.93, dt);
-                let ga = (1.0 - dt / 0.22).clamp(0.0, 1.0);
-                let ca = (1.0 - dt / cout).clamp(0.0, 1.0);
-                (p, ga, ca, 1.0)
-            };
-            let cw = set_target.w * s_v;
-            let ch = set_target.h * s_v;
-            let cur = rect(set_target.cx() - cw * 0.5, set_target.cy() - ch * 0.5, cw.max(12.0), ch.max(12.0));
-            Some((cur, set_target, set_rad * s_v, &set_cbmp, glass_a, cont_a, zoom, 0.5))
+                let u = ease_in_out((t - 4.15) / pop);
+                render_sheet(&out_s, Some((1.0 - 0.04 * u, 1.0 - u)))?;
+            }
         } else {
-            None
-        };
-        paint_frame(&dir.join(format!("frame_{i:03}.png")).to_string_lossy(), panel)?;
+            render_sheet(&out_s, None)?;
+        }
     }
     Ok(())
 }

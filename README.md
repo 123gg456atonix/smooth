@@ -105,15 +105,15 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Appearance, Liquid Glass & New Features
 
-<p align="center"><img src="docs/images/liquid-glass-demo.webp" width="100%" alt="Spring-animated Liquid Glass showcase of Smooth's floating bar, Home panel, and Appearance settings over a static violet wallpaper"></p>
+<p align="center"><img src="docs/images/liquid-glass-demo.webp" width="100%" alt="Spring-accurate Liquid Glass showcase: center Pill morphing into Home as bar islands part aside, followed by Appearance settings popping in and out over a static violet wallpaper"></p>
 
-<p align="center"><img src="docs/images/liquid-glass-clear.jpg" width="100%" alt="Crystal-clear Liquid Glass Home panel and floating bar over a violet wallpaper with Snell refraction and corner dispersion"></p>
+<p align="center"><img src="docs/images/liquid-glass-clear.jpg" width="100%" alt="Live crystal-clear Liquid Glass Settings window with real Snell refraction and corner dispersion"></p>
 
-<p align="center"><img src="docs/images/liquid-glass-bar.jpg" width="100%" alt="Floating Liquid Glass Smooth bar showing daily activity, CPU, memory, weather, clock, pill, app icons, AI ring and disk space"></p>
+<p align="center"><img src="docs/images/liquid-glass-bar.jpg" width="100%" alt="Floating Smooth bar showing custom Start logo, apps, live music pill, weather, AI ring, wallpaper thumbnail and memory island"></p>
 
 | Liquid Glass Appearance Settings | Local Spotify Integration | Wallpaper Engine Panel |
 |---|---|---|
-| ![Settings Appearance with Liquid Glass options expanded](docs/images/liquid-glass-settings.jpg) | ![Home panel with Spotify playback, green accent, Shuffle and Repeat controls](docs/images/spotify-player.jpg) | ![Wallpaper Engine panel with Pause, Next and Wallpaper Engine CLI buttons](docs/images/wallpaper-engine.jpg) |
+| ![Settings Appearance with Liquid Glass options expanded](docs/images/liquid-glass-settings.jpg) | ![Home panel with Spotify playback, Shuffle and Repeat controls](docs/images/spotify-player.jpg) | ![Wallpaper Engine panel with Active and Recent badges and Pause, Next, Wallpaper Engine CLI buttons](docs/images/wallpaper-engine.jpg) |
 
 This fork builds on upstream `fursonek/smooth` (`7815378`) and adds the following features:
 
