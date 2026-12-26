@@ -210,7 +210,7 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), 34.0, Self::frost_blur(st), Self::liquid(st), None, st.pal.dark)?,
+            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st).0, Self::shadow(st).1, Self::frost_blur(st), Self::liquid(st), None, st.pal.dark)?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -241,12 +241,12 @@ impl Overlay {
         win::visible(input, true);
         Ok(o)
     }
-    fn shadow(st: &State) -> f32 {
-        if st.pal.dark {
-            1.0
-        } else {
-            0.55
+    fn shadow(st: &State) -> (f32, f32) {
+        if !st.cfg.look.shadow {
+            return (0.0, 0.0);
         }
+        let base = if st.pal.dark { 1.0 } else { 0.55 };
+        (base * st.cfg.look.shadow_opacity, st.cfg.look.shadow_radius)
     }
     fn frost_blur(st: &State) -> f32 {
         (st.cfg.look.blur as f32 / 9.0) * 20.4
@@ -287,9 +287,10 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
+        let (strength, radius) = Self::shadow(st);
         let liquid = Self::liquid(st);
         let raw = liquid.and_then(|_| raw_wall.cloned().or_else(|| st.wallpaper.clone()));
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), 34.0, Self::frost_blur(st), liquid, raw, st.pal.dark)?;
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength, radius, Self::frost_blur(st), liquid, raw, st.pal.dark)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;

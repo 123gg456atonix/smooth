@@ -180,6 +180,12 @@ pub struct Look {
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// Soft dark shadow behind the bar and panels.
+    pub shadow: bool,
+    /// Spread and blur radius of the shadow, in logical pixels (0 – 64).
+    pub shadow_radius: f32,
+    /// Opacity multiplier of the shadow (0.0 – 1.0).
+    pub shadow_opacity: f32,
     /// Blur radius for wallpaper backdrop and blur mode (0 – 24).
     pub blur: u32,
     /// Liquid Glass refraction strength (0 – 100).
@@ -359,6 +365,9 @@ impl Default for Look {
             material: Material::Blur,
             glass: Glass::Live,
             tint: 0.62,
+            shadow: true,
+            shadow_radius: 34.0,
+            shadow_opacity: 1.0,
             blur: 9,
             glass_refraction: 68.0,
             glass_depth: 38.0,
@@ -499,6 +508,8 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 34.0 };
+        self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
         self.look.blur = self.look.blur.min(24);
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 68.0);

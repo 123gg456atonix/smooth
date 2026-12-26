@@ -550,6 +550,8 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::ShadowRadius => self.set(|c| c.look.shadow_radius = (64.0 * v).round()),
+            Slide::ShadowOpacity => self.set(|c| c.look.shadow_opacity = v),
             Slide::Blur => self.set(|c| c.look.blur = (v * 24.0).round() as u32),
             Slide::GlassRefraction => self.set(|c| c.look.glass_refraction = (v * 100.0).round()),
             Slide::GlassDepth => self.set(|c| c.look.glass_depth = (4.0 + 56.0 * v).round()),

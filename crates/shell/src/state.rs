@@ -142,6 +142,8 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    ShadowRadius,
+    ShadowOpacity,
     Blur,
     GlassRefraction,
     GlassDepth,

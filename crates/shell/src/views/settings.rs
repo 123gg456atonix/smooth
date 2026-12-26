@@ -272,6 +272,17 @@ fn rows(l: &mut List, p: Page) {
                     l.ui.slider(r, cfg.look.blur as f32 / 24.0, None, "Blur", Slide::Blur);
                 }
             }
+            l.toggle("Shadow", "Soft dark glow behind the bar and panels", cfg.look.shadow, |c| c.look.shadow ^= true);
+            if cfg.look.shadow {
+                if let Some(q) = l.row("Shadow radius", "How far the shadow spreads and blurs", 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.shadow_radius / 64.0, None, "Shadow radius", Slide::ShadowRadius);
+                }
+                if let Some(q) = l.row("Shadow opacity", "How dark the shadow is", 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.shadow_opacity, None, "Shadow opacity", Slide::ShadowOpacity);
+                }
+            }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
