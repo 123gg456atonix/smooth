@@ -272,6 +272,8 @@ pub struct Alerts {
 #[serde(default)]
 pub struct Games {
     pub step_aside: bool,
+    /// Switch Liquid Glass to Blur and prune unused memory while a game or fullscreen app runs.
+    pub blur_in_fullscreen: bool,
     pub exes: Vec<String>,
 }
 
@@ -421,7 +423,7 @@ impl Default for Alerts {
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, exes: vec![] }
+        Self { step_aside: true, blur_in_fullscreen: false, exes: vec![] }
     }
 }
 impl Default for Feeds {

@@ -702,7 +702,7 @@ impl App {
             Tick::Restyle => self.restyle(),
             Tick::Wallpaper => self.wallpaper(),
             Tick::Glass => {
-                if self.st.cfg.look.material == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
+                if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
                     let live = self.visible && !self.game;
                     let live_apps = self.st.cfg.look.glass == Glass::Live;
                     self.sync_capture_affinity();
@@ -719,7 +719,7 @@ impl App {
             Tick::Display => self.rebuild(),
             Tick::Trim => {
                 self.thin_out();
-                if self.st.cfg.look.material != smooth_core::config::Material::Glass || self.game || !self.visible {
+                if self.effective_material() != smooth_core::config::Material::Glass || self.game || !self.visible {
                     self.raw_walls.clear();
                     jobs::trim_glass_pool();
                     smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
@@ -1191,7 +1191,7 @@ impl App {
             }
             Msg::GlassFrame(frames) => {
                 jobs::glass_frame_done();
-                if self.st.cfg.look.material != smooth_core::config::Material::Glass || self.st.cfg.look.glass == Glass::Solid {
+                if self.effective_material() != smooth_core::config::Material::Glass || self.st.cfg.look.glass == Glass::Solid {
                     return;
                 }
                 for (id, p) in frames {
@@ -1282,9 +1282,45 @@ impl App {
             win::exclude_from_capture(s.show, false);
         }
     }
+    fn effective_material(&self) -> smooth_core::config::Material {
+        if self.st.force_blur {
+            smooth_core::config::Material::Blur
+        } else {
+            self.st.cfg.look.material
+        }
+    }
+    fn prune_glass_and_ram(&mut self) {
+        self.cancel(Tick::Glass);
+        jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
+        self.raw_walls.clear();
+        jobs::trim_glass_pool();
+        smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+        self.thin_out();
+        self.gfx.trim();
+        util::give_back();
+    }
+    fn sync_fullscreen_material(&mut self) {
+        let want = self.st.cfg.games.blur_in_fullscreen
+            && self.st.cfg.look.material == smooth_core::config::Material::Glass
+            && (self.game || !self.covered.is_empty());
+        if want == self.st.force_blur {
+            return;
+        }
+        self.st.force_blur = want;
+        if want {
+            self.prune_glass_and_ram();
+            self.restyle();
+        } else {
+            self.wallpaper();
+            self.restyle();
+            if self.st.cfg.look.glass != Glass::Solid {
+                self.later(Tick::Glass, 16);
+            }
+        }
+    }
     pub fn restyle(&mut self) {
         let solid = self.solid();
-        let liquid = self.st.cfg.look.material == smooth_core::config::Material::Glass;
+        let liquid = self.effective_material() == smooth_core::config::Material::Glass;
         self.sync_capture_affinity();
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| self.st.cfg.look.glass == Glass::Wallpaper);
@@ -1295,7 +1331,7 @@ impl App {
     }
     pub fn wallpaper(&self) {
         let need_blur = self.st.cfg.look.glass == Glass::Wallpaper;
-        let need_raw = self.st.cfg.look.material == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid;
+        let need_raw = self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid;
         let live_apps = need_raw && self.st.cfg.look.glass == Glass::Live;
         let coords = || self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
         let v = if need_blur { coords() } else { vec![] };
@@ -1337,6 +1373,9 @@ impl App {
             })
             .map(|s| s.m.id)
             .collect();
+        self.st.force_blur = self.st.cfg.games.blur_in_fullscreen
+            && self.st.cfg.look.material == smooth_core::config::Material::Glass
+            && (self.game || !self.covered.is_empty());
         self.restyle();
         self.reserve();
         Ok(())
@@ -1555,6 +1594,7 @@ impl App {
         self.covered = covered;
         if covered_changed || game_changed {
             self.reserve();
+            self.sync_fullscreen_material();
         }
         self.aside();
         // Keep the bar raised above the desktop after Win+D / Show Desktop.
@@ -2105,7 +2145,7 @@ impl App {
             stripped_was.glass_border = now.look.glass_border;
             let liquid_only = was.general.language == now.general.language
                 && stripped_was == now.look
-                && now.look.material == smooth_core::config::Material::Glass;
+                && self.effective_material() == smooth_core::config::Material::Glass;
             if liquid_only {
                 let liq = smooth_compose::Liquid {
                     refraction: now.look.glass_refraction,
@@ -2127,24 +2167,22 @@ impl App {
                 }
                 self.look();
                 if was.look.glass != now.look.glass || was.look.material != now.look.material {
+                    self.sync_fullscreen_material();
                     self.sync_capture_affinity();
                     self.wallpaper();
-                    if now.look.material == smooth_core::config::Material::Glass && now.look.glass != Glass::Solid {
+                    if self.effective_material() == smooth_core::config::Material::Glass && now.look.glass != Glass::Solid {
                         self.later(Tick::Glass, 16);
                     } else {
-                        self.cancel(Tick::Glass);
-                        jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
-                        self.raw_walls.clear();
-                        jobs::trim_glass_pool();
-                        smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
-                        self.gfx.trim();
-                        util::give_back();
+                        self.prune_glass_and_ram();
                     }
                 } else if was.look.blur != now.look.blur && now.look.glass == Glass::Wallpaper {
                     self.after(Tick::Wallpaper, 60);
                 }
                 self.after(Tick::Restyle, 25);
             }
+        }
+        if was.games.blur_in_fullscreen != now.games.blur_in_fullscreen {
+            self.sync_fullscreen_material();
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();

@@ -481,6 +481,8 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub glass_open: bool,
+    /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
+    pub force_blur: bool,
     /// Windows whose DWM thumbnail could not be registered (fallback icon is shown).
     pub thumb_failed: RefCell<HashSet<isize>>,
 }
@@ -574,6 +576,7 @@ impl State {
             claude_ready: false,
             autostart: false,
             glass_open: false,
+            force_blur: false,
             thumb_failed: Default::default(),
         }
     }

@@ -251,7 +251,7 @@ impl Overlay {
     }
     fn liquid(st: &State) -> Option<Liquid> {
         let l = &st.cfg.look;
-        (l.material == smooth_core::config::Material::Glass).then_some(Liquid {
+        (!st.force_blur && l.material == smooth_core::config::Material::Glass).then_some(Liquid {
             refraction: l.glass_refraction,
             depth: l.glass_depth,
             dispersion: l.glass_dispersion,
@@ -568,8 +568,15 @@ impl Overlay {
             self.thumbs_fade = None;
         } else if self.thumbs_at.is_none() {
             if self.thumbs.is_empty() {
-                self.thumbs_at = Some(now + if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover() });
-                self.thumbs_fade = None;
+                if self.sheet.as_ref().is_some_and(|s| s.what == What::Switcher) {
+                    // Show Alt+Tab DWM previews immediately so empty tiles never flash wallpaper.
+                    self.thumbs_at = None;
+                    self.thumbs_fade = None;
+                    self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
+                } else {
+                    self.thumbs_at = Some(now + if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover() });
+                    self.thumbs_fade = None;
+                }
             } else if !self.thumbs.sources_match(&list) {
                 let (delay, fade) = (motion.content_out().mul_f32(0.5), motion.content_in());
                 if fade.is_zero() {
