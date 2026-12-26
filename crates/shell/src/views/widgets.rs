@@ -134,12 +134,42 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
-            title(ui, &mut a, tr("Wallpaper"), "");
-            a.cut_top(4.0);
+            title(ui, &mut a, tr("Wallpaper"), if st.wall_engine_running { "Wallpaper Engine" } else { "" });
+            let has_engine = st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p));
+            if has_engine && !st.wall_engine_running {
+                let tabs = [
+                    ("All".to_string(), st.wall_tab == WallTab::All, Act::WallTab(WallTab::All)),
+                    ("Wallpaper Engine".to_string(), st.wall_tab == WallTab::Engine, Act::WallTab(WallTab::Engine)),
+                    ("Windows".to_string(), st.wall_tab == WallTab::Windows, Act::WallTab(WallTab::Windows)),
+                ];
+                ui.segments(a.cut_top(34.0), &tabs);
+                a.cut_top(10.0);
+            } else {
+                a.cut_top(4.0);
+            }
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
-            ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
-            ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
+            if st.wall_engine_running {
+                let cols = foot.columns(2, 8.0);
+                if st.wall_paused {
+                    ui.button(cols[0], Some(g::PLAY), tr("Play"), Kind::Normal, Act::WallEngine(WallCmd::Play));
+                } else {
+                    ui.button(cols[0], Some(g::PAUSE), tr("Pause"), Kind::Normal, Act::WallEngine(WallCmd::Pause));
+                }
+                ui.button(cols[1], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
+            } else if st.wall_engine {
+                let cols = foot.columns(2, 8.0);
+                ui.button(cols[0], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
+                ui.button(cols[1], None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
+            } else {
+                ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
+            }
+            let items = st.shown_wallpapers();
+            if items.is_empty() && (st.wall_engine_running || st.wall_tab == WallTab::Engine) {
+                ui.empty(a, g::PICTURE, "No Wallpaper Engine wallpapers", "Subscribe or create one in Wallpaper Engine");
+            } else {
+                ui.out.body = Some((a, items.len().div_ceil(3) as f32 * 88.0));
+            }
         }
         Island::Apps => {
             let tasks = st.tasks_on(ui.ctx.monitor);
@@ -529,15 +559,35 @@ pub fn body(ui: &mut Ui, w: &What) {
     if *w != What::Widget(Island::Wallpaper) {
         return;
     }
-    for row in st.wallpapers.chunks(3) {
-        for (p, r) in row.iter().zip(a.cut_top(88.0).columns(3, 8.0)) {
+    let items = st.shown_wallpapers();
+    for row in items.chunks(3) {
+        for ((p, name), r) in row.iter().zip(a.cut_top(88.0).columns(3, 8.0)) {
             let r = rect(r.x, r.y, r.w, r.h - 8.0);
             match st.icon(&format!("wall:{p}")) {
                 Some(b) => ui.p.image(&b, r, 12.0, 1.0),
                 None => ui.p.fill(r, 12.0, ui.c.card),
             }
-            let name = smooth_platform::util::file_stem(p);
-            ui.spot(r, &name, 12.0, Act::Wallpaper(p.clone()));
+            if smooth_core::wallpaper_engine::is_project(p) {
+                let badge = rect(r.x + 6.0, r.bottom() - 24.0, r.w - 12.0, 18.0);
+                ui.p.fill(badge, 9.0, smooth_core::color::Color::BLACK.alpha(0.58));
+                let mut q = badge.inset(6.0, 0.0);
+                ui.p.icon(g::PLAY, q.cut_left(12.0), 8.5, smooth_core::color::Color::WHITE);
+                q.cut_left(4.0);
+                ui.text(name, q, 10.5, 600, smooth_core::color::Color::WHITE);
+            }
+            if st.is_wall_active(p) {
+                ui.p.stroke(r, 12.0, 2.5, ui.c.accent);
+                let w = ui.p.measure("Active", 10.0, 600) + 12.0;
+                let pill = rect(r.x + 6.0, r.y + 6.0, w, 17.0);
+                ui.p.fill(pill, 8.5, ui.c.accent);
+                ui.center("Active", pill, 10.0, 600, ui.c.on_accent);
+            } else if st.is_wall_recent(p) {
+                let w = ui.p.measure("Recent", 10.0, 600) + 12.0;
+                let pill = rect(r.x + 6.0, r.y + 6.0, w, 17.0);
+                ui.p.fill(pill, 8.5, smooth_core::color::Color::BLACK.alpha(0.58));
+                ui.center("Recent", pill, 10.0, 600, smooth_core::color::Color::WHITE);
+            }
+            ui.spot(r, name, 12.0, Act::Wallpaper(p.clone()));
         }
     }
 }

@@ -145,6 +145,14 @@ impl List<'_, '_, '_> {
         self.ui.p.icon(g::DOWN, rect(r.right() - 30.0, r.y, 20.0, r.h), 12.0, self.ui.c.dim);
         self.ui.button(r.inset(0.0, 0.0), None, label, Kind::Normal, Act::Open(What::Menu(menu))).detail = title.into();
     }
+    fn collapse(&mut self, title: &str, sub: &str, open: bool, act: Act) {
+        if let Some(r) = self.card(title, sub, 28.0) {
+            let q = r.inset(ROW_PAD, 0.0);
+            let ch = if open { g::DOWN } else { g::RIGHT };
+            self.ui.p.icon(ch, rect(q.right() - 18.0, q.cy() - 9.0, 18.0, 18.0), 13.0, self.ui.c.dim);
+            self.ui.spot(r, title, ROW_RADIUS, act);
+        }
+    }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
@@ -213,6 +221,9 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.toggle("Switch Glass to Blur in fullscreen", "Uses lighter Blur and prunes memory when a game or fullscreen app is active", cfg.games.blur_in_fullscreen, |c| {
+                c.games.blur_in_fullscreen ^= true
+            });
         }
         Page::Look => {
             l.section(tr("Glass"));
@@ -222,15 +233,55 @@ fn rows(l: &mut List, p: Page) {
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            let mat_items = [
+                ("Blur".to_string(), cfg.look.material == Material::Blur, Act::Set(Rc::new(|c: &mut Config| c.look.material = Material::Blur))),
+                ("Glass".to_string(), cfg.look.material == Material::Glass, if cfg.look.material == Material::Glass { Act::None } else { Act::Open(What::Menu(Menu::GlassWarning)) }),
+            ];
+            l.choose(
+                "Material",
+                if cfg.look.material == Material::Glass { "Liquid Glass with bevel refraction, dispersion and directional light" } else { "Classic frosted blur surface" },
+                &mat_items,
+            );
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+            }
+            if cfg.look.material == Material::Glass {
+                let open = st.glass_open;
+                l.collapse("Liquid Glass options", "Refraction, depth, dispersion, frost, light and splay", open, Act::ToggleGlassOptions);
+                if open {
+                    for (title, sub, value, slide) in [
+                        ("Refraction", "Curved-bevel lens bending", cfg.look.glass_refraction / 100.0, Slide::GlassRefraction),
+                        ("Depth", "Thickness of the refractive edge", (cfg.look.glass_depth - 4.0) / 56.0, Slide::GlassDepth),
+                        ("Dispersion", "RGB chromatic split along the rim", cfg.look.glass_dispersion / 100.0, Slide::GlassDispersion),
+                        ("Frost", "Diffusion blur inside the glass", cfg.look.glass_frost / 24.0, Slide::GlassFrost),
+                        ("Light angle", "Direction of the specular highlight", (cfg.look.glass_light_angle + 180.0) / 360.0, Slide::GlassLightAngle),
+                        ("Light intensity", "Brightness of the rim highlight", cfg.look.glass_light_intensity / 100.0, Slide::GlassLightIntensity),
+                        ("Splay", "Inner bevel sheen spread", cfg.look.glass_splay / 100.0, Slide::GlassSplay),
+                        ("Border", "Hairline rim opacity (0 removes it)", cfg.look.glass_border / 100.0, Slide::GlassBorder),
+                    ] {
+                        if let Some(q) = l.row(title, sub, 230.0) {
+                            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                            l.ui.slider(r, value, None, title, slide);
+                        }
+                    }
+                }
+            } else if cfg.look.glass != Glass::Solid {
+                if let Some(q) = l.row("Blur", "Backdrop diffusion radius (0 disables blur)", 230.0) {
+                    let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                    l.ui.slider(r, cfg.look.blur as f32 / 24.0, None, "Blur", Slide::Blur);
+                }
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
+            l.pick(
+                "Press style",
+                "How app icons respond when pressed",
+                picks!(cfg.look.press, look.press; "Bubbly" => PressStyle::Bubbly, "macOS" => PressStyle::Macos, "Windows" => PressStyle::Windows),
+            );
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             if !st.look.animations {
@@ -289,6 +340,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            l.toggle("Prefer Spotify", "Follow Spotify when multiple media players are open", cfg.home.prefer_spotify, |c| c.home.prefer_spotify ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);

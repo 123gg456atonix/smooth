@@ -64,8 +64,12 @@ pub enum Msg {
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
-    Wallpapers(Vec<String>),
+    /// A small picture of the desktop, its colour, blurred ones for glass, and sharper unblurred ones for Liquid Glass, by screen.
+    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, Pixels)>),
+    /// Live refreshed desktop frame(s) for Liquid Glass refraction without full restyle/repaint.
+    GlassFrame(Vec<(isize, Pixels)>),
+    WallpaperChanged,
+    Wallpapers(Vec<(String, String)>, Vec<String>, Vec<String>, bool, bool),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -291,7 +295,13 @@ pub fn recent(link: &Link) {
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
-    thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
+    thread("wallpapers", move || {
+        let (installed, running) = os::wallpaper_engine::status();
+        let active = os::wallpaper::active_all();
+        let recent = os::wallpaper_engine::recent_projects();
+        let list = if running { os::wallpaper_engine::choices(120) } else { os::wallpaper::choices_named(120, 60) };
+        link.send(Msg::Wallpapers(list, active, recent, installed, running));
+    });
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
@@ -511,7 +521,8 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// `screens`: blurred backdrops by id, x, y, width, height. `raw_screens`: unblurred copies for Liquid Glass refraction.
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, raw_screens: Vec<(isize, i32, i32, i32, i32)>, live_apps: bool, blur: usize) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -520,11 +531,131 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
             .into_iter()
             .map(|(id, x, y, w, h)| {
                 let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
+                p.blur(blur);
                 (id, p)
             })
             .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        let raw = raw_screens
+            .into_iter()
+            .map(|(id, x, y, w, h)| {
+                let _ = live_apps;
+                // Initial one-shot frame uses Progman (never captures Smooth itself without WDA_EXCLUDEFROMCAPTURE);
+                // live app frames come immediately from `glass-loop` via `MagCapture`.
+                let cap = os::wallpaper::capture_desktop(x, y, w, h);
+                let p = cap.unwrap_or_else(|| {
+                    let rw = (w.max(1) as u32).min(1920);
+                    let rh = (h.max(1) as u32).min(1080);
+                    os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), rw, rh)
+                });
+                (id, p)
+            })
+            .collect();
+        link.send(Msg::Wallpaper(small, accent, blurred, raw));
+    });
+}
+
+static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
+static GLASS_RUNNING: AtomicBool = AtomicBool::new(false);
+type GlassTarget = (bool, bool, Vec<(isize, i32, i32, i32, i32)>, Vec<isize>, u32);
+static GLASS_TARGET: Mutex<GlassTarget> = Mutex::new((false, false, Vec::new(), Vec::new(), 60));
+static GLASS_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Returns a spent full-screen capture buffer to `glass-loop` to eliminate per-frame heap churn.
+pub fn recycle_glass_buf(buf: Vec<u8>) {
+    if buf.capacity() == 0 {
+        return;
+    }
+    let mut pool = GLASS_POOL.lock().unwrap();
+    if pool.len() < 2 {
+        pool.push(buf);
+    }
+}
+
+/// Drops any recycled capture buffers when leaving Liquid Glass mode.
+pub fn trim_glass_pool() {
+    GLASS_POOL.lock().unwrap().clear();
+}
+
+/// Called by the UI thread right after handling `Msg::GlassFrame` to release backpressure.
+pub fn glass_frame_done() {
+    GLASS_PENDING.store(false, SeqCst);
+}
+
+/// Starts, updates, or stops the high-resolution capture loop for Liquid Glass.
+/// When `live_apps` is true, captures the full screen via `MagCapture` (`MW_FILTERMODE_EXCLUDE`)
+/// so Smooth omits only itself from its own capture while staying visible in all screenshots.
+/// Otherwise captures `Progman` (desktop + Wallpaper Engine only).
+pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, exclude: Vec<isize>, hz: u32) {
+    let run = active && !screens.is_empty();
+    *GLASS_TARGET.lock().unwrap() = (run, live_apps, screens, exclude, hz.max(60));
+    if !run || GLASS_RUNNING.swap(true, SeqCst) {
+        return;
+    }
+    let link = link.clone();
+    thread("glass-loop", move || {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(uperiod: u32) -> u32;
+            fn timeEndPeriod(uperiod: u32) -> u32;
+        }
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        let mut caps: std::collections::HashMap<isize, os::wallpaper::MagCapture> = std::collections::HashMap::new();
+        loop {
+            let start = Instant::now();
+            let (keep, live_apps, screens, exclude, hz) = {
+                let t = GLASS_TARGET.lock().unwrap();
+                (t.0, t.1, t.2.clone(), t.3.clone(), t.4)
+            };
+            if !keep || screens.is_empty() {
+                break;
+            }
+            caps.retain(|id, _| screens.iter().any(|s| s.0 == *id));
+            let budget = Duration::from_secs_f64(1.0 / hz.max(60) as f64);
+            if !GLASS_PENDING.load(SeqCst) {
+                let frames = screens
+                    .into_iter()
+                    .filter_map(|(id, x, y, w, h)| {
+                        let p = if live_apps {
+                            let need = caps.get(&id).is_none_or(|c| c.dims() != (w, h));
+                            if need {
+                                caps.remove(&id);
+                                if let Some(c) = os::wallpaper::MagCapture::new(w, h, &exclude) {
+                                    caps.insert(id, c);
+                                }
+                            } else if let Some(c) = caps.get_mut(&id) {
+                                c.set_excluded(&exclude);
+                            }
+                            let mut bgra = GLASS_POOL.lock().unwrap().pop().unwrap_or_default();
+                            if caps.get(&id).is_some_and(|c| c.capture_into(x, y, &mut bgra)) {
+                                Some(Pixels { w: w as u32, h: h as u32, bgra })
+                            } else {
+                                recycle_glass_buf(bgra);
+                                os::wallpaper::capture_desktop(x, y, w, h)
+                            }
+                        } else {
+                            os::wallpaper::capture_desktop(x, y, w, h)
+                        }?;
+                        Some((id, p))
+                    })
+                    .collect::<Vec<_>>();
+                if !frames.is_empty() {
+                    GLASS_PENDING.store(true, SeqCst);
+                    link.send(Msg::GlassFrame(frames));
+                }
+            }
+            let elapsed = start.elapsed();
+            if elapsed < budget {
+                std::thread::sleep(budget - elapsed);
+            }
+        }
+        drop(caps);
+        trim_glass_pool();
+        unsafe {
+            timeEndPeriod(1);
+        }
+        GLASS_RUNNING.store(false, SeqCst);
     });
 }
 

@@ -8,7 +8,7 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Liquid, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -210,7 +210,7 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
+            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), 34.0, Self::frost_blur(st), Self::liquid(st), None, st.pal.dark)?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -248,6 +248,22 @@ impl Overlay {
             0.55
         }
     }
+    fn frost_blur(st: &State) -> f32 {
+        (st.cfg.look.blur as f32 / 9.0) * 20.4
+    }
+    fn liquid(st: &State) -> Option<Liquid> {
+        let l = &st.cfg.look;
+        (!st.force_blur && l.material == smooth_core::config::Material::Glass).then_some(Liquid {
+            refraction: l.glass_refraction,
+            depth: l.glass_depth,
+            dispersion: l.glass_dispersion,
+            frost: l.glass_frost,
+            light_angle: l.glass_light_angle,
+            light_intensity: l.glass_light_intensity,
+            splay: l.glass_splay,
+            border: l.glass_border,
+        })
+    }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
         (x as f32 / self.scale, y as f32 / self.scale)
@@ -258,7 +274,7 @@ impl Overlay {
     }
 
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>, raw_wall: Option<&Rc<Bitmap>>) -> Result<()> {
         let backdrop = match wall {
             _ if solid => Backdrop::Solid,
             Some(b) => {
@@ -271,13 +287,53 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        let liquid = Self::liquid(st);
+        let raw = liquid.and_then(|_| raw_wall.cloned().or_else(|| st.wallpaper.clone()));
+        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), 34.0, Self::frost_blur(st), liquid, raw, st.pal.dark)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
         Ok(())
+    }
+
+    /// Updates only the live Liquid Glass lens texture without repainting UI content or scroll state.
+    pub fn update_glass(&mut self, raw: &Rc<Bitmap>) {
+        if self.style.liquid.is_none() || self.side == Side::Gone {
+            return;
+        }
+        for (i, s) in &self.bar {
+            if self.side.shows(*i) && s.glass.visible() {
+                let _ = s.glass.update_raw_wall(raw.clone());
+            }
+        }
+        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+            if s.glass.visible() {
+                let _ = s.glass.update_raw_wall(raw.clone());
+            }
+        }
+    }
+
+    /// Updates only Liquid Glass tuning sliders without rebuilding brushes or repainting UI content.
+    pub fn update_liquid(&mut self, liq: Liquid) {
+        if self.style.liquid.is_none() {
+            return;
+        }
+        self.style.liquid = Some(liq);
+        if self.side == Side::Gone {
+            return;
+        }
+        for (i, s) in &self.bar {
+            if self.side.shows(*i) && s.glass.visible() {
+                let _ = s.glass.update_liquid(liq);
+            }
+        }
+        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+            if s.glass.visible() {
+                let _ = s.glass.update_liquid(liq);
+            }
+        }
     }
 
     /// Keep maximised windows off the bar.
@@ -918,6 +974,18 @@ impl Overlay {
             win::visible(self.show, false);
         }
         soon(self.hide_at);
+        if self.style.liquid.is_some() {
+            for (_, s) in &self.bar {
+                if let Ok(t) = s.glass.tick(now) {
+                    soon(t);
+                }
+            }
+            for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+                if let Ok(t) = s.glass.tick(now) {
+                    soon(t);
+                }
+            }
+        }
         next
     }
     pub fn raise(&self) {

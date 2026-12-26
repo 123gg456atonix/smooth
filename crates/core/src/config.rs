@@ -50,8 +50,16 @@ choice!(
     DiskShows { Free, Activity }
 );
 choice!(Glass { Live, Wallpaper, Solid });
+choice!(
+    /// Surface material mode: classic frosted blur or iOS-style Liquid Glass.
+    Material { Blur, Glass }
+);
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
+choice!(
+    /// How app icons react when pressed and launched.
+    PressStyle { Bubbly, Macos, Windows }
+);
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
@@ -168,14 +176,34 @@ pub struct General {
 #[serde(default)]
 pub struct Look {
     pub theme: Theme,
+    pub material: Material,
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// Blur radius for wallpaper backdrop and blur mode (0 – 24).
+    pub blur: u32,
+    /// Liquid Glass refraction strength (0 – 100).
+    pub glass_refraction: f32,
+    /// Liquid Glass bevel/lens depth in logical pixels (4 – 60).
+    pub glass_depth: f32,
+    /// Liquid Glass chromatic dispersion / RGB split (0 – 100).
+    pub glass_dispersion: f32,
+    /// Liquid Glass frost/diffusion blur radius (0 – 24).
+    pub glass_frost: f32,
+    /// Liquid Glass light direction in degrees (-180 – 180).
+    pub glass_light_angle: f32,
+    /// Liquid Glass specular highlight intensity (0 – 100).
+    pub glass_light_intensity: f32,
+    /// Liquid Glass inner bevel sheen spread (0 – 100).
+    pub glass_splay: f32,
+    /// Liquid Glass border hairline opacity (0 – 100; zero removes it).
+    pub glass_border: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    pub press: PressStyle,
     pub marquee: bool,
     pub album_colour: bool,
 }
@@ -236,6 +264,8 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    /// Prefer Spotify when several media apps expose Windows SMTC sessions.
+    pub prefer_spotify: bool,
     pub focus_minutes: i64,
 }
 
@@ -273,6 +303,8 @@ pub struct Alerts {
 #[serde(default)]
 pub struct Games {
     pub step_aside: bool,
+    /// Switch Liquid Glass to Blur and prune unused memory while a game or fullscreen app runs.
+    pub blur_in_fullscreen: bool,
     pub exes: Vec<String>,
 }
 
@@ -324,12 +356,23 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
+            material: Material::Blur,
             glass: Glass::Live,
             tint: 0.62,
+            blur: 9,
+            glass_refraction: 68.0,
+            glass_depth: 38.0,
+            glass_dispersion: 48.0,
+            glass_frost: 0.0,
+            glass_light_angle: -45.0,
+            glass_light_intensity: 54.0,
+            glass_splay: 76.0,
+            glass_border: 0.0,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            press: PressStyle::Bubbly,
             marquee: true,
             album_colour: true,
         }
@@ -361,7 +404,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, prefer_spotify: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -381,7 +424,7 @@ impl Default for Alerts {
 }
 impl Default for Games {
     fn default() -> Self {
-        Self { step_aside: true, exes: vec![] }
+        Self { step_aside: true, blur_in_fullscreen: false, exes: vec![] }
     }
 }
 impl Default for Feeds {
@@ -456,6 +499,16 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.blur = self.look.blur.min(24);
+        let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
+        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 68.0);
+        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 38.0);
+        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 48.0);
+        self.look.glass_frost = clamp(self.look.glass_frost, 0.0, 24.0, 0.0);
+        self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -45.0);
+        self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 54.0);
+        self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 76.0);
+        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 0.0);
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();

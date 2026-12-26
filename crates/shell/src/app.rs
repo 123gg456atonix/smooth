@@ -77,6 +77,8 @@ pub enum Tick {
     Clean,
     Save,
     Restyle,
+    Wallpaper,
+    Glass,
     Display,
     Trim,
     /// The second click of a double click on a tray icon did not come.
@@ -167,6 +169,7 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    raw_walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -290,6 +293,7 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            raw_walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -347,8 +351,13 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        os::wallpaper_engine::watch(a.link.post(|()| Msg::WallpaperChanged));
+        let _ = a.to.media.send(media::Cmd::PreferSpotify(a.st.cfg.home.prefer_spotify));
         a.refresh_apps();
         a.wallpaper();
+        if a.effective_material() == smooth_core::config::Material::Glass && a.st.cfg.look.glass != Glass::Solid {
+            a.after(Tick::Glass, 16);
+        }
         a.power();
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
@@ -698,10 +707,29 @@ impl App {
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
+            Tick::Wallpaper => self.wallpaper(),
+            Tick::Glass => {
+                if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
+                    let live = self.visible && !self.game;
+                    let live_apps = self.st.cfg.look.glass == Glass::Live;
+                    let coords: Vec<_> = self.screens.iter().filter(|s| s.side != Side::Gone).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+                    let hz = self.screens.iter().map(|s| os::util::refresh_rate(Some(&s.m.name))).max().unwrap_or(60).max(60);
+                    let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
+                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude, hz);
+                    self.after(Tick::Glass, 500);
+                } else {
+                    jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
+                }
+            }
             Tick::Display => self.rebuild(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
+                    if self.effective_material() != smooth_core::config::Material::Glass || self.game || !self.visible {
+                        self.raw_walls.clear();
+                        jobs::trim_glass_pool();
+                        smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+                    }
                     self.gfx.trim();
                     util::give_back();
                 }
@@ -1147,11 +1175,12 @@ impl App {
                     self.agents(now);
                 }
             }
-            Msg::Wallpaper(small, accent, blurred) => {
+            Msg::Wallpaper(small, accent, blurred, raw) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
-                let glass = !self.walls.is_empty();
+                let glass = !self.walls.is_empty() || !self.raw_walls.is_empty();
                 if accent != st.accent || glass {
                     st.accent = accent;
                     self.look();
@@ -1159,8 +1188,33 @@ impl App {
                 }
                 self.dirty |= topic::WALL;
             }
-            Msg::Wallpapers(v) => {
+            Msg::GlassFrame(frames) => {
+                jobs::glass_frame_done();
+                if self.effective_material() != smooth_core::config::Material::Glass || self.st.cfg.look.glass == Glass::Solid {
+                    return;
+                }
+                for (id, p) in frames {
+                    let bmp = Bitmap::new(p.w, p.h, p.bgra);
+                    if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) {
+                        s.update_glass(&bmp);
+                    }
+                    if let Some(old) = self.raw_walls.insert(id, bmp) {
+                        if let Ok(old) = std::rc::Rc::try_unwrap(old) {
+                            jobs::recycle_glass_buf(old.bgra);
+                        }
+                    }
+                }
+            }
+            Msg::WallpaperChanged => {
+                self.after(Tick::Wallpaper, 150);
+                jobs::wallpapers(&self.link);
+            }
+            Msg::Wallpapers(v, active, recent, installed, running) => {
                 st.wallpapers = v;
+                st.wall_active = active;
+                st.wall_recent = recent;
+                st.wall_engine = installed;
+                st.wall_engine_running = running;
                 self.dirty |= topic::WALL;
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
@@ -1206,19 +1260,59 @@ impl App {
     fn wallpaper_glass(&self) -> bool {
         self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
     }
+    fn effective_material(&self) -> smooth_core::config::Material {
+        if self.st.force_blur {
+            smooth_core::config::Material::Blur
+        } else {
+            self.st.cfg.look.material
+        }
+    }
+    fn prune_glass_and_ram(&mut self) {
+        self.cancel(Tick::Glass);
+        jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
+        self.raw_walls.clear();
+        jobs::trim_glass_pool();
+        smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+        self.thin_out();
+        self.gfx.trim();
+        util::give_back();
+    }
+    fn sync_fullscreen_material(&mut self) {
+        let want = self.st.cfg.games.blur_in_fullscreen && self.st.cfg.look.material == smooth_core::config::Material::Glass && (self.game || !self.covered.is_empty());
+        if want == self.st.force_blur {
+            return;
+        }
+        self.st.force_blur = want;
+        if want {
+            self.prune_glass_and_ram();
+            self.restyle();
+        } else {
+            self.wallpaper();
+            self.restyle();
+            if self.st.cfg.look.glass != Glass::Solid {
+                self.later(Tick::Glass, 16);
+            }
+        }
+    }
     pub fn restyle(&mut self) {
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();
+        let liquid = self.effective_material() == smooth_core::config::Material::Glass;
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let raw = self.raw_walls.get(&s.m.id).filter(|_| liquid && !solid);
+            let _ = s.restyle(&self.st, self.motion, solid, wall, raw);
         }
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
+        let need_raw = self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid;
+        let live_apps = need_raw && self.st.cfg.look.glass == Glass::Live;
+        let coords = || self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+        let v = if self.wallpaper_glass() { coords() } else { vec![] };
+        let raw = if need_raw { coords() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+        jobs::wallpaper(&self.link, main, v, raw, live_apps, self.st.cfg.look.blur as usize);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1492,6 +1586,7 @@ impl App {
             }
         }
         self.covered = covered;
+        self.sync_fullscreen_material();
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
             self.close(false);
@@ -2115,14 +2210,55 @@ impl App {
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
         if was.look != now.look || was.general.language != now.general.language {
-            if was.look.font != now.look.font {
-                self.gfx.shared.set_family(&now.look.font);
+            let mut stripped_was = was.look.clone();
+            stripped_was.glass_refraction = now.look.glass_refraction;
+            stripped_was.glass_depth = now.look.glass_depth;
+            stripped_was.glass_dispersion = now.look.glass_dispersion;
+            stripped_was.glass_frost = now.look.glass_frost;
+            stripped_was.glass_light_angle = now.look.glass_light_angle;
+            stripped_was.glass_light_intensity = now.look.glass_light_intensity;
+            stripped_was.glass_splay = now.look.glass_splay;
+            stripped_was.glass_border = now.look.glass_border;
+            let liquid_only = was.general.language == now.general.language && stripped_was == now.look && self.effective_material() == smooth_core::config::Material::Glass;
+            if liquid_only {
+                let liq = smooth_compose::Liquid {
+                    refraction: now.look.glass_refraction,
+                    depth: now.look.glass_depth,
+                    dispersion: now.look.glass_dispersion,
+                    frost: now.look.glass_frost,
+                    light_angle: now.look.glass_light_angle,
+                    light_intensity: now.look.glass_light_intensity,
+                    splay: now.look.glass_splay,
+                    border: now.look.glass_border,
+                };
+                for s in &mut self.screens {
+                    s.update_liquid(liq);
+                }
+                self.dirty |= topic::VIEW;
+            } else {
+                if was.look.font != now.look.font {
+                    self.gfx.shared.set_family(&now.look.font);
+                }
+                self.look();
+                if was.look.glass != now.look.glass || was.look.material != now.look.material {
+                    self.sync_fullscreen_material();
+                    self.wallpaper();
+                    if self.effective_material() == smooth_core::config::Material::Glass && now.look.glass != Glass::Solid {
+                        self.later(Tick::Glass, 16);
+                    } else {
+                        self.prune_glass_and_ram();
+                    }
+                } else if was.look.blur != now.look.blur && self.wallpaper_glass() {
+                    self.after(Tick::Wallpaper, 60);
+                }
+                self.after(Tick::Restyle, 25);
             }
-            self.look();
-            if was.look.glass != now.look.glass {
-                self.wallpaper();
-            }
-            self.after(Tick::Restyle, 25);
+        }
+        if was.games.blur_in_fullscreen != now.games.blur_in_fullscreen {
+            self.sync_fullscreen_material();
+        }
+        if was.home.prefer_spotify != now.home.prefer_spotify {
+            let _ = self.to.media.send(media::Cmd::PreferSpotify(now.home.prefer_spotify));
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
