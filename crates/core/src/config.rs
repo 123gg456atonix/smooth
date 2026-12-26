@@ -233,6 +233,8 @@ pub struct Home {
     /// Fetch synced lyrics from LRCLIB for the playing song. Off by default:
     /// it is the one media feature that sends a song title off the PC.
     pub lyrics: bool,
+    /// Prefer Spotify when several media apps expose Windows SMTC sessions.
+    pub prefer_spotify: bool,
     pub focus_minutes: i64,
 }
 
@@ -399,7 +401,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, prefer_spotify: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {

@@ -40,6 +40,45 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "bar-liquid" {
+            st.cfg.look.material = smooth_core::config::Material::Glass;
+            st.cfg.look.glass = smooth_core::config::Glass::Wallpaper;
+            st.cfg.look.glass_refraction = 62.0;
+            st.cfg.look.glass_depth = 34.0;
+            st.cfg.look.glass_dispersion = 32.0;
+            st.cfg.look.glass_frost = 3.0;
+            st.cfg.look.glass_light_angle = -45.0;
+            st.cfg.look.glass_light_intensity = 42.0;
+            st.cfg.look.glass_splay = 68.0;
+            st.cfg.look.glass_border = 0.0;
+            if let Some(f) = val("wall") {
+                if let Ok(p) = os::image::load(f, 1920) {
+                    st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
+                }
+            }
+        }
+        if matches!(name, "settings-liquid" | "spotify") {
+            if let Some(f) = val("wall") {
+                if let Ok(p) = os::image::load(f, 1920) {
+                    st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
+                }
+            }
+        }
+        if name == "widget-wallpaper" && !st.wallpapers.is_empty() {
+            st.wall_engine = true;
+            st.wall_engine_running = true;
+            st.wall_active = st.wallpapers.first().map(|x| vec![x.0.clone()]).unwrap_or_default();
+        }
+        if name == "liquid-clear" {
+            let out = args.get(1).cloned().unwrap_or("liquid-clear.png".into());
+            return liquid_showcase_seq(&gfx, &mut st, val("wall"), scale.max(1.0), Some(&out), None, 1);
+        }
+        if name == "liquid-frames" {
+            let dir = std::path::PathBuf::from(args.get(1).map_or("liquid-frames", |s| s.as_str()));
+            let count: usize = val("frames").and_then(|s| s.parse().ok()).unwrap_or(120).clamp(24, 180);
+            let _ = std::fs::create_dir_all(&dir);
+            return liquid_showcase_seq(&gfx, &mut st, val("wall"), scale.max(1.0), None, Some(&dir), count);
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
@@ -82,8 +121,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
-        "bar" => return Some(vec![]),
-        "home" => What::Home,
+        "bar" | "bar-liquid" => return Some(vec![]),
+        "home" | "spotify" => {
+            if name == "spotify" {
+                if let Some(t) = &mut st.track {
+                    t.app = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into();
+                    t.can_shuffle = true;
+                    t.can_repeat = true;
+                    t.shuffle = true;
+                }
+                st.cfg.look.material = smooth_core::config::Material::Glass;
+                st.cfg.look.glass_frost = 4.0;
+                st.cfg.look.glass_refraction = 62.0;
+                st.cfg.look.glass_depth = 32.0;
+                st.cfg.look.glass_dispersion = 30.0;
+                if let Some(c) = st.cover.as_mut() {
+                    c.2 = None;
+                }
+            }
+            What::Home
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -170,6 +227,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     st.cfg.ai.detail = Detail::Accounts;
                     st.cfg.ai.rings = Ring::Dual;
                     What::Settings(Page::Ai)
+                } else if p == "liquid" {
+                    st.cfg.look.material = smooth_core::config::Material::Glass;
+                    st.cfg.look.glass = smooth_core::config::Glass::Live;
+                    st.glass_open = true;
+                    What::Settings(Page::Look)
                 } else {
                     What::Settings(page(p)?)
                 }
@@ -345,6 +407,223 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     Ok(())
 }
 
+/// Renders a static-wallpaper showcase of Smooth's real Liquid Glass bar, Home panel, and
+/// Appearance settings using Smooth's exact `smooth_motion::Motion` spring physics
+/// (`panel()` = omega 15.0 / zeta 0.78, `retreat()` = omega 19.0 / zeta 1.0).
+fn liquid_showcase_seq(
+    gfx: &Rc<Gfx>,
+    st: &mut State,
+    wall: Option<&str>,
+    scale: f32,
+    single_out: Option<&str>,
+    frames_dir: Option<&std::path::Path>,
+    count: usize,
+) -> Result<()> {
+    let (w, h) = (1536.0_f32, 864.0_f32);
+    let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
+    let sh = &gfx.shared;
+    st.accent = rgb(0x907ef8);
+    st.cfg.look.material = smooth_core::config::Material::Glass;
+    st.cfg.look.glass = smooth_core::config::Glass::Wallpaper;
+    st.cfg.look.glass_refraction = 68.0;
+    st.cfg.look.glass_depth = 38.0;
+    st.cfg.look.glass_dispersion = 48.0;
+    st.cfg.look.glass_frost = 0.0;
+    st.cfg.look.glass_light_angle = -45.0;
+    st.cfg.look.glass_light_intensity = 54.0;
+    st.cfg.look.glass_splay = 76.0;
+    st.cfg.look.glass_border = 0.0;
+    st.glass_open = true;
+    st.pal = Palette::new(true, st.accent, 0.24);
+    let photo = wall.and_then(|f| os::image::load(f, 2048).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+
+    // Completely static wallpaper so only Smooth's Liquid Glass panels animate.
+    let bg_px = gfx.offscreen(pw, ph, scale, |p| {
+        if let Some(b) = &photo {
+            p.image(b, rect(0.0, 0.0, w, h), 0.0, 1.0);
+        } else {
+            p.fill_gradient(rect(0.0, 0.0, w, h), 0.0, &[(0.0, rgb(0x0b1024)), (1.0, rgb(0x1f2d5e))], true);
+        }
+    })?;
+    let bg_bmp = Bitmap::new(pw, ph, bg_px);
+
+    let mut ctx = Ctx { apps: 10, monitor: 1, w, h };
+    // Pre-fetch icons once.
+    {
+        let mut ctx_probe = ctx;
+        let _ = gfx.offscreen(64, 64, 1.0, |p| {
+            for (i, r) in layout::islands(st, sh, &mut ctx_probe, None) {
+                view(p, st, ctx_probe, &What::Island(i), r);
+            }
+            view(p, st, ctx_probe, &What::Home, rect(0.0, 0.0, 456.0, 560.0));
+        });
+        let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
+        for k in wanted {
+            let i = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+            st.icons.borrow_mut().insert(k, i);
+        }
+    }
+
+    let islands = layout::islands(st, sh, &mut ctx, None);
+    let liq = smooth_compose::Liquid {
+        refraction: st.cfg.look.glass_refraction,
+        depth: st.cfg.look.glass_depth,
+        dispersion: st.cfg.look.glass_dispersion,
+        frost: 0.0,
+        light_angle: st.cfg.look.glass_light_angle,
+        light_intensity: st.cfg.look.glass_light_intensity,
+        splay: st.cfg.look.glass_splay,
+        border: st.cfg.look.glass_border,
+    };
+
+    // Pre-render the static base layer (wallpaper + Liquid Glass floating bar).
+    let mut bar_lenses = Vec::with_capacity(islands.len());
+    for (i, r) in &islands {
+        let what = What::Island(*i);
+        let rad = views::radius(&what, r.h);
+        let shape = smooth_compose::Shape { rect: rect(r.x * scale, r.y * scale, r.w * scale, r.h * scale), radius: rad * scale };
+        let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(&bg_bmp, (pw as f32, ph as f32), shape, &liq, scale, true);
+        bar_lenses.push((*i, *r, rad, Bitmap::new(lw, lh, lpx)));
+    }
+    let base_px = gfx.offscreen(pw, ph, scale, |p| {
+        p.image(&bg_bmp, rect(0.0, 0.0, w, h), 0.0, 1.0);
+        for (i, r, rad, bmp) in &bar_lenses {
+            for k in (1..=8).rev() {
+                let g = k as f32 * 1.8;
+                p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), rad + g, Color::BLACK.alpha(0.018));
+            }
+            p.image(bmp, *r, *rad, 1.0);
+            p.fill_gradient(*r, *rad, &[(0.0, Color::WHITE.alpha(0.08)), (1.0, Color::BLACK.alpha(0.06))], false);
+            view(p, st, ctx, &What::Island(*i), *r);
+        }
+    })?;
+    let base_bmp = Bitmap::new(pw, ph, base_px);
+
+    // Pre-render Home and Settings->Appearance content layers once.
+    let pill_r = islands.iter().find(|(i, _)| *i == Island::Pill).map(|(_, r)| *r).unwrap_or(rect(w / 2.0 - 110.0, h - 56.0, 220.0, 46.0));
+    let home_sz = views::size(st, sh, ctx, &What::Home);
+    let home_target = rect((w - home_sz.0) * 0.5, h - 70.0 - home_sz.1.min(h - 92.0), home_sz.0, home_sz.1.min(h - 92.0));
+    let home_rad = views::radius(&What::Home, home_target.h);
+    let home_cpx = gfx.offscreen((home_target.w * scale).ceil() as u32, (home_target.h * scale).ceil() as u32, scale, |p| {
+        view(p, st, ctx, &What::Home, rect(0.0, 0.0, home_target.w, home_target.h));
+    })?;
+    let home_cbmp = Bitmap::new((home_target.w * scale).ceil() as u32, (home_target.h * scale).ceil() as u32, home_cpx);
+
+    let set_what = What::Settings(Page::Look);
+    let set_sz = views::size(st, sh, ctx, &set_what);
+    let set_target = rect((w - set_sz.0) * 0.5, (h - 70.0 - set_sz.1) * 0.5, set_sz.0, set_sz.1);
+    let set_rad = views::radius(&set_what, set_target.h);
+    let set_cpx = gfx.offscreen((set_target.w * scale).ceil() as u32, (set_target.h * scale).ceil() as u32, scale, |p| {
+        view(p, st, ctx, &set_what, rect(0.0, 0.0, set_target.w, set_target.h));
+    })?;
+    let set_cbmp = Bitmap::new((set_target.w * scale).ceil() as u32, (set_target.h * scale).ceil() as u32, set_cpx);
+
+    let motion = smooth_motion::Motion::default();
+    let sp_open = motion.panel().unwrap(); // omega=15.0, zeta=0.78 (exact Smooth spring)
+    let sp_close = motion.retreat().unwrap(); // omega=19.0, zeta=1.0 (no overshoot on exit)
+    let ease_out = |u: f32| 1.0 - (1.0 - u.clamp(0.0, 1.0)).powi(3);
+
+    type DemoPanel<'a> = Option<(Rect, Rect, f32, &'a Bitmap, f32, f32, f32, f32)>;
+    // Paint one panel frame using real Liquid Glass refraction over the static wallpaper.
+    let paint_frame = |path: &str, panel: DemoPanel<'_>| -> Result<()> {
+        let panel_lens = if let Some((cur, _, rad, _, glass_a, _, _, _)) = panel {
+            if glass_a > 0.01 && cur.w >= 8.0 && cur.h >= 8.0 {
+                let shape = smooth_compose::Shape { rect: rect(cur.x * scale, cur.y * scale, cur.w * scale, cur.h * scale), radius: rad * scale };
+                let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(&bg_bmp, (pw as f32, ph as f32), shape, &liq, scale, true);
+                Some(Bitmap::new(lw, lh, lpx))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let out_px = gfx.offscreen(pw, ph, scale, |p| {
+            p.image(&base_bmp, rect(0.0, 0.0, w, h), 0.0, 1.0);
+            if let (Some((cur, target, rad, cbmp, glass_a, cont_a, zoom, ay)), Some(lbmp)) = (panel, &panel_lens) {
+                for k in (1..=12).rev() {
+                    let g = k as f32 * 2.0;
+                    p.fill(rect(cur.x - g, cur.y - g + 6.0, cur.w + 2.0 * g, cur.h + 2.0 * g), rad + g, Color::BLACK.alpha(0.015 * glass_a));
+                }
+                p.image(lbmp, cur, rad, glass_a);
+                p.fill_gradient(cur, rad, &[(0.0, Color::WHITE.alpha(0.055 * glass_a)), (1.0, Color::BLACK.alpha(0.14 * glass_a))], false);
+                if cont_a > 0.01 {
+                    let zw = target.w * zoom;
+                    let zh = target.h * zoom;
+                    let ox = cur.cx() - zw * 0.5;
+                    let oy = cur.y + (cur.h - zh) * ay;
+                    p.clip(cur);
+                    p.image(cbmp, rect(ox, oy, zw, zh), rad, cont_a);
+                    p.unclip();
+                }
+            }
+        })?;
+        os::image::save_png(std::path::Path::new(path), &Pixels { w: pw, h: ph, bgra: out_px })
+    };
+
+    if let Some(out) = single_out {
+        return paint_frame(out, Some((home_target, home_target, home_rad, &home_cbmp, 1.0, 1.0, 1.0, 1.0)));
+    }
+
+    let Some(dir) = frames_dir else { return Ok(()) };
+    // Timeline (4.2s @ 30 FPS = 126 frames, seamless loop back to bare bar):
+    //   0.00..0.30s : clean bar at rest
+    //   0.30..1.80s : Home springs open from Pill (real Motion::panel()) & holds
+    //   1.80..2.22s : Home retreats smoothly into Pill (real Motion::retreat())
+    //   2.22..3.72s : Settings -> Appearance springs open in center & holds
+    //   3.72..4.20s : Settings retreats cleanly back to bar
+    let cin = motion.content_in().as_secs_f32();
+    let cout = motion.content_out().as_secs_f32();
+    let total_s = 4.2_f32;
+    for i in 0..count {
+        let t = (i as f32 / count as f32) * total_s;
+        let panel: DemoPanel<'_> = if (0.30..2.22).contains(&t) {
+            let (open_v, glass_a, cont_a, zoom) = if t < 1.80 {
+                let dt = t - 0.30;
+                let (p, _) = sp_open.sample(0.0, 0.0, 1.0, dt);
+                let ga = ease_out(dt / 0.14);
+                let ca = ease_out((dt - cout * 0.5) / cin);
+                let z = 0.95 + 0.05 * ease_out(dt / (cin * 3.0));
+                (p, ga, ca, z)
+            } else {
+                let dt = t - 1.80;
+                let (p, _) = sp_close.sample(1.0, 0.0, 0.0, dt);
+                let ga = (1.0 - dt / 0.24).clamp(0.0, 1.0);
+                let ca = (1.0 - dt / cout).clamp(0.0, 1.0);
+                (p, ga, ca, 1.0)
+            };
+            let cw = pill_r.w + (home_target.w - pill_r.w) * open_v;
+            let ch = pill_r.h + (home_target.h - pill_r.h) * open_v;
+            let cx = pill_r.cx() + (home_target.cx() - pill_r.cx()) * open_v;
+            let bot = pill_r.bottom() + (home_target.bottom() - pill_r.bottom()) * open_v;
+            let cur = rect(cx - cw * 0.5, bot - ch, cw.max(12.0), ch.max(12.0));
+            Some((cur, home_target, home_rad.min(cur.h * 0.5), &home_cbmp, glass_a, cont_a, zoom, 1.0))
+        } else if (2.22..4.12).contains(&t) {
+            let (s_v, glass_a, cont_a, zoom) = if t < 3.72 {
+                let dt = t - 2.22;
+                let (p, _) = sp_open.sample(0.92, 0.0, 1.0, dt);
+                let ga = ease_out(dt / 0.14);
+                let ca = ease_out((dt - cout * 0.5) / cin);
+                let z = 0.95 + 0.05 * ease_out(dt / (cin * 3.0));
+                (p, ga, ca, z)
+            } else {
+                let dt = t - 3.72;
+                let (p, _) = sp_close.sample(1.0, 0.0, 0.93, dt);
+                let ga = (1.0 - dt / 0.22).clamp(0.0, 1.0);
+                let ca = (1.0 - dt / cout).clamp(0.0, 1.0);
+                (p, ga, ca, 1.0)
+            };
+            let cw = set_target.w * s_v;
+            let ch = set_target.h * s_v;
+            let cur = rect(set_target.cx() - cw * 0.5, set_target.cy() - ch * 0.5, cw.max(12.0), ch.max(12.0));
+            Some((cur, set_target, set_rad * s_v, &set_cbmp, glass_a, cont_a, zoom, 0.5))
+        } else {
+            None
+        };
+        paint_frame(&dir.join(format!("frame_{i:03}.png")).to_string_lossy(), panel)?;
+    }
+    Ok(())
+}
+
 fn new_version(newer: bool) -> Update {
     let own = Version::own();
     let item = |t: &str| Note::Item(t.into());
@@ -374,6 +653,31 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
             let g = i as f32 * step;
             p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(alpha));
         }
+    }
+    if st.cfg.look.material == smooth_core::config::Material::Glass {
+        if let Some(wall) = &st.wallpaper {
+            let l = &st.cfg.look;
+            let liq = smooth_compose::Liquid {
+                refraction: l.glass_refraction,
+                depth: l.glass_depth,
+                dispersion: l.glass_dispersion,
+                frost: l.glass_frost,
+                light_angle: l.glass_light_angle,
+                light_intensity: l.glass_light_intensity,
+                splay: l.glass_splay,
+                border: l.glass_border,
+            };
+            let area = p.area();
+            let shape = smooth_compose::Shape { rect: r, radius };
+            let (lw, lh, lpx) = smooth_compose::glass::render_liquid_preview(wall, (area.w, area.h), shape, &liq, 1.0, st.pal.dark);
+            let bmp = Bitmap::new(lw, lh, lpx);
+            p.image(&bmp, r, radius, 1.0);
+        }
+        p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0.alpha(0.28)), (1.0, st.pal.tint.1.alpha(0.20))], false);
+        if st.cfg.look.glass_border > 0.01 {
+            p.stroke(r, radius, 1.0, st.pal.rim.alpha(st.cfg.look.glass_border / 100.0));
+        }
+        return;
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, 1.0, st.pal.rim);
@@ -556,6 +860,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         can_next: true,
         can_prev: true,
         can_seek: true,
+        shuffle: false,
+        repeat: os::media::Repeat::Off,
+        can_shuffle: false,
+        can_repeat: false,
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };

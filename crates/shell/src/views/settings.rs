@@ -347,6 +347,7 @@ fn rows(l: &mut List, p: Page) {
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            l.toggle(tr("Prefer Spotify"), tr("Follow Spotify when several players are open"), cfg.home.prefer_spotify, |c| c.home.prefer_spotify ^= true);
             l.toggle(tr("Lyrics"), tr("Synced words from LRCLIB; sends the song title and artist"), cfg.home.lyrics, |c| c.home.lyrics ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);

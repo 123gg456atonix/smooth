@@ -223,7 +223,7 @@ pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
     chrome: Layer,
-    size: Rect,
+    pub size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
     ring: Option<Frame>,

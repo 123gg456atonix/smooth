@@ -182,6 +182,7 @@ pub struct App {
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
+    on_desktop: bool,
     visible: bool,
     listening: bool,
     used: (String, i64),
@@ -238,9 +239,11 @@ impl App {
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
+        let media_tx = media::start(link.post(Msg::Track));
+        let _ = media_tx.send(media::Cmd::PreferSpotify(st.cfg.home.prefer_spotify));
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
-            media: media::start(link.post(Msg::Track)),
+            media: media_tx,
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
@@ -284,6 +287,7 @@ impl App {
             reached: vec![],
             revealed: None,
             game: false,
+            on_desktop: false,
             visible: true,
             listening: false,
             used: (String::new(), util::now()),
@@ -688,11 +692,12 @@ impl App {
                     self.sync_capture_affinity();
                     let coords: Vec<_> = self.screens.iter().filter(|s| s.side != Side::Gone).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
                     let hz = self.screens.iter().map(|s| os::util::refresh_rate(Some(&s.m.name))).max().unwrap_or(60).max(60);
-                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, hz);
+                    let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
+                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude, hz);
                     self.after(Tick::Glass, 500);
                 } else {
                     self.sync_capture_affinity();
-                    jobs::set_glass_target(&self.link, false, false, vec![], 60);
+                    jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
                 }
             }
             Tick::Display => self.rebuild(),
@@ -700,6 +705,7 @@ impl App {
                 self.thin_out();
                 if self.st.cfg.look.material != smooth_core::config::Material::Glass || self.game || !self.visible {
                     self.raw_walls.clear();
+                    jobs::trim_glass_pool();
                     smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
                 }
                 self.gfx.trim();
@@ -1135,7 +1141,11 @@ impl App {
                     if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) {
                         s.update_glass(&bmp);
                     }
-                    self.raw_walls.insert(id, bmp);
+                    if let Some(old) = self.raw_walls.insert(id, bmp) {
+                        if let Ok(old) = std::rc::Rc::try_unwrap(old) {
+                            jobs::recycle_glass_buf(old.bgra);
+                        }
+                    }
                 }
             }
             Msg::WallpaperChanged => {
@@ -1165,12 +1175,12 @@ impl App {
             }
             Msg::ChosenIcon(id, path) if id == "__logo__" => {
                 self.set(move |c| {
-                    c.look.logo = path.clone();
+                    c.look.logo = path;
                 });
                 self.dirty |= topic::VIEW | topic::ICONS | topic::APPS | topic::PILL;
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
-                c.bar.icons.insert(id.clone(), path.clone());
+                c.bar.icons.insert(id, path);
             }),
             Msg::Picked(p) => self.picked(p),
         }
@@ -1208,9 +1218,10 @@ impl App {
         !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
     }
     fn sync_capture_affinity(&self) {
-        let live_apps = self.st.cfg.look.material == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live;
+        // Never set WDA_EXCLUDEFROMCAPTURE so Smooth remains visible in screenshots
+        // (Win+Shift+S, PrintScreen, Snipping Tool, OBS, etc.); live glass uses MagCapture.
         for s in &self.screens {
-            win::exclude_from_capture(s.show, live_apps);
+            win::exclude_from_capture(s.show, false);
         }
     }
     pub fn restyle(&mut self) {
@@ -1421,16 +1432,22 @@ impl App {
     /// Step aside on screens where something covers everything; let go of the keys during games.
     pub fn look_around(&mut self) {
         let front = wins::foreground();
+        let on_desktop = wins::is_desktop(front);
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
         for s in &self.screens {
+            let desk_here = on_desktop && wins::desktop_covers_monitor(front, s.m.id);
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
+            if self.st.cfg.bar.hide == Hide::Covered && !desk_here && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
+            // When Win+D shows the desktop, treat it as uncovered even if a borderless game
+            // window has not been minimized yet or SHQueryUserNotificationState lags behind.
             let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
-            if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
+            let front_covered = wins::fullscreen(front) == Some(s.m.id);
+            let top_covered = !desk_here && top.is_some_and(|h| !wins::desktop_above(h) && wins::fullscreen(h) == Some(s.m.id));
+            if front_covered || top_covered {
                 covered.push(s.m.id);
             }
         }
@@ -1439,7 +1456,8 @@ impl App {
             let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase()));
             wins::fullscreen(front).is_some() && known || wins::game_running()
         };
-        if game != self.game {
+        let game_changed = game != self.game;
+        if game_changed {
             self.game = game;
             if game {
                 self.close(false);
@@ -1462,8 +1480,19 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
+        let covered_changed = covered != self.covered;
         self.covered = covered;
         self.aside();
+        // Keep the bar raised above the desktop after Win+D / Show Desktop.
+        let entered_desktop = on_desktop && !self.on_desktop;
+        self.on_desktop = on_desktop;
+        if on_desktop && (game_changed || covered_changed || entered_desktop) {
+            for s in &self.screens {
+                if s.side != Side::Gone && !self.covered.contains(&s.m.id) {
+                    s.raise();
+                }
+            }
+        }
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
@@ -1783,7 +1812,7 @@ impl App {
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
-                let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
+                let from = if n.title.is_empty() { n.app } else { n.title };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
                 self.dirty |= topic::PILL;
@@ -2007,8 +2036,9 @@ impl App {
                         self.later(Tick::Glass, 16);
                     } else {
                         self.cancel(Tick::Glass);
-                        jobs::set_glass_target(&self.link, false, false, vec![], 60);
+                        jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
                         self.raw_walls.clear();
+                        jobs::trim_glass_pool();
                         smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
                         self.gfx.trim();
                         util::give_back();
@@ -2074,6 +2104,9 @@ impl App {
         }
         if was.home.lyrics && !now.home.lyrics {
             self.st.lyrics = None;
+        }
+        if was.home.prefer_spotify != now.home.prefer_spotify {
+            let _ = self.to.media.send(media::Cmd::PreferSpotify(now.home.prefer_spotify));
         }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();

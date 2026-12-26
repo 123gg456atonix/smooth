@@ -23,6 +23,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const TASK: &str = "Smooth";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -31,15 +32,110 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+fn task_exists() -> bool {
+    Command::new("schtasks")
+        .args(["/Query", "/TN", TASK])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+fn task_xml(exe_path: &Path) -> String {
+    let cmd = xml_escape(&exe_path.to_string_lossy());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>"{cmd}"</Command>
+    </Exec>
+  </Actions>
+</Task>"#
+    )
+}
+
+fn create_task(exe_path: &Path) -> bool {
+    let xml = task_xml(exe_path);
+    let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16 LE BOM required by schtasks /XML
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let tmp = std::env::temp_dir().join("smooth-autostart.xml");
+    if std::fs::write(&tmp, &bytes).is_err() {
+        return false;
+    }
+    let ok = Command::new("schtasks")
+        .args(["/Create", "/F", "/TN", TASK, "/XML"])
+        .arg(&tmp)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(&tmp);
+    ok
+}
+
+fn delete_task() {
+    let _ = Command::new("schtasks")
+        .args(["/Delete", "/F", "/TN", TASK])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+}
+
 pub fn autostart() -> bool {
+    if task_exists() {
+        return true;
+    }
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        let path = exe();
+        // Prefer an elevated Task Scheduler logon task (no UAC prompt at login, works over
+        // Task Manager / Admin Terminal and high-priority Wallpaper Engine). Fall back to
+        // HKCU Run when running without elevation rights to create a highest-privilege task.
+        if create_task(&path) {
+            util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+            Ok(())
+        } else {
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", path.display()))
+        }
     } else {
+        delete_task();
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
     }
@@ -95,7 +191,11 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+        if task_exists() {
+            if create_task(&to) {
+                util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+            }
+        } else if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;

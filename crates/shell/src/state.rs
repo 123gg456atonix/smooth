@@ -34,6 +34,7 @@ pub enum WallTab {
 pub enum WallCmd {
     Pause,
     Play,
+    Next,
     Open,
 }
 
@@ -191,6 +192,7 @@ pub enum Act {
     Window(isize),
     CloseWindow(isize),
     Media(os::media::Cmd),
+    OpenSpotify,
     Timer(i64),
     Focus,
     FocusFor(i64),

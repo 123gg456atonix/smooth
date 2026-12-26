@@ -82,6 +82,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
 const GLASS_PS_SRC: &str = r#"
 Texture2D<float4> srcTex : register(t0);
+Texture2D<float4> sharpTex : register(t1);
 SamplerState linSamp : register(s0);
 cbuffer GlassParams : register(b0) {
     float2 rectPos;
@@ -144,11 +145,19 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float2 screenUV = (rectPos + uv * rectSize) / max(overlaySize, 1.0);
     float2 invOv = 1.0 / max(overlaySize, 1.0);
     float useBevelOnly = (bevelOnly > 0.5 && hasFrost < 0.5) ? 1.0 : 0.0;
+    // Gradual linear ramp from crystal-clear sharp image into the blurred buffer so moving
+    // Frost off 0 never snaps suddenly from sharp to fully frosted.
+    float frostMix = (hasFrost > 0.5) ? saturate(frostT * 3.0) : 0.0;
 
     // Fast path for flat interior pixels well inside the bevel.
     if (d < -depthPx - 3.5) {
         if (useBevelOnly > 0.5) return float4(0.0, 0.0, 0.0, 0.0);
-        float3 col = srcTex.SampleLevel(linSamp, clamp(screenUV, 0.0, 1.0), 0).rgb;
+        float2 clampedUV = clamp(screenUV, 0.0, 1.0);
+        float3 col = srcTex.SampleLevel(linSamp, clampedUV, 0).rgb;
+        if (frostMix > 0.0 && frostMix < 1.0) {
+            float3 sh = sharpTex.SampleLevel(linSamp, clampedUV, 0).rgb;
+            col = lerp(sh, col, frostMix);
+        }
         return float4(col, 1.0);
     }
 
@@ -180,10 +189,14 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     } else {
         col = srcTex.SampleLevel(linSamp, baseUV, 0).rgb;
     }
+    if (frostMix > 0.0 && frostMix < 1.0) {
+        float3 sh = sharpTex.SampleLevel(linSamp, baseUV, 0).rgb;
+        col = lerp(sh, col, frostMix);
+    }
 
-    if (hasFrost < 0.5) {
+    if (frostMix < 1.0) {
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-        float sat = 1.0 + (dark > 0.5 ? 0.28 : 0.22) * bevelMask;
+        float sat = 1.0 + (dark > 0.5 ? 0.28 : 0.22) * bevelMask * (1.0 - frostMix);
         col = saturate(lerp(float3(luma, luma, luma), col, sat));
     }
 
@@ -276,10 +289,10 @@ fn compile(src: &str, target: &str) -> Result<Vec<u8>> {
         D3DCompile(
             src.as_ptr() as _,
             src.len(),
-            b"liquid.hlsl\0".as_ptr(),
+            c"liquid.hlsl".as_ptr().cast(),
             std::ptr::null(),
             std::ptr::null(),
-            b"main\0".as_ptr(),
+            c"main".as_ptr().cast(),
             target_c.as_ptr() as _,
             1 << 15, // D3DCOMPILE_OPTIMIZATION_LEVEL3
             0,
@@ -424,7 +437,7 @@ impl LiquidGpu {
         }
     }
 
-    fn ensure_screen(&mut self, wall: &Rc<Bitmap>, frost_sigma: f32) -> Result<ID3D11ShaderResourceView> {
+    fn ensure_screen(&mut self, wall: &Rc<Bitmap>, frost_val: f32, scale: f32) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
         let key = (wall.w as usize) << 16 | wall.h as usize;
         let need_new = self.screens.get(&key).is_none_or(|s| s.w != wall.w || s.h != wall.h);
         if need_new {
@@ -445,8 +458,9 @@ impl LiquidGpu {
             let mut srv = None;
             unsafe { self.device.CreateShaderResourceView(&sharp_tex, None, Some(&mut srv))? };
             let sharp_srv = srv.ok_or_else(Error::empty)?;
-            let blur_w = (wall.w / 4).max(16);
-            let blur_h = (wall.h / 4).max(16);
+            // Half-res blur target preserves fine softness at low frost while staying fast & light.
+            let blur_w = (wall.w / 2).max(16);
+            let blur_h = (wall.h / 2).max(16);
             self.screens.insert(
                 key,
                 ScreenTex {
@@ -473,11 +487,11 @@ impl LiquidGpu {
             entry.last_frost_q = -1;
         }
 
-        if frost_sigma <= 0.05 {
+        if frost_val <= 0.05 {
             // Free Gaussian blur render targets immediately when frost is turned off.
             entry.blur = None;
             entry.last_frost_q = -1;
-            return Ok(entry.sharp_srv.clone());
+            return Ok((entry.sharp_srv.clone(), entry.sharp_srv.clone()));
         }
 
         if entry.blur.is_none() {
@@ -488,7 +502,8 @@ impl LiquidGpu {
         }
         let (blur_a_rtv, blur_a_srv, blur_b_rtv, blur_b_srv) = entry.blur.as_ref().unwrap();
 
-        let frost_q = (frost_sigma * 10.0).round() as i32;
+        let frost_t = (frost_val / 24.0).clamp(0.0, 1.0);
+        let frost_q = (frost_t * 200.0).round() as i32;
         if entry.last_frost_q != frost_q {
             unsafe {
                 let vp = D3D11_VIEWPORT {
@@ -508,11 +523,13 @@ impl LiquidGpu {
                 self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.blur_cb.clone())]));
                 self.ctx.OMSetBlendState(None, None, u32::MAX);
 
-                // Two widening H->V Gaussian passes on quarter-res texture = silky wide frost, 4x less VRAM.
+                // Strictly linear two-pass H->V Gaussian blur on half-res texture with NO minimum
+                // clamp floor so frost ramps smoothly from subtle softness (1) to silky diffusion (24).
                 let inv_w = 1.0 / entry.blur_w as f32;
                 let inv_h = 1.0 / entry.blur_h as f32;
-                let step1 = (frost_sigma * 0.08).max(0.4);
-                let step2 = (frost_sigma * 0.16).max(0.6);
+                let s = frost_t * scale;
+                let step1 = s * 0.95;
+                let step2 = s * 1.95;
 
                 let passes: [(&ID3D11ShaderResourceView, &ID3D11RenderTargetView, [f32; 2]); 4] = [
                     (&entry.sharp_srv, blur_a_rtv, [inv_w * step1, 0.0]),
@@ -534,7 +551,7 @@ impl LiquidGpu {
             }
             entry.last_frost_q = frost_q;
         }
-        Ok(blur_b_srv.clone())
+        Ok((blur_b_srv.clone(), entry.sharp_srv.clone()))
     }
 }
 
@@ -605,9 +622,8 @@ impl GpuLens {
                 self.size = (rw, rh);
             }
 
-            let has_frost = liq.frost > 0.01;
-            let frost_sigma = if has_frost { liq.frost * scale * 0.9 } else { 0.0 };
-            let srv = g.ensure_screen(wall, frost_sigma)?;
+            let has_frost = liq.frost > 0.05;
+            let (blur_srv, sharp_srv) = g.ensure_screen(wall, liq.frost, scale)?;
 
             let min_half = (rw as f32 * 0.5).min(rh as f32 * 0.5).max(1.0);
             let corner = shape.radius.min(min_half).max(1.0);
@@ -652,11 +668,11 @@ impl GpuLens {
             g.ctx.PSSetShader(&g.glass_ps, None);
             g.ctx.PSSetSamplers(0, Some(&[Some(g.sampler.clone())]));
             g.ctx.PSSetConstantBuffers(0, Some(&[Some(g.glass_cb.clone())]));
-            g.ctx.PSSetShaderResources(0, Some(&[Some(srv)]));
+            g.ctx.PSSetShaderResources(0, Some(&[Some(blur_srv), Some(sharp_srv)]));
             g.ctx.OMSetBlendState(None, None, u32::MAX);
-            g.ctx.OMSetRenderTargets(Some(&[self.rtv.clone()]), None);
+            g.ctx.OMSetRenderTargets(Some(std::slice::from_ref(&self.rtv)), None);
             g.ctx.Draw(3, 0);
-            let empty_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
+            let empty_srv: [Option<ID3D11ShaderResourceView>; 2] = [None, None];
             g.ctx.PSSetShaderResources(0, Some(&empty_srv));
             g.ctx.OMSetRenderTargets(None, None);
             let _ = self.swap.Present(0, DXGI_PRESENT(0));

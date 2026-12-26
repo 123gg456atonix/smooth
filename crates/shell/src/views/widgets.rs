@@ -152,13 +152,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
             if st.wall_engine_running {
-                let cols = foot.columns(2, 8.0);
+                let cols = foot.columns(3, 8.0);
                 if st.wall_paused {
                     ui.button(cols[0], Some(g::PLAY), tr("Play"), Kind::Normal, Act::WallEngine(WallCmd::Play));
                 } else {
                     ui.button(cols[0], Some(g::PAUSE), tr("Pause"), Kind::Normal, Act::WallEngine(WallCmd::Pause));
                 }
-                ui.button(cols[1], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
+                ui.button(cols[1], Some(g::NEXT), tr("Next"), Kind::Normal, Act::WallEngine(WallCmd::Next));
+                ui.button(cols[2], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
             } else if st.wall_engine {
                 let cols = foot.columns(2, 8.0);
                 ui.button(cols[0], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));

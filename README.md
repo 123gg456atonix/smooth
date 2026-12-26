@@ -103,29 +103,42 @@ Replacing a part of the system is only acceptable if it can never leave you with
 - No system file is touched, nothing is injected into other programs, no administrator rights are needed.
 - If all else fails: `smooth --restore`.
 
-## Appearance, Liquid Glass & Wallpaper Engine
+## Appearance, Liquid Glass & New Features
 
-This fork adds several visual and desktop-integration features under **Settings → Appearance** and the **Wallpaper** island:
+<p align="center"><img src="docs/images/liquid-glass-demo.webp" width="100%" alt="Spring-animated Liquid Glass showcase of Smooth's floating bar, Home panel, and Appearance settings over a static violet wallpaper"></p>
 
-- **Appearance modes (`Blur` vs `Glass`)**
-  - **Blur (default):** classic lightweight frosted blur rendered via WARP software Direct2D. The **Blur** slider (`0–24`) works live in both `Live` and `Wallpaper` modes; `0` turns blur off completely.
-  - **Glass (Liquid Glass):** hardware-accelerated **Direct3D 11 HLSL** shader pipeline (`vs_5_0` / `ps_5_0`, compiled via `d3dcompiler_47.dll`, lazily created only when enabled) with a GPU/resource warning popup before switching on. Options sit in a collapsible **Liquid Glass options** menu:
-    - **Refraction** (`0–100`): Snell's-law meniscus edge refraction with smooth corner-wrapping normals (no seam even when depth exceeds corner radius).
-    - **Depth** (`4–60`): thickness of the curved glass bevel.
-    - **Dispersion** (`0–100`): neutral-balanced triangular chromatic aberration (`R=1, G=1, B=1`, adapted from `SaMaili/liquid-glass-renderer`'s `background-all.frag`).
-    - **Frost** (`0–24`): pure normalized 4-pass separable 13-tap Gaussian blur (`0` = crystal clear, zero tint or darkening added).
-    - **Light angle** (`-180°–180°`) & **Light intensity** (`0–100`): directional specular highlight and opposite caustic bounce.
-    - **Splay** (`0–100`): spread of the inner bevel sheen.
-    - **Border** (`0–100`, default `0`): opacity of the subtle rim outline.
-    - In **Live** mode, Smooth captures the real screen behind it via `BitBlt` (~61 FPS at 1080p, including open apps, videos, and Wallpaper Engine) and enables `WDA_EXCLUDEFROMCAPTURE` automatically while `Glass + Live` is active so it never captures itself *(trade-off: Smooth is omitted from screenshots like `Win+Shift+S` while `Glass + Live` is active)*. Switching to **Wallpaper** uses `PrintWindow(Progman)` (desktop + Wallpaper Engine only, visible in screenshots).
-    - All 7+1 Liquid Glass sliders update through a zero-rebuild fast path without repainting UI content or resetting scroll position.
-- **Shadow controls:** toggle backdrop shadow on/off, adjust **Shadow radius** and **Shadow opacity**.
-- **App press animations:** choose **Bubbly**, **macOS**, or **Windows** under *Settings → Appearance → Motion*.
-- **Custom Smooth logo:** replace the built-in 4-drop mark with your own image under *Settings → Appearance → Logo* (updates the Start button on the bar, Settings, Update, Welcome, and pill notifications; click **Original logo** to reset).
-- **Windows default accent:** Automatic accent reads Windows' DWM accent color directly (`HKCU\Software\Microsoft\Windows\DWM`).
-- **Wallpaper Engine integration:** when Wallpaper Engine is running, the wallpaper picker switches to a Wallpaper Engine–only menu, reads active and recent items from Wallpaper Engine's `config.json` (filtering out Workshop assets), sorts active → recent → rest with badges, switches wallpapers via `-control openWallpaper -file "<project.json>"`, and provides Pause/Play + Open Wallpaper Engine buttons. *(Note: if Wallpaper Engine runs elevated via its high-priority service while Smooth runs non-elevated, Windows UIPI blocks IPC messages and Smooth notifies you.)*
-- **Improved previews:** Alt+Tab and taskbar hover previews show cached DWM thumbnails for minimized windows too (e.g. after `Win+D`), taskbar previews include the app icon in the top-left corner, fallback icons only appear when DWM provides no thumbnail, and Alt+Tab removes the `1..9` header badges.
-- **Automatic cleanup:** unused large preview bitmaps, Direct2D/DXGI caches, and working-set memory are trimmed 5 seconds after closing a panel or opening Settings, and every 30 seconds while idle.
+<p align="center"><img src="docs/images/liquid-glass-clear.jpg" width="100%" alt="Crystal-clear Liquid Glass Home panel and floating bar over a violet wallpaper with Snell refraction and corner dispersion"></p>
+
+<p align="center"><img src="docs/images/liquid-glass-bar.jpg" width="100%" alt="Floating Liquid Glass Smooth bar showing daily activity, CPU, memory, weather, clock, pill, app icons, AI ring and disk space"></p>
+
+| Liquid Glass Appearance Settings | Local Spotify Integration | Wallpaper Engine Panel |
+|---|---|---|
+| ![Settings Appearance with Liquid Glass options expanded](docs/images/liquid-glass-settings.jpg) | ![Home panel with Spotify playback, green accent, Shuffle and Repeat controls](docs/images/spotify-player.jpg) | ![Wallpaper Engine panel with Pause, Next and Wallpaper Engine CLI buttons](docs/images/wallpaper-engine.jpg) |
+
+This fork builds on upstream `fursonek/smooth` (`7815378`) and adds the following features:
+
+### What was added from the original Smooth
+
+| Area | Original Smooth (`7815378`) | This fork |
+|---|---|---|
+| **Appearance modes** | Classic WARP frosted blur | **Blur** (live `0–24` blur slider, `0` turns blur off) + hardware-accelerated **D3D11 HLSL Liquid Glass** (`vs_5_0`/`ps_5_0`, lazily created, GPU warning popup, collapsible options) |
+| **Liquid Glass optics** | — | Snell's-law **Refraction**, **Depth**, neutral-balanced **Dispersion** (`R=G=B=1`, adapted from `SaMaili/liquid-glass-renderer`), pure zero-tint **Frost**, **Light angle/intensity**, **Splay**, **Border** (default `0`), zero-rebuild slider fast path |
+| **Screenshots & capture** | — | `Glass + Live` uses the **Windows Magnification API** (`MW_FILTERMODE_EXCLUDE`) with zero-alloc `GLASS_POOL` buffer recycling — **visible in screenshots** (`Win+Shift+S`, PrintScreen, OBS, Discord); Snipping Tool overlays ignored by fullscreen hiding |
+| **Shadow & branding** | Fixed shadow, built-in 4-drop mark | Toggle backdrop shadow, adjust **Shadow radius** and **Shadow opacity**; upload a **Custom Smooth logo** (Start button, Settings, Welcome, Update, notifications) |
+| **App press animations** | Single default animation | Choose **Bubbly**, **macOS**, or **Windows** press animation style |
+| **Local Spotify integration** | Generic SMTC play/pause/next/prev/seek | Zero-account Spotify detection: **Prefer Spotify** toggle when multiple players are open, Spotify green fallback accent, click cover to focus/launch Spotify, **Shuffle** & **Repeat** (`Off` / `All` / `One`) controls, synced LRCLIB lyrics |
+| **Wallpaper Engine** | Windows wallpapers only | Wallpaper Engine–only menu when running, reads active/recent items from `config.json` (assets filtered out), CLI controls (**Pause/Play**, **Next** via `-control nextWallpaper`, `openWallpaper` with title-cased forward-slash path matching, **Open Wallpaper Engine**), UIPI elevation check |
+| **Previews & Alt+Tab** | Static thumbnail swap, `1..9` badges, hidden after `Win+D` | Live-tracking animated taskbar preview switching with smooth fade, minimized-window DWM thumbnails after `Win+D`, top-left app icon on taskbar preview, fallback icon only on DWM failure, removed `1..9` Alt+Tab badges |
+| **Win+D & fullscreen** | Bar could stay hidden after `Win+D` from fullscreen games; elevated apps blocked `Win`/`Win+S` | Detects foreground desktop (`Progman`/`WorkerW` + `SHELLDLL_DefView`) to restore and raise the bar after `Win+D`; UIPI message filters + `SPI_SETWORKAREA` fallback keep maximized windows off the bar when running as Administrator |
+| **Elevated startup** | `HKCU\...\Run` only | Registers an elevated Windows Task Scheduler logon task (`\Smooth`, `HighestAvailable`, **no UAC prompt at login**) so `Win`/`Win+S` work over Task Manager & Admin Terminal (falls back to `HKCU\...\Run` if unprivileged) |
+| **Memory & performance** | Basic idle footprint | Automatic `Tick::Trim` cleanup (5 s after opening Settings or closing a panel, 30 s idle), zero-alloc capture buffer pool, `opt-level = 3` + fat LTO release profile |
+
+### Features merged from upstream PRs
+
+- **[PR #11](https://github.com/fursonek/smooth/pull/11)** — Optional synced **lyrics** from LRCLIB, **Bluetooth battery pill** notifications, **custom JSON widgets** (`[[widgets]]` in `config.toml`), configurable **focus duration**, and **unit conversions** in search (e.g. `10 km to miles`).
+- **[PR #52](https://github.com/fursonek/smooth/pull/52)** — Opens the per-app **volume mixer** directly beside the main volume slider.
+- **[PR #75](https://github.com/fursonek/smooth/pull/75)** — Waits for actual **cursor movement** before changing selection inside the Alt+Tab switcher.
+- **[PR #119](https://github.com/fursonek/smooth/pull/119)** — **AI plan limits** upgrades: provider logos, customizable dual-ring bar view, Claude 5-hour window fix, and **Antigravity** (`agy`) support.
 
 ## Getting it
 
@@ -156,15 +169,15 @@ Release build, Windows 11 x64 (build 26200, measured side by side with the same 
 | Build / Mode | Private RAM | Working Set | Threads | Program file |
 |---|---|---|---|---|
 | **Original Smooth (`7815378`)** | **23.7 MB** | 72.0 MB | 36 | 3.32 MB (`3,478,528` B) |
-| **This fork — Blur mode** (WARP, CPU Direct2D) | **23.2 MB** | 70.0 MB | 38 | 3.86 MB (`4,044,288` B) |
-| **This fork — Liquid Glass mode** (D3D11 hardware GPU + live `BitBlt` capture) | **126.1 MB** | 144.0 MB | 84 | 3.86 MB (`4,044,288` B) |
+| **This fork — Blur mode** (WARP, CPU Direct2D) | **23.2 MB** | 70.0 MB | 38 | 5.06 MB (`5,309,952` B, `opt-level = 3`) |
+| **This fork — Liquid Glass mode** (D3D11 hardware GPU + Magnification API capture) | **~126 MB** | ~144 MB | ~84 | 5.06 MB (`5,309,952` B, `opt-level = 3`) |
 | **Guard process** | ~2 MB | ~2 MB | — | — |
 
-The extra ~103 MB and 46 threads in **Liquid Glass** mode come almost entirely from the hardware `D3D_DRIVER_TYPE_HARDWARE` driver and per-island DXGI swap chains; **Blur** mode never initializes them and matches the original build's ~23 MB footprint.
+The extra ~103 MB and ~46 threads in **Liquid Glass** mode come almost entirely from the hardware `D3D_DRIVER_TYPE_HARDWARE` driver and per-island DXGI swap chains; **Blur** mode never initializes them and matches the original build's ~23 MB footprint.
 
 - Startup to seeing the bar: ~120–150 ms.
 - Processor at rest (Blur mode): ~0.4–0.9% of one core (with memory, processor, and disk islands on).
-- Processor in Liquid Glass (`Glass + Live`): higher due to continuous `BitBlt` screen capture paced up to the monitor's refresh rate (min 60 FPS); pauses automatically when hidden or in fullscreen games.
+- Processor in Liquid Glass (`Glass + Live`): higher due to continuous Magnification API screen capture (`MW_FILTERMODE_EXCLUDE`, keeping Smooth visible in screenshots) with zero-alloc buffer recycling; pauses automatically when hidden or in fullscreen games.
 - Feature-specific extras: Custom widgets (only while island is on bar/open, max every 5 min, 1 MB cap), Lyrics (1 request per song, off by default), Antigravity CLI (opt-in, 5 min cache), Wallpaper Engine watch (idle kernel handle, 0% CPU).
 
 The interface sleeps between events in Blur mode, and the compositor moves things at the refresh rate of each screen without it.
@@ -211,8 +224,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 
 - Virtual desktops and Win+Tab stay with Windows.
 - Night light and casting have no public interface, so those tiles open the page Windows has for them.
-- While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
-  Alt+Tab behave as usual there.
+- While a program that runs as administrator is in front (such as Task Manager or elevated Terminal), Windows UIPI blocks keyboard hooks from non-elevated processes. Enabling *Start with Windows* from an elevated Smooth creates a Task Scheduler logon task (`\Smooth`, `HighestAvailable`) so Smooth starts elevated with no UAC prompt and shortcuts work everywhere.
 - Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
   battery, laptop brightness, joining a Wi-Fi network.
 - Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
@@ -231,9 +243,13 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
 The film and the banner above are code too: see [`film`](film).
 
-## Licence
+## Credits & Licence
 
-The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
-MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+**Smooth** was originally created by **[fursonek](https://github.com/fursonek/smooth)** and Smooth contributors. This modified fork builds on upstream commit `7815378` and incorporates the additions and pull requests documented above in accordance with the GNU General Public License v3.0.
+
+- The application is free software under the [GNU GPL, version 3](LICENSE).
+- The `motion`, `shapes` and `compose` crates may be used under **MIT** or **Apache 2.0**.
+- Liquid Glass refraction and dispersion shader model adapted from **[SaMaili/liquid-glass-renderer](https://github.com/SaMaili/liquid-glass-renderer)**.
+- Weather data by [Open-Meteo](https://open-meteo.com) (CC BY 4.0). Synced lyrics (when enabled) by [LRCLIB](https://lrclib.net).
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.

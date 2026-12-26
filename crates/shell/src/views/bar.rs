@@ -599,9 +599,14 @@ pub fn greeting(st: &State) -> String {
         format!("{hello}, {name}")
     }
 }
-/// The colour of the album cover, if that is wanted and there is one.
+/// The colour of the album cover, if that is wanted and there is one. Falls back to Spotify green when Spotify is active.
 pub fn music_color(st: &State) -> Color {
-    st.cover.as_ref().and_then(|c| c.2).filter(|_| st.cfg.look.album_colour).unwrap_or(st.pal.accent)
+    st.cover
+        .as_ref()
+        .and_then(|c| c.2)
+        .filter(|_| st.cfg.look.album_colour)
+        .or_else(|| st.track.as_ref().is_some_and(|t| smooth_platform::media::is_spotify(&t.app)).then_some(smooth_core::color::rgb(0x1DB954)))
+        .unwrap_or(st.pal.accent)
 }
 
 /// Where the picture of a screenshot sits in the pill.

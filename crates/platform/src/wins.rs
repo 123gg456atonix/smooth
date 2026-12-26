@@ -194,10 +194,74 @@ pub fn exists(h: isize) -> bool {
 fn retry_forward(target_alive: bool, target_front: bool, front_is_ours_or_desktop: bool, tries: u32) -> bool {
     target_alive && !target_front && front_is_ours_or_desktop && tries < 4
 }
+fn is_desktop_class(cls: &str) -> bool {
+    matches!(cls, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+/// Whether a window handle belongs to the Windows desktop shell surface (Progman, WorkerW, or Explorer's taskbar).
+pub fn is_desktop(h: isize) -> bool {
+    h != 0 && is_desktop_class(&class(hwnd(h)))
+}
+fn desktop_covers_rect(cls: &str, win_rect: RECT, mon_rect: RECT, mon_match: bool) -> bool {
+    if !is_desktop_class(cls) {
+        return false;
+    }
+    if matches!(cls, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        return mon_match;
+    }
+    mon_match || (win_rect.left < mon_rect.right && win_rect.right > mon_rect.left && win_rect.top < mon_rect.bottom && win_rect.bottom > mon_rect.top)
+}
+/// Whether a desktop foreground window covers `monitor` (e.g. after `Win+D` on single or multi-monitor setups).
+pub fn desktop_covers_monitor(h: isize, monitor: isize) -> bool {
+    if h == 0 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        let cls = class(w);
+        if !is_desktop_class(&cls) {
+            return false;
+        }
+        let mon_match = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize == monitor;
+        let mut wr = RECT::default();
+        if GetWindowRect(w, &mut wr).is_err() {
+            return mon_match;
+        }
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(HMONITOR(monitor as _), &mut mi).as_bool() {
+            return mon_match;
+        }
+        desktop_covers_rect(&cls, wr, mi.rcMonitor, mon_match)
+    }
+}
+/// Whether the interactive desktop icons layer (`Progman`/`WorkerW` containing `SHELLDLL_DefView`)
+/// sits above `target` in Z-order — as Windows places it on `Win+D` even if a borderless fullscreen
+/// window has not yet been minimized. Ignores background wallpaper `WorkerW` windows.
+pub fn desktop_above(target: isize) -> bool {
+    if target == 0 {
+        return false;
+    }
+    unsafe {
+        let mut cur = GetWindow(hwnd(target), GW_HWNDPREV);
+        for _ in 0..256 {
+            let Ok(w) = cur else { break };
+            if w.is_invalid() {
+                break;
+            }
+            if IsWindowVisible(w).as_bool() {
+                let cls = class(w);
+                if matches!(cls.as_str(), "Progman" | "WorkerW") && FindWindowExW(Some(w), None, w!("SHELLDLL_DefView"), None).is_ok() {
+                    return true;
+                }
+            }
+            cur = GetWindow(w, GW_HWNDPREV);
+        }
+    }
+    false
+}
 fn front_is_ours_or_desktop() -> bool {
     unsafe {
         let f = GetForegroundWindow();
-        f.0.is_null() || pid(f) == GetCurrentProcessId() || matches!(class(f).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        f.0.is_null() || pid(f) == GetCurrentProcessId() || is_desktop_class(&class(f))
     }
 }
 pub fn activate(h: isize) {
@@ -409,6 +473,11 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
 }
 
+fn is_snipping_overlay_exe(exe: &str) -> bool {
+    let name = std::path::Path::new(exe).file_name().and_then(|n| n.to_str()).unwrap_or(exe);
+    name.eq_ignore_ascii_case("ScreenClippingHost.exe") || name.eq_ignore_ascii_case("SnippingTool.exe")
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
@@ -437,7 +506,13 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         if is_engine_host(w, &cls, style) {
             return None;
         }
-        is_fullscreen_window(&cls, style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
+        if !is_fullscreen_window(&cls, style, IsZoomed(w).as_bool(), r, i.rcMonitor) {
+            return None;
+        }
+        if process_path(pid).is_some_and(|p| is_snipping_overlay_exe(&p)) {
+            return None;
+        }
+        Some(m.0 as isize)
     }
 }
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
@@ -523,6 +598,15 @@ pub fn watch(post: Post<Change>) {
     }
     /// Places are reported for everything that moves, the pointer included, so listen to one thread only.
     fn follow(h: HWND) {
+        // SHELLHOOK does not reliably fire for Progman/WorkerW on Win+D; refresh windows and
+        // fullscreen checks whenever the desktop takes foreground.
+        if is_desktop(id(h)) {
+            POST.with_borrow(|p| {
+                if let Some(p) = p {
+                    p(Change::List);
+                }
+            });
+        }
         unsafe {
             if let Some(old) = FOLLOWED.take() {
                 let _ = UnhookWinEvent(old);
@@ -605,6 +689,22 @@ mod tests {
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen));
         assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen));
         assert!(!is_fullscreen_window("Windows.UI.Core.CoreWindow", WS_POPUP, false, screen, screen));
+    }
+    #[test]
+    fn desktop_window_detection_and_coverage() {
+        assert!(is_desktop_class("Progman"));
+        assert!(is_desktop_class("WorkerW"));
+        assert!(is_desktop_class("Shell_TrayWnd"));
+        assert!(is_desktop_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_desktop_class("Chrome_WidgetWin_1"));
+        let mon1 = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let mon2 = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let virtual_desk = RECT { left: 0, top: 0, right: 3840, bottom: 1080 };
+        assert!(desktop_covers_rect("WorkerW", virtual_desk, mon1, true));
+        assert!(desktop_covers_rect("WorkerW", virtual_desk, mon2, false));
+        assert!(!desktop_covers_rect("WorkerW", mon1, mon2, false));
+        assert!(desktop_covers_rect("Shell_TrayWnd", mon1, mon1, true));
+        assert!(!desktop_covers_rect("Shell_TrayWnd", virtual_desk, mon2, false));
     }
     #[test]
     fn click_through_and_overlay_styles() {

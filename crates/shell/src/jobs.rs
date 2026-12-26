@@ -513,11 +513,10 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
         let raw = raw_screens
             .into_iter()
             .map(|(id, x, y, w, h)| {
-                let cap = if live_apps {
-                    os::wallpaper::capture_screen(x, y, w, h).or_else(|| os::wallpaper::capture_desktop(x, y, w, h))
-                } else {
-                    os::wallpaper::capture_desktop(x, y, w, h)
-                };
+                let _ = live_apps;
+                // Initial one-shot frame uses Progman (never captures Smooth itself without WDA_EXCLUDEFROMCAPTURE);
+                // live app frames come immediately from `glass-loop` via `MagCapture`.
+                let cap = os::wallpaper::capture_desktop(x, y, w, h);
                 let p = cap.unwrap_or_else(|| {
                     let rw = (w.max(1) as u32).min(1920);
                     let rh = (h.max(1) as u32).min(1080);
@@ -532,7 +531,25 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
 
 static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
 static GLASS_RUNNING: AtomicBool = AtomicBool::new(false);
-static GLASS_TARGET: Mutex<(bool, bool, Vec<(isize, i32, i32, i32, i32)>, u32)> = Mutex::new((false, false, Vec::new(), 60));
+type GlassTarget = (bool, bool, Vec<(isize, i32, i32, i32, i32)>, Vec<isize>, u32);
+static GLASS_TARGET: Mutex<GlassTarget> = Mutex::new((false, false, Vec::new(), Vec::new(), 60));
+static GLASS_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Returns a spent full-screen capture buffer to `glass-loop` to eliminate per-frame heap churn.
+pub fn recycle_glass_buf(buf: Vec<u8>) {
+    if buf.capacity() == 0 {
+        return;
+    }
+    let mut pool = GLASS_POOL.lock().unwrap();
+    if pool.len() < 2 {
+        pool.push(buf);
+    }
+}
+
+/// Drops any recycled capture buffers when leaving Liquid Glass mode.
+pub fn trim_glass_pool() {
+    GLASS_POOL.lock().unwrap().clear();
+}
 
 /// Called by the UI thread right after handling `Msg::GlassFrame` to release backpressure.
 pub fn glass_frame_done() {
@@ -540,11 +557,12 @@ pub fn glass_frame_done() {
 }
 
 /// Starts, updates, or stops the high-resolution capture loop for Liquid Glass.
-/// When `live_apps` is true, captures the full screen (`BitBlt`, ~60+ FPS, includes open apps).
+/// When `live_apps` is true, captures the full screen via `MagCapture` (`MW_FILTERMODE_EXCLUDE`)
+/// so Smooth omits only itself from its own capture while staying visible in all screenshots.
 /// Otherwise captures `Progman` (desktop + Wallpaper Engine only).
-pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, hz: u32) {
+pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, exclude: Vec<isize>, hz: u32) {
     let run = active && !screens.is_empty();
-    *GLASS_TARGET.lock().unwrap() = (run, live_apps, screens, hz.max(60));
+    *GLASS_TARGET.lock().unwrap() = (run, live_apps, screens, exclude, hz.max(60));
     if !run || GLASS_RUNNING.swap(true, SeqCst) {
         return;
     }
@@ -558,13 +576,14 @@ pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec
         unsafe {
             timeBeginPeriod(1);
         }
-        // Reuse GDI DC/bitmaps across frames to stop 450 MB/s allocation churn.
-        let mut caps: std::collections::HashMap<isize, os::wallpaper::ScreenCapture> = std::collections::HashMap::new();
+        // Reuse Magnification capture contexts across frames so Smooth stays visible in screenshots
+        // without feedback loops or per-frame allocation churn.
+        let mut caps: std::collections::HashMap<isize, os::wallpaper::MagCapture> = std::collections::HashMap::new();
         loop {
             let start = Instant::now();
-            let (keep, live_apps, screens, hz) = {
+            let (keep, live_apps, screens, exclude, hz) = {
                 let t = GLASS_TARGET.lock().unwrap();
-                (t.0, t.1, t.2.clone(), t.3)
+                (t.0, t.1, t.2.clone(), t.3.clone(), t.4)
             };
             if !keep || screens.is_empty() {
                 break;
@@ -578,14 +597,18 @@ pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec
                         let p = if live_apps {
                             let need = caps.get(&id).is_none_or(|c| c.dims() != (w, h));
                             if need {
-                                if let Some(c) = os::wallpaper::ScreenCapture::new(w, h) {
+                                caps.remove(&id);
+                                if let Some(c) = os::wallpaper::MagCapture::new(w, h, &exclude) {
                                     caps.insert(id, c);
                                 }
+                            } else if let Some(c) = caps.get_mut(&id) {
+                                c.set_excluded(&exclude);
                             }
-                            let mut bgra = Vec::new();
+                            let mut bgra = GLASS_POOL.lock().unwrap().pop().unwrap_or_default();
                             if caps.get(&id).is_some_and(|c| c.capture_into(x, y, &mut bgra)) {
                                 Some(Pixels { w: w as u32, h: h as u32, bgra })
                             } else {
+                                recycle_glass_buf(bgra);
                                 os::wallpaper::capture_desktop(x, y, w, h)
                             }
                         } else {
@@ -605,6 +628,7 @@ pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec
             }
         }
         drop(caps);
+        trim_glass_pool();
         unsafe {
             timeEndPeriod(1);
         }

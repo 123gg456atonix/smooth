@@ -39,6 +39,7 @@ struct Pic {
     fills: Rect,
     k: f32,
     id: isize,
+    opacity: u8,
     /// Only with rounded corners.
     page: Option<IDCompositionVisual2>,
 }
@@ -64,7 +65,12 @@ impl Thumbs {
     }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
-        if self.shown.len() == list.len() && self.shown.iter().zip(list).all(|(a, b)| a.source == b.0 && a.at == b.1) {
+        self.show_opacity(list, radius, 1.0);
+    }
+    /// Same as `show`, with a uniform opacity (`0.0..=1.0`) applied to every thumbnail.
+    pub fn show_opacity(&mut self, list: &[(isize, Rect)], radius: f32, opacity: f32) {
+        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if self.shown.len() == list.len() && self.shown.iter().zip(list).all(|(a, b)| a.source == b.0 && a.at == b.1 && a.opacity == alpha) {
             return;
         }
         let mut old = std::mem::take(&mut self.shown);
@@ -74,8 +80,17 @@ impl Thumbs {
             // pixels may have changed its size by one.
             let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
             let pic = match old.iter().position(same) {
-                Some(i) => Some(old.remove(i).moved(*at)),
-                None => self.add(*source, *at, radius),
+                Some(i) => {
+                    let mut p = old.remove(i);
+                    if p.at != *at {
+                        p = p.moved(*at);
+                    }
+                    if p.opacity != alpha {
+                        p.set_opacity(alpha);
+                    }
+                    Some(p)
+                }
+                None => self.add(*source, *at, radius, alpha),
             };
             match pic {
                 Some(p) => self.shown.push(p),
@@ -93,6 +108,10 @@ impl Thumbs {
     }
     pub fn is_empty(&self) -> bool {
         self.shown.is_empty()
+    }
+    /// Whether the currently shown thumbnails match the exact source windows in `list`.
+    pub fn sources_match(&self, list: &[(isize, Rect)]) -> bool {
+        self.shown.len() == list.len() && self.shown.iter().zip(list).all(|(a, b)| a.source == b.0)
     }
     /// Source windows for which DWM could not provide a thumbnail on the last `show()`.
     pub fn failed(&self) -> &[isize] {
@@ -120,7 +139,7 @@ impl Thumbs {
             }
         }
     }
-    fn add(&mut self, src: isize, at: Rect, radius: f32) -> Option<Pic> {
+    fn add(&mut self, src: isize, at: Rect, radius: f32, opacity: u8) -> Option<Pic> {
         let win = self.win;
         let source = HWND(src as _);
         unsafe {
@@ -141,6 +160,8 @@ impl Thumbs {
                     dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
                     rcDestination: whole,
                     rcSource: whole,
+                    // Keep the shared DWM thumbnail itself opaque and drive fading on the
+                    // DirectComposition wrapper visual (`IDCompositionVisual3::SetOpacity2`).
                     opacity: 255,
                     fVisible: true.into(),
                     ..Default::default()
@@ -149,13 +170,19 @@ impl Thumbs {
                 if f(win, source, 2, &p, t.dev.as_raw(), &mut v, &mut id).is_ok() && !v.is_null() {
                     let v = IUnknown::from_raw(v);
                     if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
+                        if let Ok(v3) = page.cast::<IDCompositionVisual3>() {
+                            let _ = v3.SetOpacity2(opacity as f32 / 255.0);
+                        } else if opacity != 255 {
+                            let op = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE | DWM_TNP_OPACITY, opacity, fVisible: true.into(), ..Default::default() };
+                            let _ = DwmUpdateThumbnailProperties(id, &op);
+                        }
                         let _ = DwmUnregisterThumbnail(plain);
-                        return Some(Pic { source: src, at, fills: q, k, id, page: Some(page) });
+                        return Some(Pic { source: src, at, fills: q, k, id, opacity, page: Some(page) });
                     }
                     let _ = DwmUnregisterThumbnail(id);
                 }
             }
-            let p = Pic { source: src, at, fills: q, k, id: plain, page: None };
+            let p = Pic { source: src, at, fills: q, k, id: plain, opacity, page: None };
             p.put();
             Some(p)
         }
@@ -169,6 +196,20 @@ impl Pic {
         self.put();
         self
     }
+    fn set_opacity(&mut self, alpha: u8) {
+        self.opacity = alpha;
+        unsafe {
+            if let Some(v) = &self.page {
+                if let Ok(v3) = v.cast::<IDCompositionVisual3>() {
+                    if v3.SetOpacity2(alpha as f32 / 255.0).is_ok() {
+                        return;
+                    }
+                }
+            }
+            let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE | DWM_TNP_OPACITY, opacity: alpha, fVisible: true.into(), ..Default::default() };
+            let _ = DwmUpdateThumbnailProperties(self.id, &p);
+        }
+    }
     fn put(&self) {
         let q = self.fills;
         unsafe {
@@ -176,7 +217,13 @@ impl Pic {
                 Some(v) => v.SetTransform2(&Matrix3x2 { M11: self.k, M12: 0.0, M21: 0.0, M22: self.k, M31: q.x, M32: q.y }),
                 None => {
                     let to = RECT { left: q.x as i32, top: q.y as i32, right: q.right() as i32, bottom: q.bottom() as i32 };
-                    let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION, rcDestination: to, fVisible: true.into(), ..Default::default() };
+                    let p = DWM_THUMBNAIL_PROPERTIES {
+                        dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY,
+                        rcDestination: to,
+                        opacity: self.opacity,
+                        fVisible: true.into(),
+                        ..Default::default()
+                    };
                     DwmUpdateThumbnailProperties(self.id, &p)
                 }
             };

@@ -60,6 +60,246 @@ pub fn current(x: i32, y: i32) -> Picture {
     read().unwrap_or(Picture::Colour(20, 22, 30))
 }
 
+/// Captures the live screen (including open apps, browsers, videos, and Wallpaper Engine)
+/// through the Windows Magnification API using `MW_FILTERMODE_EXCLUDE` so Smooth's own
+/// overlay windows are omitted from Smooth's capture *without* setting `WDA_EXCLUDEFROMCAPTURE`.
+/// That keeps Smooth completely visible in screenshots (`Win+Shift+S`, PrintScreen, OBS, etc.).
+pub struct MagCapture {
+    w: i32,
+    h: i32,
+    host: windows::Win32::Foundation::HWND,
+    mag: windows::Win32::Foundation::HWND,
+    exclude: Vec<isize>,
+}
+
+const MW_FILTERMODE_EXCLUDE: u32 = 0;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MagImageHeader {
+    width: u32,
+    height: u32,
+    format: [u8; 16],
+    stride: u32,
+    offset: u32,
+    cb_size: usize,
+}
+
+type MagImageScalingCallback = Option<
+    unsafe extern "system" fn(
+        hwnd: windows::Win32::Foundation::HWND,
+        srcdata: *mut std::ffi::c_void,
+        srcheader: MagImageHeader,
+        destdata: *mut std::ffi::c_void,
+        destheader: MagImageHeader,
+        unclipped: RECT,
+        clipped: RECT,
+        dirty: windows::Win32::Graphics::Gdi::HRGN,
+    ) -> windows::core::BOOL,
+>;
+
+#[link(name = "magnification")]
+extern "system" {
+    fn MagInitialize() -> windows::core::BOOL;
+    fn MagUninitialize() -> windows::core::BOOL;
+    fn MagSetWindowSource(hwnd: windows::Win32::Foundation::HWND, rect: RECT) -> windows::core::BOOL;
+    fn MagSetWindowFilterList(hwnd: windows::Win32::Foundation::HWND, dw_filter_mode: u32, count: i32, phwnd: *const windows::Win32::Foundation::HWND) -> windows::core::BOOL;
+    fn MagSetImageScalingCallback(hwnd: windows::Win32::Foundation::HWND, callback: MagImageScalingCallback) -> windows::core::BOOL;
+}
+
+thread_local! {
+    static MAG_INIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MAG_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static MAG_WANT: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+    static MAG_GOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe extern "system" fn mag_scaling_cb(
+    _hwnd: windows::Win32::Foundation::HWND,
+    srcdata: *mut std::ffi::c_void,
+    srcheader: MagImageHeader,
+    _destdata: *mut std::ffi::c_void,
+    _destheader: MagImageHeader,
+    _unclipped: RECT,
+    _clipped: RECT,
+    _dirty: windows::Win32::Graphics::Gdi::HRGN,
+) -> windows::core::BOOL {
+    use windows::core::BOOL;
+    if srcdata.is_null() || srcheader.width == 0 || srcheader.height == 0 {
+        return BOOL(1);
+    }
+    let (ww, wh) = MAG_WANT.get();
+    if ww <= 0 || wh <= 0 {
+        return BOOL(1);
+    }
+    let row_bytes = (srcheader.width as usize) * 4;
+    let stride = srcheader.stride as usize;
+    let offset = srcheader.offset as usize;
+    let need = offset.saturating_add(stride.saturating_mul(srcheader.height as usize));
+    if stride < row_bytes || need > srcheader.cb_size {
+        return BOOL(1);
+    }
+    let cw = (srcheader.width as i32).min(ww) as usize;
+    let ch = (srcheader.height as i32).min(wh) as usize;
+    let dst_row = ww as usize * 4;
+    let dst_len = dst_row * wh as usize;
+    MAG_BUF.with_borrow_mut(|buf| {
+        // Skip zero-initializing 7.6 MB per frame: when the frame fills the buffer verbatim,
+        // `copy_nonoverlapping` overwrites every single byte. Only zero when clipped.
+        if buf.len() != dst_len {
+            if buf.capacity() < dst_len {
+                buf.reserve(dst_len.saturating_sub(buf.len()));
+            }
+            unsafe {
+                buf.set_len(dst_len);
+            }
+        }
+        let base = (srcdata as *const u8).add(offset);
+        if cw == ww as usize && ch == wh as usize && stride == dst_row {
+            std::ptr::copy_nonoverlapping(base, buf.as_mut_ptr(), dst_len);
+        } else {
+            let copy = cw * 4;
+            for r in 0..ch {
+                let row_dst = buf.as_mut_ptr().add(r * dst_row);
+                std::ptr::copy_nonoverlapping(base.add(r * stride), row_dst, copy);
+                if copy < dst_row {
+                    std::ptr::write_bytes(row_dst.add(copy), 0, dst_row - copy);
+                }
+            }
+            if ch < wh as usize {
+                std::ptr::write_bytes(buf.as_mut_ptr().add(ch * dst_row), 0, (wh as usize - ch) * dst_row);
+            }
+        }
+        // Alpha channel is never read by Liquid Glass (GPU or CPU fallback), so skip the
+        // ~1.9M-iteration per-frame CPU loop setting `px[3] = 255`.
+    });
+    MAG_GOT.set(true);
+    BOOL(1)
+}
+
+impl MagCapture {
+    pub fn new(w: i32, h: i32, exclude: &[isize]) -> Option<Self> {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        unsafe {
+            let count = MAG_INIT.get();
+            if count == 0 && !MagInitialize().as_bool() {
+                return None;
+            }
+            MAG_INIT.set(count + 1);
+            let hinst = GetModuleHandleW(None).ok().map(Into::into);
+            let host = match CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                w!("Static"),
+                w!("SmoothMagHost"),
+                WS_POPUP,
+                0,
+                0,
+                w,
+                h,
+                None,
+                None,
+                hinst,
+                None,
+            ) {
+                Ok(hwnd) => hwnd,
+                Err(_) => {
+                    let c = MAG_INIT.get().saturating_sub(1);
+                    MAG_INIT.set(c);
+                    if c == 0 {
+                        let _ = MagUninitialize();
+                    }
+                    return None;
+                }
+            };
+            let _ = SetLayeredWindowAttributes(host, COLORREF(0), 0, LWA_ALPHA);
+            let mag = match CreateWindowExW(WINDOW_EX_STYLE(0), w!("Magnifier"), w!("SmoothMag"), WS_CHILD | WS_VISIBLE, 0, 0, w, h, Some(host), None, hinst, None) {
+                Ok(hwnd) => hwnd,
+                Err(_) => {
+                    let _ = DestroyWindow(host);
+                    let c = MAG_INIT.get().saturating_sub(1);
+                    MAG_INIT.set(c);
+                    if c == 0 {
+                        let _ = MagUninitialize();
+                    }
+                    return None;
+                }
+            };
+            if !MagSetImageScalingCallback(mag, Some(mag_scaling_cb)).as_bool() {
+                let _ = DestroyWindow(host);
+                let c = MAG_INIT.get().saturating_sub(1);
+                MAG_INIT.set(c);
+                if c == 0 {
+                    let _ = MagUninitialize();
+                }
+                return None;
+            }
+            let mut cap = Self { w, h, host, mag, exclude: Vec::new() };
+            cap.set_excluded(exclude);
+            Some(cap)
+        }
+    }
+
+    pub fn set_excluded(&mut self, exclude: &[isize]) {
+        use windows::Win32::Foundation::HWND;
+        if self.exclude == exclude {
+            return;
+        }
+        self.exclude = exclude.to_vec();
+        let mut list: Vec<HWND> = Vec::with_capacity(exclude.len() + 1);
+        list.push(self.host);
+        for &h in exclude {
+            if h != 0 {
+                list.push(HWND(h as _));
+            }
+        }
+        unsafe {
+            let _ = MagSetWindowFilterList(self.mag, MW_FILTERMODE_EXCLUDE, list.len() as i32, list.as_ptr());
+        }
+    }
+
+    pub fn capture_into(&self, x: i32, y: i32, bgra: &mut Vec<u8>) -> bool {
+        let needed = self.w as usize * self.h as usize * 4;
+        if bgra.capacity() < needed {
+            bgra.reserve(needed.saturating_sub(bgra.len()));
+        }
+        unsafe {
+            bgra.set_len(needed);
+        }
+        // Swap the caller's recycled buffer directly into MAG_BUF so the callback writes
+        // straight into it with zero heap allocation and zero redundant memset(0).
+        MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
+        MAG_WANT.set((self.w, self.h));
+        MAG_GOT.set(false);
+        let src = RECT { left: x, top: y, right: x + self.w, bottom: y + self.h };
+        let ok = unsafe { MagSetWindowSource(self.mag, src).as_bool() } && MAG_GOT.get();
+        MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
+        ok
+    }
+
+    pub fn dims(&self) -> (i32, i32) {
+        (self.w, self.h)
+    }
+}
+
+impl Drop for MagCapture {
+    fn drop(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        unsafe {
+            let _ = DestroyWindow(self.host);
+            let c = MAG_INIT.get().saturating_sub(1);
+            MAG_INIT.set(c);
+            if c == 0 {
+                let _ = MagUninitialize();
+            }
+        }
+    }
+}
+
 /// Reusable GDI capture context that avoids allocating/freeing a full-screen DC & bitmap every frame.
 pub struct ScreenCapture {
     w: i32,

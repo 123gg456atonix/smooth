@@ -127,14 +127,39 @@ impl App {
             }
 
             Act::Media(c) => {
-                if c == media::Cmd::Toggle {
-                    // Do not wait for the player to answer.
-                    if let Some(t) = &mut self.st.track {
-                        (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
-                        self.dirty |= topic::MEDIA;
+                match c {
+                    media::Cmd::Toggle => {
+                        // Do not wait for the player to answer.
+                        if let Some(t) = &mut self.st.track {
+                            (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
+                            self.dirty |= topic::MEDIA;
+                        }
                     }
+                    media::Cmd::Shuffle => {
+                        if let Some(t) = &mut self.st.track {
+                            t.shuffle = !t.shuffle;
+                            self.dirty |= topic::MEDIA;
+                        }
+                    }
+                    media::Cmd::Repeat => {
+                        if let Some(t) = &mut self.st.track {
+                            t.repeat = t.repeat.next();
+                            self.dirty |= topic::MEDIA;
+                        }
+                    }
+                    _ => {}
                 }
                 let _ = self.to.media.send(c);
+            }
+            Act::OpenSpotify => {
+                if let Some(h) = self.st.wins.iter().find(|w| smooth_platform::media::is_spotify(&w.aumid) || smooth_platform::media::is_spotify(&w.exe)).map(|w| w.hwnd) {
+                    self.close(false);
+                    wins::activate(h);
+                } else {
+                    self.expect();
+                    self.close(false);
+                    util::open("spotify:");
+                }
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
@@ -367,6 +392,19 @@ impl App {
                     util::thread("we play", || {
                         smooth_platform::wallpaper_engine::control("play");
                     });
+                }
+                WallCmd::Next => {
+                    let single = self.screens.len() <= 1;
+                    let idx = (!single)
+                        .then(|| self.shown.panel.as_ref().map(|x| x.monitor))
+                        .flatten()
+                        .and_then(|m| self.screens.iter().position(|s| s.m.id == m))
+                        .map(|i| i as u32);
+                    util::thread("we next", move || {
+                        smooth_platform::wallpaper_engine::next_wallpaper(idx);
+                    });
+                    self.after(Tick::Wallpaper, 400);
+                    jobs::wallpapers(&self.link);
                 }
                 WallCmd::Open => {
                     self.expect();

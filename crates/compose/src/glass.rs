@@ -201,6 +201,10 @@ fn aberrate_sample(buf: &[u8], w: usize, h: usize, cx: f32, cy: f32, ox: f32, oy
 /// - Exact Apple iOS 26 `aberrate()` dispersion (`R=1.0, G=1.0, B=1.0` — zero hue cast)
 /// - Downsampled 3-pass separable Gaussian frost across the full glass surface (corners included)
 /// - Crisp 1px SDF Fresnel border with opposite caustic bounce & inner thickness shadow
+pub fn render_liquid_preview(src: &Bitmap, overlay: (f32, f32), shape: Shape, liq: &Liquid, scale: f32, dark: bool) -> (u32, u32, Vec<u8>) {
+    render_liquid_pixels(src, overlay, shape, liq, scale, dark, false)
+}
+
 fn render_liquid_pixels(
     src: &Bitmap,
     overlay: (f32, f32),

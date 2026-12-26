@@ -53,6 +53,66 @@ fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
+/// Resolves `path` to a `project.json` formatted with forward slashes and matching the preferred
+/// (non-all-lowercase) path casing found in Wallpaper Engine's `config.json` (`wallpaperconfigrecent`,
+/// `wproperties`, `selectedwallpapers`), avoiding duplicate case-variant keys inside Wallpaper Engine.
+pub fn preferred_path(path: &str, config_json: &str, user: &str, install_dir: &Path) -> String {
+    let target_dir = Path::new(path).parent().map(|d| d.to_string_lossy().replace('/', "\\")).unwrap_or_default();
+    let norm_dir = normalize_monitor(&target_dir);
+    let mut best: Option<String> = None;
+    let mut consider = |raw: &str| {
+        let resolved = resolve(install_dir, raw);
+        let Some(dir) = Path::new(&resolved).parent() else { return };
+        let dir_s = dir.to_string_lossy().replace('\\', "/");
+        if normalize_monitor(&dir_s) != norm_dir {
+            return;
+        }
+        let has_upper = dir_s.chars().any(|c| c.is_ascii_uppercase());
+        if has_upper || best.is_none() {
+            let replace = best.as_ref().is_none_or(|b| !b.chars().any(|c| c.is_ascii_uppercase()) && has_upper);
+            if replace {
+                best = Some(dir_s);
+            }
+        }
+    };
+    if let Ok(root) = serde_json::from_str::<Value>(strip_bom(config_json)) {
+        if let Some(obj) = root.as_object() {
+            let ul = user.to_lowercase();
+            let q = format!("?{ul}");
+            let profile = obj.iter().find(|(k, _)| k.to_lowercase() == ul || k.to_lowercase() == q).map(|(_, v)| v).or_else(|| obj.values().next());
+            if let Some(p) = profile {
+                if let Some(wp) = p.get("wproperties").and_then(Value::as_object) {
+                    for k in wp.keys() {
+                        consider(k);
+                    }
+                }
+                if let Some(rec) = p.get("general").and_then(|g| g.get("wallpaperconfigrecent")).and_then(Value::as_array) {
+                    for item in rec {
+                        if let Some(sel) = item.get("config").and_then(|c| c.get("selectedwallpapers")).and_then(Value::as_object) {
+                            for v in sel.values() {
+                                if let Some(raw) = entry_file(v) {
+                                    consider(raw);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(sel) = selected_map(&root, user) {
+            for v in sel.values() {
+                if let Some(raw) = entry_file(v) {
+                    consider(raw);
+                }
+            }
+        }
+    }
+    if let Some(dir) = best {
+        return format!("{}/project.json", dir.trim_end_matches('/'));
+    }
+    path.replace('\\', "/")
+}
+
 /// If a Wallpaper Engine config points at a media/package file inside a project folder
 /// (for example `.../workshop/content/431960/12345/scene.pkg`), returns the sibling `project.json`.
 pub fn canonical_project(path: &str, exists: impl Fn(&Path) -> bool) -> String {
@@ -363,5 +423,30 @@ mod tests {
         ]}}}"#;
         let rec = recent_wallpapers(cfg, "Ada", Path::new(r"C:\WE"));
         assert_eq!(rec, vec![r"C:\ws\1\scene.pkg", r"c:\ws\2\scene.pkg"]);
+    }
+
+    #[test]
+    fn preferred_path_matches_title_case_from_config_with_forward_slashes() {
+        let cfg = r#"{
+            "Ada": {
+                "general": {
+                    "wallpaperconfig": {
+                        "selectedwallpapers": {
+                            "Monitor0": { "file": "c:/program files (x86)/steam/steamapps/workshop/content/431960/3669681034/scene.pkg" }
+                        }
+                    }
+                },
+                "wproperties": {
+                    "C:/Program Files (x86)/Steam/steamapps/workshop/content/431960/3669681034/scene.pkg": { "Monitor0": { "volume": 0 } }
+                }
+            }
+        }"#;
+        let out = preferred_path(
+            r"c:\program files (x86)\steam\steamapps\workshop\content\431960\3669681034\project.json",
+            cfg,
+            "Ada",
+            Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine"),
+        );
+        assert_eq!(out, "C:/Program Files (x86)/Steam/steamapps/workshop/content/431960/3669681034/project.json");
     }
 }

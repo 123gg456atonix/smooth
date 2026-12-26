@@ -143,6 +143,7 @@ pub fn restore() {
         return;
     }
     RETURNED.store(true, SeqCst);
+    clear_work_areas();
     let show = || {
         for h in &bars {
             unsafe {
@@ -184,6 +185,7 @@ pub fn settle() {
 /// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
 pub struct Strip {
     hwnd: isize,
+    mon: Option<crate::util::Monitor>,
 }
 impl Strip {
     pub fn new(hwnd: isize, message: u32) -> Strip {
@@ -192,21 +194,72 @@ impl Strip {
             d.uCallbackMessage = message;
             unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
         });
-        Strip { hwnd }
+        Strip { hwnd, mon: None }
     }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
+    pub fn set(&mut self, m: &crate::util::Monitor, top: bool, height: i32) {
+        self.mon = Some(m.clone());
         let (from, to) = if top { (m.y, m.y + height) } else { (m.y + m.h - height, m.y + m.h) };
         let edge = if top { ABE_TOP } else { ABE_BOTTOM };
         let strip = [self.hwnd as i64, edge as i64, m.x as i64, from as i64, (m.x + m.w) as i64, to as i64];
-        ask(move || send_out(strip));
+        let mc = m.clone();
+        ask(move || {
+            send_out(strip);
+            // When Smooth runs elevated (Administrator), Explorer may ignore or reject the
+            // AppBar `ABM_SETPOS` IPC, leaving `rcWork == rcMonitor` so maximized windows cover
+            // the taskbar. Fall back to setting the monitor's work area directly.
+            if !work_area_reserved(&mc, top, height) {
+                apply_work_area(&mc, top, height);
+            }
+        });
     }
 }
 impl Drop for Strip {
     fn drop(&mut self) {
         let h = self.hwnd;
+        let mon = self.mon.take();
         ask(move || {
             unsafe { SHAppBarMessage(ABM_REMOVE, &mut data(crate::util::hwnd(h))) };
+            if let Some(m) = mon {
+                if WORK_AREA_SET.load(SeqCst) {
+                    reset_work_area(&m);
+                }
+            }
         });
+    }
+}
+
+static WORK_AREA_SET: AtomicBool = AtomicBool::new(false);
+
+fn apply_work_area(m: &crate::util::Monitor, top: bool, height: i32) {
+    if height <= 0 || height >= m.h / 2 {
+        return;
+    }
+    let mut r = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+    if top {
+        r.top += height;
+    } else {
+        r.bottom -= height;
+    }
+    unsafe {
+        if SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut _ as _), SPIF_SENDCHANGE).is_ok() {
+            WORK_AREA_SET.store(true, SeqCst);
+        }
+    }
+}
+
+fn reset_work_area(m: &crate::util::Monitor) {
+    let mut r = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut r as *mut _ as _), SPIF_SENDCHANGE);
+    }
+}
+
+fn clear_work_areas() {
+    if !WORK_AREA_SET.swap(false, SeqCst) {
+        return;
+    }
+    for m in crate::util::monitors() {
+        reset_work_area(&m);
     }
 }
 

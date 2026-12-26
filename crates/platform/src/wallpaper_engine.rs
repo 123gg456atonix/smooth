@@ -95,9 +95,17 @@ pub fn find_install() -> Option<Install> {
 pub fn active_projects() -> Vec<String> {
     let Some(inst) = running() else { return vec![] };
     let Ok(cfg) = std::fs::read_to_string(inst.dir.join("config.json")) else { return vec![] };
-    core::all_selected(&cfg, &username(), &inst.dir)
+    let user = username();
+    core::all_selected(&cfg, &user, &inst.dir)
         .into_iter()
-        .map(|s| core::canonical_project(&s, Path::is_file))
+        .map(|s| {
+            let p = core::canonical_project(&s, Path::is_file);
+            if core::is_project(&p) {
+                core::preferred_path(&p, &cfg, &user, &inst.dir).replace('/', "\\")
+            } else {
+                p
+            }
+        })
         .collect()
 }
 
@@ -105,9 +113,17 @@ pub fn active_projects() -> Vec<String> {
 pub fn recent_projects() -> Vec<String> {
     let Some(inst) = find_install() else { return vec![] };
     let Ok(cfg) = std::fs::read_to_string(inst.dir.join("config.json")) else { return vec![] };
-    core::recent_wallpapers(&cfg, &username(), &inst.dir)
+    let user = username();
+    core::recent_wallpapers(&cfg, &user, &inst.dir)
         .into_iter()
-        .map(|s| core::canonical_project(&s, Path::is_file))
+        .map(|s| {
+            let p = core::canonical_project(&s, Path::is_file);
+            if core::is_project(&p) {
+                core::preferred_path(&p, &cfg, &user, &inst.dir).replace('/', "\\")
+            } else {
+                p
+            }
+        })
         .filter(|s| Path::new(s).is_file())
         .collect()
 }
@@ -156,6 +172,17 @@ pub fn status() -> (bool, bool) {
 pub fn control(cmd: &str) -> bool {
     let Some(inst) = running() else { return false };
     Command::new(inst.exe).args(["-control", cmd]).creation_flags(CREATE_NO_WINDOW).spawn().is_ok()
+}
+
+/// Asks Wallpaper Engine to skip to the next wallpaper via `-control nextWallpaper`.
+pub fn next_wallpaper(monitor_index: Option<u32>) -> bool {
+    let Some(inst) = running() else { return false };
+    let mut cmd = Command::new(inst.exe);
+    cmd.args(["-control", "nextWallpaper"]).creation_flags(CREATE_NO_WINDOW);
+    if let Some(m) = monitor_index {
+        cmd.args(["-monitor", &m.to_string()]);
+    }
+    cmd.spawn().is_ok()
 }
 
 /// Opens Wallpaper Engine (starting it if it is not running yet).
@@ -235,14 +262,19 @@ pub fn is_elevated_mismatch() -> bool {
 }
 
 /// Tells Wallpaper Engine to open `path` (always `project.json` for projects, never `scene.pkg`)
-/// via its documented `-control openWallpaper -file` IPC command.
+/// via its documented `-control openWallpaper -file` IPC command, matching Wallpaper Engine's
+/// preferred path casing and forward-slash format from `config.json`.
 pub fn set(path: &str, monitor_index: Option<u32>) -> bool {
     let Some(inst) = find_install() else { return false };
     if find_running_pid().is_none() {
         let _ = Command::new(&inst.exe).creation_flags(CREATE_NO_WINDOW).spawn();
         std::thread::sleep(Duration::from_millis(1200));
     }
-    let proj_path = core::canonical_project(path, Path::is_file);
+    let canon = core::canonical_project(path, Path::is_file);
+    let proj_path = match std::fs::read_to_string(inst.dir.join("config.json")) {
+        Ok(cfg) => core::preferred_path(&canon, &cfg, &username(), &inst.dir),
+        Err(_) => canon.replace('\\', "/"),
+    };
     let mut cmd = Command::new(inst.exe);
     cmd.args(["-control", "openWallpaper", "-file", &proj_path]).creation_flags(CREATE_NO_WINDOW);
     if let Some(m) = monitor_index {
@@ -280,7 +312,7 @@ pub fn choices(max: usize) -> Vec<(String, String)> {
             out.push((path, title));
         }
     }
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out.sort_by_key(|a| a.1.to_lowercase());
     out.truncate(max);
     out
 }

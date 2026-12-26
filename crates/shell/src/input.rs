@@ -540,7 +540,7 @@ impl App {
             Slide::GlassRefraction => self.set(|c| c.look.glass_refraction = (100.0 * v).round()),
             Slide::GlassDepth => self.set(|c| c.look.glass_depth = (4.0 + 56.0 * v).round()),
             Slide::GlassDispersion => self.set(|c| c.look.glass_dispersion = (100.0 * v).round()),
-            Slide::GlassFrost => self.set(|c| c.look.glass_frost = (24.0 * v).round()),
+            Slide::GlassFrost => self.set(|c| c.look.glass_frost = (24.0 * v * 2.0).round() * 0.5),
             Slide::GlassLightAngle => self.set(|c| c.look.glass_light_angle = (-180.0 + 360.0 * v).round()),
             Slide::GlassLightIntensity => self.set(|c| c.look.glass_light_intensity = (100.0 * v).round()),
             Slide::GlassSplay => self.set(|c| c.look.glass_splay = (100.0 * v).round()),
