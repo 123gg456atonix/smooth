@@ -70,6 +70,8 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    Widgets,
+    Mouse,
     Agents,
     /// Is there a new version?
     Update,
@@ -360,7 +362,7 @@ impl App {
         }
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -565,7 +567,11 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                let lyrics_tick = self.st.cfg.home.lyrics && self.st.track.as_ref().is_some_and(|t| t.playing) && self.st.lyrics.is_some();
+                if lyrics_tick {
+                    self.after(Tick::Second, 500);
+                }
+                self.dirty |= topic::TIMER | if lyrics_tick || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -685,6 +691,22 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
+            Tick::Widgets => {
+                if !self.st.cfg.widgets.is_empty() && (self.st.cfg.bar.order.contains(&Island::Custom) || self.panel() == Some(&What::Widget(Island::Custom))) {
+                    jobs::widgets(&self.link, self.st.cfg.widgets.clone());
+                    let mins = self.st.cfg.widgets.iter().map(|w| w.refresh_minutes).min().unwrap_or(15).max(5);
+                    self.after(Tick::Widgets, mins as u64 * 60_000);
+                }
+            }
+            Tick::Mouse => {
+                if self.st.cfg.bar.mouse_battery {
+                    jobs::mouse(&self.link);
+                    self.after(Tick::Mouse, 5 * 60_000);
+                } else {
+                    self.st.mouse = None;
+                    self.st.mouse_stale = false;
+                }
+            }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
                 if now != self.agents_at {
@@ -795,7 +817,11 @@ impl App {
                     self.restyle();
                     self.wallpaper();
                 }
-                self.after(Tick::Display, 400);
+                // Ignore SPI_SETWORKAREA (0x2F) and wallpaper changes (0x14) so our own work-area
+                // updates never bounce back into Tick::Display / reserve loops.
+                if !matches!(what, 0x14 | 0x2F) {
+                    self.after(Tick::Display, 400);
+                }
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
@@ -962,6 +988,22 @@ impl App {
                     None => st.cover = None,
                 }
                 st.track = t;
+                if let Some(t) = &st.track {
+                    if st.cfg.home.lyrics && !t.title.is_empty() {
+                        let key = smooth_core::lyrics::key(&t.artist, &t.title);
+                        if st.lyrics.as_ref().map(|(k, _)| k) != Some(&key) {
+                            st.lyrics = None;
+                            if let Some(url) = smooth_core::lyrics::query_url(&t.title, &t.artist, t.duration) {
+                                jobs::lyrics(&self.link, key, url);
+                            }
+                        }
+                    }
+                    if t.playing && st.cfg.home.lyrics {
+                        self.after(Tick::Second, 500);
+                    }
+                } else {
+                    st.lyrics = None;
+                }
                 self.dirty |= topic::MEDIA;
             }
             Msg::Levels(v) => {
@@ -1139,6 +1181,34 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
+            Msg::Lyrics(key, found) => {
+                let current = st.track.as_ref().map(|t| smooth_core::lyrics::key(&t.artist, &t.title));
+                if current.as_deref() == Some(key.as_str()) {
+                    st.lyrics = found.map(|l| (key, l));
+                    self.dirty |= topic::MEDIA;
+                    if st.lyrics.is_some() && st.track.as_ref().is_some_and(|t| t.playing) {
+                        self.after(Tick::Second, 500);
+                    }
+                }
+            }
+            Msg::Readings(v) => {
+                st.readings = v;
+                self.dirty |= topic::ALL;
+            }
+            Msg::Mouse(m) => {
+                match m {
+                    Some(m) => {
+                        st.mouse = Some(m);
+                        st.mouse_stale = false;
+                    }
+                    None => {
+                        if st.mouse.is_some() {
+                            st.mouse_stale = true;
+                        }
+                    }
+                }
+                self.dirty |= topic::CLOCK;
+            }
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {
                     // A new account's lower usage is not a reset of the previous plan.
@@ -1217,9 +1287,17 @@ impl App {
                 st.wall_engine_running = running;
                 self.dirty |= topic::WALL;
             }
-            Msg::ChosenIcon(id, path) => self.set(move |c| {
-                c.bar.icons.insert(id.clone(), path.clone());
-            }),
+            Msg::ChosenIcon(id, path) => {
+                if id == "__logo__" {
+                    self.st.icons.borrow_mut().remove(&format!("{}{path}", crate::icons::FACE));
+                    self.st.wanted.borrow_mut().remove(&format!("{}{path}", crate::icons::FACE));
+                    self.set(move |c| c.look.logo = path.clone());
+                } else {
+                    self.set(move |c| {
+                        c.bar.icons.insert(id.clone(), path.clone());
+                    });
+                }
+            }
             Msg::Picked(p) => self.picked(p),
         }
     }
@@ -1543,15 +1621,19 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
+        let on_desktop = wins::is_desktop(front);
         self.reached.clear();
         for s in &self.screens {
+            let desk_here = on_desktop && wins::desktop_covers_monitor(front, s.m.id);
             let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
+            if self.st.cfg.bar.hide == Hide::Covered && !desk_here && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
             let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
-            if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
+            let front_covered = wins::fullscreen(front) == Some(s.m.id);
+            let top_covered = !desk_here && top.is_some_and(|h| !wins::desktop_above(h) && wins::fullscreen(h) == Some(s.m.id));
+            if front_covered || top_covered {
                 covered.push(s.m.id);
             }
         }
@@ -2299,6 +2381,25 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
+        if was.widgets != now.widgets || (was.bar.order != now.bar.order && now.bar.order.contains(&Island::Custom)) {
+            self.after(Tick::Widgets, 0);
+        }
+        if was.bar.mouse_battery != now.bar.mouse_battery {
+            self.after(Tick::Mouse, 0);
+        }
+        if was.home.lyrics != now.home.lyrics {
+            self.st.lyrics = None;
+            if now.home.lyrics {
+                if let Some(t) = &self.st.track {
+                    if !t.title.is_empty() {
+                        let key = smooth_core::lyrics::key(&t.artist, &t.title);
+                        if let Some(url) = smooth_core::lyrics::query_url(&t.title, &t.artist, t.duration) {
+                            jobs::lyrics(&self.link, key, url);
+                        }
+                    }
+                }
+            }
+        }
         if now.general.updates && !was.general.updates {
             self.look_for_update();
         }
@@ -2315,7 +2416,7 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size || was.look.logo != now.look.logo {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;

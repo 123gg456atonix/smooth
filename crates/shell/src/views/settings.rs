@@ -200,6 +200,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Custom => "Custom widgets",
     }
 }
 
@@ -284,6 +285,11 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             accent(l);
+            if cfg.look.logo.is_empty() {
+                l.button("Logo", "Replace the Smooth logo with your own image", "Choose…", Act::ChooseLogo);
+            } else {
+                l.button("Logo", &smooth_platform::util::file_stem(&cfg.look.logo), "Original logo", Act::Set(Rc::new(|c| c.look.logo.clear())));
+            }
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
@@ -321,6 +327,7 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            l.toggle("Mouse battery", "A wireless mouse's charge beside the laptop's, asked of its dongle every few minutes", cfg.bar.mouse_battery, |c| c.bar.mouse_battery ^= true);
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
@@ -352,6 +359,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle("Prefer Spotify", "Follow Spotify when multiple media players are open", cfg.home.prefer_spotify, |c| c.home.prefer_spotify ^= true);
+            l.toggle("Lyrics", "Synced words from LRCLIB; sends the song title and artist", cfg.home.lyrics, |c| c.home.lyrics ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
@@ -452,6 +460,11 @@ fn rows(l: &mut List, p: Page) {
             ways.retain(|w| w.1 != Claude::App || st.found.claude);
             l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            if st.found.antigravity {
+                l.toggle("Antigravity", "Reads your limits from the Antigravity CLI", cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+            } else {
+                l.row("Antigravity", "Not on this PC. Install the Antigravity CLI to read its limits", 0.0);
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
@@ -482,8 +495,18 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("How much to show"),
                 tr("A click always shows everything"),
-                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names),
+                picks!(cfg.ai.detail, ai.detail; tr("Only rings") => Detail::Rings, tr("Numbers") => Detail::Numbers, tr("Names too") => Detail::Names, "Accounts" => Detail::Accounts),
             );
+            if cfg.ai.detail == Detail::Accounts {
+                l.pick(
+                    "Rings",
+                    if cfg.ai.rings == Ring::Dual { "Outer: week, inner: session" } else { "" },
+                    picks!(cfg.ai.rings, ai.rings; "Off" => Ring::Off, "Single" => Ring::Single, "Dual" => Ring::Dual),
+                );
+                l.toggle("Show logo", "", cfg.ai.logos, |c| c.ai.logos ^= true);
+                l.toggle("Show name", "", cfg.ai.names, |c| c.ai.names ^= true);
+                l.toggle("Show percentage", "", cfg.ai.numbers, |c| c.ai.numbers ^= true);
+            }
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
             let on = cfg.bar.order.contains(&Island::Ai);
@@ -517,6 +540,16 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.section("Custom widgets");
+            if cfg.widgets.is_empty() {
+                l.note("Add [[widgets]] entries to config.toml: name, source (JSON file or https address), path, unit and link. At most twelve, refreshed at most every five minutes.");
+            } else {
+                for w in &cfg.widgets {
+                    l.row(&w.name, &w.source, 0.0);
+                }
+            }
+            let on = cfg.bar.order.contains(&Island::Custom);
+            l.switch("Show this island", "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Custom) } else { c.bar.order.push(Island::Custom) })));
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }

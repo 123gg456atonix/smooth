@@ -194,6 +194,7 @@ pub enum Act {
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
+    ChooseLogo,
     ResetIcon(String),
     CloseApp(String),
     EndTask(String),
@@ -403,8 +404,10 @@ pub struct State {
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
+    pub thumb_failed: RefCell<HashSet<isize>>,
 
     pub track: Option<os::media::Track>,
+    pub lyrics: Option<(String, smooth_core::lyrics::Lyrics)>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
@@ -412,6 +415,8 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    pub mouse: Option<os::mouse::Mouse>,
+    pub mouse_stale: bool,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -441,6 +446,7 @@ pub struct State {
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
+    pub readings: Vec<smooth_core::widgets::Reading>,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
     pub wallpaper: Option<Rc<Bitmap>>,
@@ -503,7 +509,9 @@ impl State {
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
+            thumb_failed: Default::default(),
             track: None,
+            lyrics: None,
             players: vec![],
             cover: None,
             levels: Default::default(),
@@ -511,6 +519,8 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            mouse: None,
+            mouse_stale: false,
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -535,6 +545,7 @@ impl State {
             screen: Default::default(),
             accounts: vec![],
             found: Default::default(),
+            readings: vec![],
             github: vec![],
             update: Update::default(),
             wallpaper: None,
@@ -569,6 +580,18 @@ impl State {
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
+    }
+    /// Current synced lyric line for the active track, when lyrics are enabled.
+    pub fn lyric(&self) -> Option<&str> {
+        if !self.cfg.home.lyrics {
+            return None;
+        }
+        let t = self.track.as_ref()?;
+        let (key, lyr) = self.lyrics.as_ref()?;
+        if *key != smooth_core::lyrics::key(&t.artist, &t.title) {
+            return None;
+        }
+        lyr.at(t.now())
     }
     pub fn is_wall_active(&self, path: &str) -> bool {
         self.wall_active.iter().any(|x| smooth_core::wallpaper_engine::same_path(x, path))

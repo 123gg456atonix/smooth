@@ -34,8 +34,12 @@ choice!(
     Count { Left, Used }
 );
 choice!(
-    /// How much of the AI limits the bar shows: only rings, one inside the other, or also words.
-    Detail { Rings, Numbers, Names }
+    /// How much of the AI limits the bar shows: only rings, one inside the other, words, or each account on its own.
+    Detail { Rings, Numbers, Names, Accounts }
+);
+choice!(
+    /// How each account's ring is drawn on the bar.
+    Ring { Single, Dual, Off }
 );
 choice!(
     /// Which news of the agents in T3 Code the pill tells: none, only when one cannot go on alone, or also when one is done.
@@ -113,6 +117,7 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    Custom,
 }
 
 impl Island {
@@ -130,6 +135,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Custom,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -150,6 +156,8 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    /// User-defined JSON metric widgets; empty means no fetching at all.
+    pub widgets: Vec<WidgetCfg>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,6 +214,8 @@ pub struct Look {
     pub glass_border: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// Custom image path replacing the built-in Smooth logo; empty keeps the default.
+    pub logo: String,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
@@ -232,6 +242,9 @@ pub struct Bar {
     pub magnify: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
+    /// A wireless mouse's battery beside the laptop's, asked of its
+    /// dongle every few minutes. Nothing is shown when no mouse answers.
+    pub mouse_battery: bool,
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
@@ -270,6 +283,9 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    /// Fetch synced lyrics from LRCLIB for the playing song. Off by default:
+    /// it is the one media feature that sends a song title off the PC.
+    pub lyrics: bool,
     /// Prefer Spotify when several media apps expose Windows SMTC sessions.
     pub prefer_spotify: bool,
     pub focus_minutes: i64,
@@ -324,17 +340,46 @@ pub struct Feeds {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct WidgetCfg {
+    pub name: String,
+    /// Local JSON file path or an `https://` address.
+    pub source: String,
+    /// Dotted path, with numbers for arrays: `data.0.value`.
+    pub path: String,
+    pub unit: String,
+    /// Optional `https://` page a click opens.
+    pub link: String,
+    pub refresh_minutes: u32,
+}
+impl Default for WidgetCfg {
+    fn default() -> Self {
+        Self { name: String::new(), source: String::new(), path: String::new(), unit: String::new(), link: String::new(), refresh_minutes: 15 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
+    /// Read limits from the Antigravity CLI (`agy`).
+    pub antigravity: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
     pub count: Count,
     pub detail: Detail,
+    /// Per-account rings on the bar: one limit, week (outer) + session (inner), or none.
+    pub rings: Ring,
+    /// Show each service's logo on the bar.
+    pub logos: bool,
+    /// Show account names beside rings on the bar.
+    pub names: bool,
+    /// Show percentage numbers on the bar.
+    pub numbers: bool,
     pub warn: bool,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
@@ -378,6 +423,7 @@ impl Default for Look {
             glass_splay: 76.0,
             glass_border: 0.0,
             accent: String::new(),
+            logo: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
@@ -402,6 +448,7 @@ impl Default for Bar {
             magnify: true,
             middle_click_closes: false,
             labels: true,
+            mouse_battery: true,
             disk: DiskShows::Free,
             pins: None,
             hidden_apps: vec![],
@@ -413,7 +460,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, prefer_spotify: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, prefer_spotify: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -444,7 +491,22 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            claude: true,
+            codex: true,
+            antigravity: false,
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            rings: Ring::Single,
+            logos: true,
+            names: false,
+            numbers: true,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
@@ -487,6 +549,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
         };
         c.repair();
         c
@@ -526,6 +589,10 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        self.widgets.truncate(12);
+        for w in &mut self.widgets {
+            w.refresh_minutes = w.refresh_minutes.clamp(5, 1440);
+        }
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };

@@ -102,6 +102,10 @@ impl App {
                 self.close(false);
                 jobs::choose_icon(&self.link, id);
             }
+            Act::ChooseLogo => {
+                self.close(false);
+                jobs::choose_icon(&self.link, "__logo__".into());
+            }
             Act::ResetIcon(id) => self.set(|c| {
                 c.bar.icons.remove(&id);
             }),

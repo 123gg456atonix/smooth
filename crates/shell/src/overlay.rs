@@ -617,7 +617,14 @@ impl Overlay {
         let list = self.wanted_pictures();
         let now = Instant::now();
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
+        let is_switcher = self.sheet.as_ref().is_some_and(|s| s.what == What::Switcher);
+        let delay = if is_switcher {
+            Duration::ZERO
+        } else if self.sheet.is_some() {
+            motion.content_out() / 2
+        } else {
+            motion.popover().max(there)
+        };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
