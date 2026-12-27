@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0-fork.3.2
+
+### Better
+
+- Removed the leftover dark backing border rectangle around loaded taskbar hover app previews (dark backing now renders only when DWM thumbnail creation fails).
+
 ## 0.6.0-fork.3.1
 
 ### Better
