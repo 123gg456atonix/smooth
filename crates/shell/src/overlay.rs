@@ -8,7 +8,7 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Liquid, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassOptions, GlassStyle, Layer, Liquid, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -212,7 +212,19 @@ impl Overlay {
             bars,
             panels,
             touch,
-            style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st).0, Self::shadow(st).1, Self::frost_blur(st), Self::liquid(st), None, st.pal.dark)?,
+            style: GlassStyle::new(
+                gfx,
+                GlassOptions {
+                    backdrop: Backdrop::Solid,
+                    scale,
+                    shadow_strength: Self::shadow(st).0,
+                    shadow_radius: Self::shadow(st).1,
+                    blur: Self::frost_blur(st),
+                    liquid: Self::liquid(st),
+                    raw_wall: None,
+                    dark: st.pal.dark,
+                },
+            )?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -293,7 +305,10 @@ impl Overlay {
         let (strength, radius) = Self::shadow(st);
         let liquid = Self::liquid(st);
         let raw = liquid.and_then(|_| raw_wall.cloned().or_else(|| st.wallpaper.clone()));
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, strength, radius, Self::frost_blur(st), liquid, raw, st.pal.dark)?;
+        self.style = GlassStyle::new(
+            &self.gfx,
+            GlassOptions { backdrop, scale: self.scale, shadow_strength: strength, shadow_radius: radius, blur: Self::frost_blur(st), liquid, raw_wall: raw, dark: st.pal.dark },
+        )?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;

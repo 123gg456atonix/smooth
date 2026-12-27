@@ -73,9 +73,22 @@ pub struct GlassStyle {
     pub live_mode: bool,
 }
 
+/// Appearance parameters for creating a `GlassStyle`.
+#[derive(Clone)]
+pub struct GlassOptions {
+    pub backdrop: Backdrop,
+    pub scale: f32,
+    pub shadow_strength: f32,
+    pub shadow_radius: f32,
+    pub blur: f32,
+    pub liquid: Option<Liquid>,
+    pub raw_wall: Option<Rc<Bitmap>>,
+    pub dark: bool,
+}
+
 impl GlassStyle {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, radius: f32, blur: f32, liquid: Option<Liquid>, raw_wall: Option<Rc<Bitmap>>, dark: bool) -> Result<GlassStyle> {
+    pub fn new(gfx: &Rc<Gfx>, opts: GlassOptions) -> Result<GlassStyle> {
+        let GlassOptions { backdrop, scale, shadow_strength: strength, shadow_radius: radius, blur, liquid, raw_wall, dark } = opts;
         let frost_blur = (blur * scale).max(0.0);
         let reach = (radius * scale).round();
         let strength = strength.clamp(0.0, 1.0);
