@@ -336,6 +336,9 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                     p.inner(rect(0.0, 0.0, r.w, r.h), |p| {
                         let mut ui = Ui::new(p, &st, ctx);
                         views::draw(&mut ui, &what);
+                        if let Some(still) = views::still(&what) {
+                            still(&mut ui);
+                        }
                         out = ui.out;
                     });
                     if let Some((a, h)) = out.body {
@@ -409,6 +412,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
         views::draw(&mut ui, w);
+        if let Some(still) = views::still(w) {
+            still(&mut ui);
+        }
         out = ui.out;
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
