@@ -1956,6 +1956,8 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
+        self.st.quick_edit = false;
+        self.st.quick_drag = None;
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);

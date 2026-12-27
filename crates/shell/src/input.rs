@@ -39,6 +39,24 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    /// A Quick Settings control being dragged across the 4-column grid.
+    QuickMove {
+        kind: smooth_core::config::QuickKind,
+        slot: Slot,
+        dx: f32,
+        dy: f32,
+        start_x: f32,
+        start_y: f32,
+    },
+    /// A Quick Settings control being resized from its bottom-right curved handle.
+    QuickResize {
+        kind: smooth_core::config::QuickKind,
+        slot: Slot,
+        orig_x: f32,
+        orig_y: f32,
+        start_x: f32,
+        start_y: f32,
+    },
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -175,6 +193,14 @@ impl App {
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
+            }
+            Grab::QuickMove { kind, slot, dx, dy, .. } => {
+                let (kind, slot, dx, dy) = (*kind, *slot, *dx, *dy);
+                self.drag_quick_move(n, slot, kind, x - dx, y - dy);
+            }
+            Grab::QuickResize { kind, slot, orig_x, orig_y, .. } => {
+                let (kind, slot, orig_x, orig_y) = (*kind, *slot, *orig_x, *orig_y);
+                self.drag_quick_resize(n, slot, kind, x - orig_x, y - orig_y);
             }
             Grab::Window => {}
         }
@@ -389,6 +415,33 @@ impl App {
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
             }
+            (Act::QuickMove(kind), Button::Left) => {
+                let kind = *kind;
+                if let Some(item) = self.st.cfg.quick.items.iter().find(|i| i.kind == kind) {
+                    self.st.quick_drag = Some(QuickDrag { kind, col: item.col, row: item.row, w: item.w, h: item.h, resize: false });
+                }
+                Grab::QuickMove { kind, slot, dx: x - r.x, dy: y - r.y, start_x: x, start_y: y }
+            }
+            (Act::QuickResize(kind), Button::Left) => {
+                let kind = *kind;
+                let (orig_x, orig_y) = self
+                    .st
+                    .cfg
+                    .quick
+                    .items
+                    .iter()
+                    .find(|i| i.kind == kind)
+                    .zip(self.screens[n].surface(slot).map(|s| s.rect))
+                    .map(|(it, sr)| {
+                        let c = crate::views::quick::cell_rect(sr, it.col, it.row, it.w, it.h);
+                        (c.x, c.y)
+                    })
+                    .unwrap_or((x, y));
+                if let Some(item) = self.st.cfg.quick.items.iter().find(|i| i.kind == kind) {
+                    self.st.quick_drag = Some(QuickDrag { kind, col: item.col, row: item.row, w: item.w, h: item.h, resize: true });
+                }
+                Grab::QuickResize { kind, slot, orig_x, orig_y, start_x: x, start_y: y }
+            }
             _ => {
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
@@ -480,6 +533,28 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::QuickMove { kind, start_x, start_y, .. } => {
+                let moved = (x - start_x).hypot(y - start_y) > 4.0;
+                if let Some(d) = self.st.quick_drag.take() {
+                    if moved && d.kind == kind {
+                        self.set(move |c| c.quick.place_item(d.kind, d.col, d.row));
+                    }
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Grab::QuickResize { kind, start_x, start_y, .. } => {
+                let moved = (x - start_x).hypot(y - start_y) > 6.0;
+                if let Some(d) = self.st.quick_drag.take() {
+                    if d.kind == kind {
+                        if moved {
+                            self.set(move |c| c.quick.resize_item(d.kind, d.w, d.h));
+                        } else {
+                            self.set(move |c| c.quick.cycle_size(d.kind));
+                        }
+                    }
+                }
+                self.dirty |= topic::VIEW;
+            }
             Grab::Window => self.drop_window(),
             _ => {}
         }
@@ -506,6 +581,10 @@ impl App {
             }
             Grab::Island(..) => {
                 self.shown.held = None;
+                self.dirty |= topic::VIEW;
+            }
+            Grab::QuickMove { .. } | Grab::QuickResize { .. } => {
+                self.st.quick_drag = None;
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => {
@@ -601,6 +680,27 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
+    fn drag_quick_move(&mut self, n: usize, slot: Slot, kind: smooth_core::config::QuickKind, lx: f32, ly: f32) {
+        let Some(sr) = self.screens[n].surface(slot).map(|s| s.rect) else { return };
+        let Some(item) = self.st.cfg.quick.items.iter().find(|i| i.kind == kind) else { return };
+        let (col, row) = crate::views::quick::snap_cell(sr, lx, ly, item.w);
+        let next = QuickDrag { kind, col, row, w: item.w, h: item.h, resize: false };
+        if self.st.quick_drag != Some(next) {
+            self.st.quick_drag = Some(next);
+            self.dirty |= topic::VIEW;
+        }
+    }
+    fn drag_quick_resize(&mut self, n: usize, slot: Slot, kind: smooth_core::config::QuickKind, w_px: f32, h_px: f32) {
+        let _ = (n, slot);
+        let Some(item) = self.st.cfg.quick.items.iter().find(|i| i.kind == kind) else { return };
+        let (w, h) = crate::views::quick::snap_size(kind, w_px, h_px);
+        let next = QuickDrag { kind, col: item.col.min(smooth_core::config::QUICK_COLS.saturating_sub(w)), row: item.row, w, h, resize: true };
+        if self.st.quick_drag != Some(next) {
+            self.st.quick_drag = Some(next);
+            self.dirty |= topic::VIEW;
+        }
+    }
+
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;

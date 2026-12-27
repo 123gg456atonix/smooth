@@ -480,6 +480,27 @@ impl App {
                 self.st.glass_open = !self.st.glass_open;
                 self.dirty |= topic::VIEW;
             }
+            Act::QuickEdit(on) => {
+                self.st.quick_edit = on;
+                self.st.quick_drag = None;
+                self.st.mixer = false;
+                self.dirty |= topic::VIEW;
+            }
+            Act::QuickMove(_) => {}
+            Act::QuickResize(k) => {
+                self.set(move |c| c.quick.cycle_size(k));
+            }
+            Act::QuickRemove(k) => {
+                self.set(move |c| c.quick.remove_item(k));
+            }
+            Act::QuickAdd(k) => {
+                self.set(move |c| c.quick.add_item(k));
+                self.st.quick_edit = true;
+                self.open(What::Quick(Quick::Main), self.shown.panel.as_ref().map(|p| p.monitor), None);
+            }
+            Act::QuickReset => {
+                self.set(|c| c.quick = smooth_core::config::QuickCfg::default());
+            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();

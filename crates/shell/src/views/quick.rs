@@ -1,8 +1,9 @@
-//! Quick settings: what the status island grows into.
+//! Quick settings: what the status island grows into, with live iOS-style drag, drop, and resize.
 use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{QuickCard, QuickCfg, QuickTile};
+use smooth_core::color::Color;
+use smooth_core::config::{QuickItem, QuickKind, QUICK_COLS};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
@@ -11,6 +12,52 @@ use std::rc::Rc;
 const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
+const GRID_GAP: f32 = 10.0;
+const CELL_W: f32 = (W - PAD * 2.0 - GRID_GAP * (QUICK_COLS as f32 - 1.0)) / QUICK_COLS as f32;
+const CELL_H: f32 = 66.0;
+const EDIT_BAR_H: f32 = 34.0;
+
+fn grid_top(st: &State) -> f32 {
+    if st.quick_edit {
+        PAD + EDIT_BAR_H + 10.0
+    } else {
+        PAD
+    }
+}
+
+/// Convert grid coordinates into surface-local pixel rect.
+pub fn cell_rect(surface: Rect, col: u8, row: u8, w: u8, h: u8) -> Rect {
+    let x = surface.x + PAD + col as f32 * (CELL_W + GRID_GAP);
+    let y = surface.y + PAD + row as f32 * (CELL_H + GRID_GAP);
+    let rw = w as f32 * CELL_W + (w.saturating_sub(1)) as f32 * GRID_GAP;
+    let rh = h as f32 * CELL_H + (h.saturating_sub(1)) as f32 * GRID_GAP;
+    rect(x, y, rw, rh)
+}
+
+/// Local grid rect inside `a` (starting at `(PAD, grid_top)`).
+fn local_cell(origin_x: f32, origin_y: f32, col: u8, row: u8, w: u8, h: u8) -> Rect {
+    let x = origin_x + col as f32 * (CELL_W + GRID_GAP);
+    let y = origin_y + row as f32 * (CELL_H + GRID_GAP);
+    let rw = w as f32 * CELL_W + (w.saturating_sub(1)) as f32 * GRID_GAP;
+    let rh = h as f32 * CELL_H + (h.saturating_sub(1)) as f32 * GRID_GAP;
+    rect(x, y, rw, rh)
+}
+
+/// Snap a surface-relative pointer position to a valid grid `(col, row)`.
+pub fn snap_cell(surface: Rect, x: f32, y: f32, w: u8) -> (u8, u8) {
+    let gx = x - (surface.x + PAD);
+    let gy = y - (surface.y + PAD + EDIT_BAR_H + 10.0);
+    let col = (gx / (CELL_W + GRID_GAP)).round().clamp(0.0, QUICK_COLS.saturating_sub(w) as f32) as u8;
+    let row = (gy / (CELL_H + GRID_GAP)).round().clamp(0.0, 12.0) as u8;
+    (col, row)
+}
+
+/// Snap a dragged control width/height delta (in logical pixels) to its nearest supported `(w, h)`.
+pub fn snap_size(kind: QuickKind, w_px: f32, h_px: f32) -> (u8, u8) {
+    let cols = ((w_px + GRID_GAP) / (CELL_W + GRID_GAP)).round().clamp(1.0, QUICK_COLS as f32) as i32;
+    let rows = ((h_px + GRID_GAP) / (CELL_H + GRID_GAP)).round().clamp(1.0, 2.0) as i32;
+    *QuickItem::sizes(kind).iter().min_by_key(|&&(sw, sh)| (sw as i32 - cols).abs() * 2 + (sh as i32 - rows).abs() * 2).unwrap_or(&QuickItem::default_size(kind))
+}
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
@@ -36,6 +83,7 @@ pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     s.tip = Some(tip);
     ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
 }
+
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
 }
@@ -51,25 +99,37 @@ fn brightness_never_controls_a_different_screen() {
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
 
+fn visible_rows(st: &State) -> u8 {
+    let base = st.cfg.quick.grid_rows();
+    let drag = st.quick_drag.map(|d| d.row.saturating_add(d.h)).unwrap_or(0);
+    let rows = base.max(drag);
+    if st.quick_edit {
+        rows.saturating_add(1).min(12)
+    } else {
+        rows.max(1)
+    }
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
-            let qc = &st.cfg.quick;
-            let card_rows = qc.cards.len().div_ceil(2) as f32;
-            let cards_h = if card_rows > 0.0 { card_rows * 62.0 + (card_rows - 1.0) * 8.0 + 12.0 } else { 0.0 };
-            let sliders = (qc.volume as u8 + (qc.brightness && brightness(st, ctx).is_some()) as u8) as f32;
-            let tile_rows = qc.tiles.len().div_ceil(4) as f32;
-            let grid_h = if st.mixer {
-                152.0
-            } else if tile_rows > 0.0 {
-                tile_rows * 66.0 + tile_rows * 8.0 + 4.0
-            } else {
-                0.0
-            };
-            let n = if qc.tray { tray(st).len().div_ceil(TRAY_COLS) as f32 } else { 0.0 };
-            PAD * 2.0 + cards_h + sliders * 48.0 + grid_h + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            if st.mixer {
+                let n = if st.cfg.quick.tray { tray(st).len().div_ceil(TRAY_COLS) as f32 } else { 0.0 };
+                return (W, (PAD * 2.0 + 48.0 + 180.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0).min(ctx.h - 24.0));
+            }
+            let rows = visible_rows(st) as f32;
+            let grid_h = rows * CELL_H + (rows - 1.0).max(0.0) * GRID_GAP;
+            let top = if st.quick_edit { EDIT_BAR_H + 10.0 } else { 0.0 };
+            let add_h = if st.quick_edit { 46.0 } else { 0.0 };
+            let n = if st.cfg.quick.tray && !st.quick_edit { tray(st).len().div_ceil(TRAY_COLS) as f32 } else { 0.0 };
+            let tray_h = if n > 0.0 { 10.0 + 28.0 + n * 42.0 + 8.0 } else { 0.0 };
+            let foot_h = if st.quick_edit { 0.0 } else { 10.0 + 36.0 };
+            PAD * 2.0 + top + grid_h + add_h + tray_h + foot_h
         }
-        Quick::Edit => (PAD * 2.0 + 48.0 + edit_height(st)).min(600.0),
+        Quick::Add => {
+            let n = QuickKind::ALL.iter().filter(|k| !st.cfg.quick.contains(**k)).count().max(1) as f32;
+            (PAD * 2.0 + 48.0 + n * 48.0 + 8.0).min(560.0)
+        }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
@@ -82,17 +142,15 @@ pub fn draw(ui: &mut Ui, q: Quick) {
     let a = ui.p.area().inset(PAD, PAD);
     match q {
         Quick::Main => main(ui, a),
-        Quick::Edit => {
+        Quick::Add => {
             let mut a = a;
-            let mut h = a.cut_top(36.0);
-            a.cut_top(12.0);
-            ui.icon_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
-            h.cut_left(8.0);
-            let reset = "Reset";
-            let rw = ui.p.measure(reset, 12.5, 600) + 24.0;
-            ui.button(h.cut_right(rw), None, reset, Kind::Normal, Act::Set(Rc::new(|c| c.quick = QuickCfg::default())));
-            ui.text("Edit controls", h, 15.0, 600, ui.c.text);
-            ui.out.body = Some((a, edit_height(ui.st)));
+            head(ui, &mut a, "Add a Control", None);
+            let n = QuickKind::ALL.iter().filter(|k| !ui.st.cfg.quick.contains(**k)).count();
+            if n == 0 {
+                ui.center("All controls added", a, 13.0, 400, ui.c.dim);
+            } else {
+                ui.out.body = Some((a, n as f32 * 48.0));
+            }
         }
         Quick::Tray => {
             let mut a = a;
@@ -129,11 +187,13 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
 
 /// A wide tile: the left part switches, the arrow leads further.
 #[allow(clippy::too_many_arguments)]
-fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>) {
+fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>, interactive: bool) {
     let c = ui.c;
     ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
-    let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
-    s.role = Role::Toggle(on);
+    if interactive {
+        let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
+        s.role = Role::Toggle(on);
+    }
     let mut a = r.inset(11.0, 0.0);
     let i = a.cut_left(36.0).center(36.0, 36.0);
     ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
@@ -142,21 +202,41 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     if let Some(m) = more {
         let b = a.cut_right(22.0);
         ui.p.icon(g::RIGHT, b, 11.0, c.dim);
-        ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
+        if interactive {
+            ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
+        }
     }
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
     ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
 }
 
-fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act) {
+fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act, interactive: bool) {
     let c = ui.c;
     let lit = on == Some(true);
-    ui.p.fill(r, 15.0, if lit { c.accent } else { c.card });
+    ui.p.fill(r, 18.0, if lit { c.accent } else { c.card });
     ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 24.0), 17.0, if lit { c.on_accent } else { c.text });
-    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.8, 400, if lit { c.on_accent } else { c.dim });
-    let s = ui.spot(r, label, 15.0, act);
-    if let Some(v) = on {
-        s.role = Role::Toggle(v);
+    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.6, 400, if lit { c.on_accent } else { c.dim });
+    if interactive {
+        let s = ui.spot(r, label, 18.0, act);
+        if let Some(v) = on {
+            s.role = Role::Toggle(v);
+        }
+    }
+}
+
+fn large_card(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Option<Act>) {
+    let c = ui.c;
+    ui.p.fill(r, 22.0, if on { c.accent.alpha(0.24) } else { c.card });
+    if let Some(act) = act {
+        let s = ui.spot(r, title, 22.0, act);
+        s.role = Role::Toggle(on);
+    }
+    let ic = rect(r.x + 14.0, r.y + 14.0, 48.0, 48.0);
+    ui.p.circle(ic.cx(), ic.cy(), 24.0, if on { c.accent } else { c.track });
+    ui.p.icon(glyph, ic, 22.0, if on { c.on_accent } else { c.text });
+    ui.text(title, rect(r.x + 16.0, r.bottom() - 52.0, r.w - 32.0, 22.0), 15.0, 600, c.text);
+    if !sub.is_empty() {
+        ui.text(sub, rect(r.x + 16.0, r.bottom() - 30.0, r.w - 32.0, 18.0), 12.0, 400, c.dim);
     }
 }
 
@@ -170,52 +250,98 @@ pub fn mode_name(m: Mode) -> &'static str {
 
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let qc = &st.cfg.quick;
-    for (ri, pair) in qc.cards.chunks(2).enumerate() {
-        if ri > 0 {
-            a.cut_top(8.0);
-        }
-        let cols = if pair.len() == 2 { a.cut_top(62.0).columns(2, 8.0) } else { vec![a.cut_top(62.0)] };
-        for (card, r) in pair.iter().copied().zip(cols) {
-            draw_card(ui, card, r);
-        }
-    }
-    if !qc.cards.is_empty() {
+    if st.mixer {
+        let mut h = a.cut_top(36.0);
         a.cut_top(12.0);
+        ui.icon_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Mixer);
+        h.cut_left(8.0);
+        ui.text(tr("Volume mixer"), h, 15.0, 600, c.text);
+        let mut tiles = a.cut_top(180.0);
+        tiles.cut_bottom(8.0);
+        ui.out.body = Some((tiles, session_height(st)));
+        draw_tray_and_foot(ui, a);
+        return;
     }
-    if qc.brightness {
-        if let Some(s) = brightness(st, ui.ctx) {
-            ui.slider(a.cut_top(38.0), s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
-            a.cut_top(10.0);
+
+    if st.quick_edit {
+        let mut bar = a.cut_top(EDIT_BAR_H);
+        a.cut_top(10.0);
+        let done_w = ui.p.measure("Done", 12.5, 600) + 26.0;
+        ui.button(bar.cut_right(done_w), None, "Done", Kind::Primary, Act::QuickEdit(false));
+        bar.cut_right(8.0);
+        let reset_w = ui.p.measure("Reset", 12.5, 600) + 24.0;
+        ui.button(bar.cut_right(reset_w), None, "Reset", Kind::Normal, Act::QuickReset);
+        ui.text("Edit controls", bar, 14.5, 600, c.text);
+    }
+
+    let rows = visible_rows(st);
+    let grid_h = rows as f32 * CELL_H + (rows.saturating_sub(1)) as f32 * GRID_GAP;
+    let origin = a.cut_top(grid_h);
+    let ox = origin.x;
+    let oy = grid_top(st);
+
+    // Subtle iOS-style ghost slots behind the grid while editing.
+    if st.quick_edit {
+        for r in 0..rows {
+            for col in 0..QUICK_COLS {
+                let g = local_cell(ox, oy, col, r, 1, 1);
+                ui.p.fill(g, 18.0, Color::WHITE.alpha(if c.dark { 0.06 } else { 0.22 }));
+            }
         }
     }
-    if qc.volume {
-        let mut volume = a.cut_top(38.0);
-        let button = volume.cut_right(38.0);
-        volume.cut_right(6.0);
-        ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
-        a.cut_top(10.0);
 
-        let label = tr("Volume mixer");
-        let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
-        toggle.role = Role::Toggle(st.mixer);
-        toggle.tip = Some(label.into());
+    // Drop target preview highlight while dragging or resizing.
+    if let Some(d) = st.quick_drag {
+        let ghost = local_cell(ox, oy, d.col, d.row, d.w, d.h);
+        ui.p.fill(ghost, 20.0, c.accent.alpha(0.22));
+        ui.p.stroke(ghost, 20.0, 2.0, c.accent);
     }
 
-    // Use the tile area so the volume control and the tray stay under the pointer.
-    if st.mixer && qc.volume {
-        let mut tiles = a.cut_top(152.0);
-        ui.text(tr("Volume mixer"), tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        tiles.cut_bottom(12.0);
-        ui.out.body = Some((tiles, session_height(st)));
-    } else if !qc.tiles.is_empty() {
-        let rows = qc.tiles.len().div_ceil(4) as f32;
-        let h = rows * 66.0 + rows * 8.0 + 4.0;
-        let tiles = a.cut_top(h);
-        shortcuts(ui, tiles);
+    // Draw all live controls in their grid positions.
+    for item in &st.cfg.quick.items {
+        let dragging = st.quick_drag.is_some_and(|d| d.kind == item.kind);
+        let r = if let Some(d) = st.quick_drag.filter(|d| d.kind == item.kind) { local_cell(ox, oy, d.col, d.row, d.w, d.h) } else { local_cell(ox, oy, item.col, item.row, item.w, item.h) };
+        let (dw, dh) = st.quick_drag.filter(|d| d.kind == item.kind).map_or((item.w, item.h), |d| (d.w, d.h));
+        let interactive = !st.quick_edit;
+        draw_item(ui, item.kind, r, dw, dh, interactive);
+
+        if st.quick_edit {
+            // Soft outer edit border (matches iOS 18 Control Center framing).
+            ui.p.stroke(r, 18.0, if dragging { 2.0 } else { 1.4 }, if dragging { c.accent } else { Color::WHITE.alpha(if c.dark { 0.36 } else { 0.55 }) });
+
+            // Drag handle over the control body.
+            ui.spot(r, kind_label(item.kind), 18.0, Act::QuickMove(item.kind));
+
+            // Top-left circular minus (`−`) badge to remove.
+            let rm = rect(r.x - 5.0, r.y - 5.0, 22.0, 22.0);
+            ui.p.circle(rm.cx(), rm.cy(), 10.5, if c.dark { smooth_core::color::rgb(0xe1e1e8) } else { Color::WHITE });
+            ui.p.fill(rect(rm.cx() - 4.5, rm.cy() - 1.1, 9.0, 2.2), 1.1, smooth_core::color::rgb(0x2d2d37));
+            ui.spot(rm.inset(-2.0, -2.0), &format!("Remove {}", kind_label(item.kind)), 12.0, Act::QuickRemove(item.kind));
+
+            // Bottom-right curved corner resize handle (matches iOS 18 Control Center).
+            let handle = rect(r.right() - 22.0, r.bottom() - 22.0, 26.0, 26.0);
+            let hcol = Color::WHITE.alpha(if c.dark { 0.78 } else { 0.92 });
+            ui.p.fill(rect(r.right() - 16.0, r.bottom() - 5.5, 13.0, 4.5), 2.2, hcol);
+            ui.p.fill(rect(r.right() - 5.5, r.bottom() - 16.0, 4.5, 13.0), 2.2, hcol);
+            ui.spot(handle, &format!("Resize {}", kind_label(item.kind)), 12.0, Act::QuickResize(item.kind));
+        }
     }
-    let icons = if qc.tray { tray(st) } else { vec![] };
+
+    if st.quick_edit {
+        a.cut_top(12.0);
+        let btn = a.cut_top(34.0).center(172.0, 34.0);
+        ui.button(btn, Some(g::ADD), "Add a Control", Kind::Normal, Act::Open(What::Quick(Quick::Add)));
+        return;
+    }
+
+    draw_tray_and_foot(ui, a);
+}
+
+fn draw_tray_and_foot(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let icons = if st.cfg.quick.tray { tray(st) } else { vec![] };
     if !icons.is_empty() {
+        a.cut_top(10.0);
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
         let label = tr("Pin icons");
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
@@ -228,11 +354,12 @@ fn main(ui: &mut Ui, mut a: Rect) {
         }
         a.cut_top(8.0);
     }
+    a.cut_top(10.0);
     let mut foot = a.cut_top(36.0);
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
-    ui.icon_button(foot.cut_right(36.0), g::EDIT, "Edit controls", Act::Open(What::Quick(Quick::Edit))).tip = Some("Edit controls".into());
+    ui.icon_button(foot.cut_right(36.0), g::EDIT, "Edit controls", Act::QuickEdit(true)).tip = Some("Edit controls".into());
     if let Some(b) = &st.battery {
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
@@ -245,19 +372,54 @@ fn main(ui: &mut Ui, mut a: Rect) {
     }
 }
 
-fn draw_card(ui: &mut Ui, card: QuickCard, r: Rect) {
-    let st = ui.st;
-    let n = &st.net;
-    match card {
-        QuickCard::Wifi => {
+fn draw_item(ui: &mut Ui, kind: QuickKind, r: Rect, w: u8, h: u8, interactive: bool) {
+    let (st, c) = (ui.st, ui.c);
+    match kind {
+        QuickKind::Brightness => {
+            let level = brightness(st, ui.ctx).map_or(0.5, |s| s.level);
+            let mon = brightness(st, ui.ctx).map_or(ui.ctx.monitor, |s| s.monitor);
+            if w == 1 && h == 2 {
+                vertical_capsule(ui, r, level, g::SUN, tr("Brightness"), Slide::Brightness(mon), interactive);
+            } else if interactive {
+                let s = r.center(r.w, 38.0);
+                ui.slider(s, level, Some(g::SUN), tr("Brightness"), Slide::Brightness(mon));
+            } else {
+                ui.p.fill(r, 17.0, c.card);
+                let fill_w = (r.w * level).max(16.0);
+                ui.p.fill(rect(r.x, r.y, fill_w, r.h), 17.0, c.accent.alpha(0.32));
+                ui.p.icon(g::SUN, rect(r.x + 14.0, r.y, 24.0, r.h), 18.0, c.text);
+                ui.text(tr("Brightness"), rect(r.x + 44.0, r.y, r.w - 56.0, r.h), 13.0, 600, c.text);
+            }
+        }
+        QuickKind::Volume => {
+            let level = if st.sound.muted { 0.0 } else { st.sound.volume };
+            if w == 1 && h == 2 {
+                vertical_capsule(ui, r, level, volume_glyph(st), tr("Volume"), Slide::Volume, interactive);
+            } else if interactive {
+                let mut bar = r.center(r.w, 38.0);
+                let btn = bar.cut_right(38.0);
+                bar.cut_right(6.0);
+                ui.slider(bar, level, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
+                let label = tr("Volume mixer");
+                let toggle = ui.icon_button(btn, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
+                toggle.role = Role::Toggle(st.mixer);
+                toggle.tip = Some(label.into());
+            } else {
+                ui.p.fill(r, 17.0, c.card);
+                let fill_w = (r.w * level).max(16.0);
+                ui.p.fill(rect(r.x, r.y, fill_w, r.h), 17.0, c.accent.alpha(0.32));
+                ui.p.icon(volume_glyph(st), rect(r.x + 14.0, r.y, 24.0, r.h), 18.0, c.text);
+                ui.text(tr("Volume"), rect(r.x + 44.0, r.y, r.w - 56.0, r.h), 13.0, 600, c.text);
+            }
+        }
+        QuickKind::Wifi => {
+            let n = &st.net;
             let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
-            match n.wifi {
+            let (glyph, title, sub, on, act, more) = match n.wifi {
                 Some(on) if n.wireless || n.name.is_empty() => {
-                    wide(ui, r, if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(Act::Open(What::Quick(Quick::Wifi))))
+                    (if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(Act::Open(What::Quick(Quick::Wifi))))
                 }
-                w => wide(
-                    ui,
-                    r,
+                w => (
                     net_glyph(st),
                     tr("Network"),
                     name,
@@ -265,9 +427,11 @@ fn draw_card(ui: &mut Ui, card: QuickCard, r: Rect) {
                     if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Url("ms-settings:network".into()) },
                     w.map(|_| Act::Open(What::Quick(Quick::Wifi))),
                 ),
-            }
+            };
+            draw_styled_card(ui, r, w, h, glyph, title, sub, on, act, more, interactive);
         }
-        QuickCard::Bluetooth => {
+        QuickKind::Bluetooth => {
+            let n = &st.net;
             let bt = n.bluetooth.unwrap_or(false);
             let sub = match n.devices.iter().find(|d| d.connected) {
                 _ if n.bluetooth.is_none() => tr("Not available"),
@@ -275,101 +439,164 @@ fn draw_card(ui: &mut Ui, card: QuickCard, r: Rect) {
                 Some(d) => &d.name,
                 None => tr("On"),
             };
-            wide(ui, r, g::BLUETOOTH, "Bluetooth", sub, bt, Act::Bluetooth(!bt), n.bluetooth.map(|_| Act::Open(What::Quick(Quick::Bluetooth))));
+            draw_styled_card(ui, r, w, h, g::BLUETOOTH, "Bluetooth", sub, bt, Act::Bluetooth(!bt), n.bluetooth.map(|_| Act::Open(What::Quick(Quick::Bluetooth))), interactive);
         }
-        QuickCard::Sound => {
+        QuickKind::Sound => {
             let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
-            wide(
+            let glyph = if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER };
+            draw_styled_card(
                 ui,
                 r,
-                if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER },
+                w,
+                h,
+                glyph,
                 tr("Sound"),
                 out.map_or(tr("No output"), |d| &d.name),
                 !st.sound.muted && out.is_some(),
                 Act::Mute,
                 Some(Act::Open(What::Quick(Quick::Sound))),
+                interactive,
             );
         }
-        QuickCard::Power => {
+        QuickKind::Power => {
             let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
             let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
-            wide(ui, r, if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
+            draw_styled_card(
+                ui,
+                r,
+                w,
+                h,
+                if saver { g::LEAF } else { g::SPEED },
+                tr("Power"),
+                plan,
+                saver,
+                Act::Open(What::Quick(Quick::Power)),
+                Some(Act::Open(What::Quick(Quick::Power))),
+                interactive,
+            );
+        }
+        other => {
+            let (gl, label, on, act) = tile_meta(other, st, c.dark);
+            if w == 2 && h == 2 {
+                large_card(ui, r, gl, label, if on == Some(true) { tr("On") } else { "" }, on == Some(true), interactive.then_some(act));
+            } else if w >= 2 {
+                wide(ui, r, gl, label, if on == Some(true) { tr("On") } else { "" }, on == Some(true), act, None, interactive);
+            } else {
+                small(ui, r, gl, label, on, act, interactive);
+            }
         }
     }
 }
 
-fn tile_meta(t: QuickTile, st: &State, dark: bool) -> (char, &'static str, Option<bool>, Act) {
+#[allow(clippy::too_many_arguments)]
+fn draw_styled_card(ui: &mut Ui, r: Rect, w: u8, h: u8, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>, interactive: bool) {
+    if w == 1 && h == 1 {
+        small(ui, r, glyph, title, Some(on), act, interactive);
+    } else if w == 2 && h == 2 {
+        large_card(ui, r, glyph, title, sub, on, interactive.then_some(act));
+    } else {
+        wide(ui, r, glyph, title, sub, on, act, more, interactive);
+    }
+}
+
+/// Tall iOS-style vertical capsule slider for `1×2` Brightness / Volume.
+fn vertical_capsule(ui: &mut Ui, r: Rect, value: f32, glyph: char, label: &str, _slide: Slide, interactive: bool) {
+    let c = ui.c;
+    let v = value.clamp(0.0, 1.0);
+    ui.p.fill(r, 22.0, Color::BLACK.alpha(if c.dark { 0.34 } else { 0.14 }));
+    let fill_h = (r.h * v).max(12.0);
+    let fill = rect(r.x, r.bottom() - fill_h, r.w, fill_h);
+    ui.p.fill(fill, 22.0, if c.dark { Color::WHITE.alpha(0.88) } else { c.accent });
+    let ic = rect(r.x, r.bottom() - 44.0, r.w, 32.0);
+    ui.p.icon(glyph, ic, 20.0, if v > 0.25 && c.dark { smooth_core::color::rgb(0x1c1c22) } else { c.text });
+    if interactive {
+        let act = match label {
+            x if x == tr("Volume") => Act::Mute,
+            _ => Act::Url("ms-settings:display".into()),
+        };
+        ui.spot(r, label, 22.0, act);
+    }
+}
+
+fn kind_label(k: QuickKind) -> &'static str {
+    match k {
+        QuickKind::Wifi => "Wi-Fi",
+        QuickKind::Bluetooth => "Bluetooth",
+        QuickKind::Sound => tr("Sound"),
+        QuickKind::Power => tr("Power"),
+        QuickKind::Brightness => tr("Brightness"),
+        QuickKind::Volume => tr("Volume"),
+        QuickKind::Quiet => tr("Quiet"),
+        QuickKind::Focus => tr("Focus"),
+        QuickKind::Theme => "Theme",
+        QuickKind::Screenshot => tr("Screenshot"),
+        QuickKind::ColorPicker => tr("Colour picker"),
+        QuickKind::NightLight => tr("Night light"),
+        QuickKind::Cast => tr("Cast"),
+        QuickKind::Accessibility => tr("Accessibility"),
+        QuickKind::Settings => tr("Settings"),
+        QuickKind::TaskManager => "Task Manager",
+        QuickKind::Clipboard => "Clipboard",
+        QuickKind::Lock => tr("Lock"),
+        QuickKind::Sleep => "Sleep",
+        QuickKind::Explorer => "Files",
+    }
+}
+
+fn kind_glyph(k: QuickKind, dark: bool) -> char {
+    match k {
+        QuickKind::Wifi => g::WIFI[4],
+        QuickKind::Bluetooth => g::BLUETOOTH,
+        QuickKind::Sound => g::SPEAKER,
+        QuickKind::Power => g::SPEED,
+        QuickKind::Brightness => g::SUN,
+        QuickKind::Volume => g::SPEAKER,
+        QuickKind::Quiet => g::BELL,
+        QuickKind::Focus => g::FOCUS,
+        QuickKind::Theme => {
+            if dark {
+                g::MOON
+            } else {
+                g::BRUSH
+            }
+        }
+        QuickKind::Screenshot => g::PICTURE,
+        QuickKind::ColorPicker => g::PICKER,
+        QuickKind::NightLight => g::NIGHT,
+        QuickKind::Cast => g::CAST,
+        QuickKind::Accessibility => g::ACCESS,
+        QuickKind::Settings => g::SETTINGS,
+        QuickKind::TaskManager => g::SPEED,
+        QuickKind::Clipboard => g::STASH,
+        QuickKind::Lock => g::LOCK,
+        QuickKind::Sleep => g::MOON,
+        QuickKind::Explorer => g::FOLDER,
+    }
+}
+
+fn tile_meta(t: QuickKind, st: &State, dark: bool) -> (char, &'static str, Option<bool>, Act) {
     let focus = st.timer.as_ref().is_some_and(|x| x.focus);
     match t {
-        QuickTile::Quiet => (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
-        QuickTile::Focus => (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-        QuickTile::Theme => (
+        QuickKind::Quiet => (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+        QuickKind::Focus => (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
+        QuickKind::Theme => (
             g::BRUSH,
             if dark { tr("Dark") } else { tr("Light") },
             Some(dark),
             Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark })),
         ),
-        QuickTile::Screenshot => (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
-        QuickTile::ColorPicker => (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        QuickTile::NightLight => (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
-        QuickTile::Cast => (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        QuickTile::Accessibility => (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
-        QuickTile::Settings => (g::SETTINGS, tr("Settings"), None, Act::Open(What::Settings(Page::General))),
-        QuickTile::TaskManager => (g::SPEED, "Task Manager", None, Act::Url("taskmgr.exe".into())),
-        QuickTile::Clipboard => (g::STASH, "Clipboard", None, Act::Open(What::Clips)),
-        QuickTile::Lock => (g::LOCK, tr("Lock"), None, Act::Session(Session::Lock)),
-        QuickTile::Sleep => (g::MOON, "Sleep", None, Act::Session(Session::Sleep)),
-        QuickTile::Explorer => (g::FOLDER, "Files", None, Act::Url("explorer.exe".into())),
-    }
-}
-
-fn card_meta(c: QuickCard) -> (char, &'static str) {
-    match c {
-        QuickCard::Wifi => (g::WIFI[4], "Wi-Fi"),
-        QuickCard::Bluetooth => (g::BLUETOOTH, "Bluetooth"),
-        QuickCard::Sound => (g::SPEAKER, tr("Sound")),
-        QuickCard::Power => (g::SPEED, tr("Power")),
-    }
-}
-
-fn shortcuts(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let mut it = st.cfg.quick.tiles.iter().copied();
-    let rows = st.cfg.quick.tiles.len().div_ceil(4);
-    for _ in 0..rows {
-        for r in a.cut_top(66.0).columns(4, 8.0) {
-            if let Some(t) = it.next() {
-                let (gl, l, on, act) = tile_meta(t, st, c.dark);
-                small(ui, r, gl, l, on, act);
-            }
-        }
-        a.cut_top(8.0);
-    }
-}
-
-fn edit_height(st: &State) -> f32 {
-    let qc = &st.cfg.quick;
-    let inactive_cards = QuickCard::ALL.len().saturating_sub(qc.cards.len());
-    let inactive_tiles = QuickTile::ALL.len().saturating_sub(qc.tiles.len());
-    28.0 + qc.cards.len() as f32 * 46.0
-        + if inactive_cards > 0 { inactive_cards as f32 * 46.0 } else { 0.0 }
-        + 10.0
-        + 28.0
-        + 3.0 * 46.0
-        + 10.0
-        + 28.0
-        + qc.tiles.len().max(1) as f32 * 46.0
-        + if inactive_tiles > 0 { 10.0 + 28.0 + inactive_tiles as f32 * 46.0 } else { 0.0 }
-        + 8.0
-}
-
-fn move_item<T: PartialEq>(v: &mut Vec<T>, item: T, delta: isize) {
-    if let Some(i) = v.iter().position(|x| *x == item) {
-        let to = (i as isize + delta).clamp(0, v.len().saturating_sub(1) as isize) as usize;
-        if to != i {
-            let x = v.remove(i);
-            v.insert(to, x);
-        }
+        QuickKind::Screenshot => (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
+        QuickKind::ColorPicker => (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
+        QuickKind::NightLight => (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
+        QuickKind::Cast => (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
+        QuickKind::Accessibility => (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
+        QuickKind::Settings => (g::SETTINGS, tr("Settings"), None, Act::Open(What::Settings(Page::General))),
+        QuickKind::TaskManager => (g::SPEED, "Task Manager", None, Act::Url("taskmgr.exe".into())),
+        QuickKind::Clipboard => (g::STASH, "Clipboard", None, Act::Open(What::Clips)),
+        QuickKind::Lock => (g::LOCK, tr("Lock"), None, Act::Session(Session::Lock)),
+        QuickKind::Sleep => (g::MOON, "Sleep", None, Act::Session(Session::Sleep)),
+        QuickKind::Explorer => (g::FOLDER, "Files", None, Act::Url("explorer.exe".into())),
+        other => (kind_glyph(other, dark), kind_label(other), None, Act::None),
     }
 }
 
@@ -470,118 +697,19 @@ pub fn body(ui: &mut Ui, q: Quick) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
     match q {
-        Quick::Edit => {
-            let qc = &st.cfg.quick;
-            ui.text("Cards", a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-            for (i, &card) in qc.cards.iter().enumerate() {
-                let (glyph, label) = card_meta(card);
-                let r = a.cut_top(46.0).inset(0.0, 2.0);
+        Quick::Add => {
+            for &kind in QuickKind::ALL.iter().filter(|k| !st.cfg.quick.contains(**k)) {
+                let r = a.cut_top(48.0).inset(0.0, 2.0);
+                let label = kind_label(kind);
                 ui.p.fill(r, 13.0, c.card);
-                let mut row = r.inset(10.0, 0.0);
-                ui.p.icon(glyph, row.cut_left(24.0), 15.0, c.text);
-                row.cut_left(8.0);
-                let rm = row.cut_right(28.0).center(24.0, 24.0);
-                ui.p.circle(rm.cx(), rm.cy(), 10.5, c.bad);
-                ui.p.fill(rect(rm.cx() - 4.5, rm.cy() - 1.0, 9.0, 2.0), 1.0, smooth_core::color::Color::WHITE);
-                ui.spot(rm, &format!("Remove {label}"), 12.0, Act::Set(Rc::new(move |cfg| cfg.quick.cards.retain(|x| *x != card))));
-                let dn = row.cut_right(28.0).center(26.0, 26.0);
-                if i + 1 < qc.cards.len() {
-                    ui.icon_button(dn, g::DOWN, "Move down", Act::Set(Rc::new(move |cfg| move_item(&mut cfg.quick.cards, card, 1))));
-                }
-                let up = row.cut_right(28.0).center(26.0, 26.0);
-                if i > 0 {
-                    ui.icon_button(up, g::UP, "Move up", Act::Set(Rc::new(move |cfg| move_item(&mut cfg.quick.cards, card, -1))));
-                }
-                ui.text(label, row, 13.0, 500, c.text);
-            }
-            for &card in QuickCard::ALL.iter().filter(|x| !qc.cards.contains(x)) {
-                let (glyph, label) = card_meta(card);
-                let r = a.cut_top(46.0).inset(0.0, 2.0);
-                ui.p.fill(r, 13.0, c.card.alpha(0.65));
-                let mut row = r.inset(10.0, 0.0);
-                ui.p.icon(glyph, row.cut_left(24.0), 15.0, c.dim);
-                row.cut_left(8.0);
-                let add = row.cut_right(28.0).center(24.0, 24.0);
+                let mut row = r.inset(12.0, 0.0);
+                ui.p.icon(kind_glyph(kind, c.dark), row.cut_left(24.0), 16.0, c.text);
+                row.cut_left(10.0);
+                let add = row.cut_right(26.0).center(22.0, 22.0);
                 ui.p.circle(add.cx(), add.cy(), 10.5, c.good);
-                ui.p.icon(g::ADD, add, 11.0, smooth_core::color::Color::WHITE);
-                ui.spot(
-                    add,
-                    &format!("Add {label}"),
-                    12.0,
-                    Act::Set(Rc::new(move |cfg| {
-                        if !cfg.quick.cards.contains(&card) {
-                            cfg.quick.cards.push(card);
-                        }
-                    })),
-                );
-                ui.text(label, row, 13.0, 400, c.dim);
-            }
-            a.cut_top(10.0);
-            ui.text("Sliders & tray", a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-            for (label, on, f) in [
-                ("Brightness", qc.brightness, Rc::new(|cfg: &mut smooth_core::config::Config| cfg.quick.brightness ^= true) as Change),
-                ("Volume", qc.volume, Rc::new(|cfg: &mut smooth_core::config::Config| cfg.quick.volume ^= true) as Change),
-                ("Tray icons", qc.tray, Rc::new(|cfg: &mut smooth_core::config::Config| cfg.quick.tray ^= true) as Change),
-            ] {
-                let r = a.cut_top(46.0).inset(0.0, 2.0);
-                ui.p.fill(r, 13.0, c.card);
-                ui.toggle(r, 12.0, 13.0, on, label, Act::Set(f));
-                let mut row = r.inset(14.0, 0.0);
-                row.cut_right(54.0);
+                ui.p.icon(g::ADD, add, 11.0, Color::WHITE);
                 ui.text(label, row, 13.0, 500, c.text);
-            }
-            a.cut_top(10.0);
-            ui.text("Active controls", a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-            if qc.tiles.is_empty() {
-                ui.text("No controls added", a.cut_top(46.0).inset(12.0, 0.0), 12.5, 400, c.faint);
-            }
-            for (i, &tile) in qc.tiles.iter().enumerate() {
-                let (glyph, label, ..) = tile_meta(tile, st, c.dark);
-                let r = a.cut_top(46.0).inset(0.0, 2.0);
-                ui.p.fill(r, 13.0, c.card);
-                let mut row = r.inset(10.0, 0.0);
-                ui.p.icon(glyph, row.cut_left(24.0), 15.0, c.text);
-                row.cut_left(8.0);
-                let rm = row.cut_right(28.0).center(24.0, 24.0);
-                ui.p.circle(rm.cx(), rm.cy(), 10.5, c.bad);
-                ui.p.fill(rect(rm.cx() - 4.5, rm.cy() - 1.0, 9.0, 2.0), 1.0, smooth_core::color::Color::WHITE);
-                ui.spot(rm, &format!("Remove {label}"), 12.0, Act::Set(Rc::new(move |cfg| cfg.quick.tiles.retain(|x| *x != tile))));
-                let dn = row.cut_right(28.0).center(26.0, 26.0);
-                if i + 1 < qc.tiles.len() {
-                    ui.icon_button(dn, g::DOWN, "Move down", Act::Set(Rc::new(move |cfg| move_item(&mut cfg.quick.tiles, tile, 1))));
-                }
-                let up = row.cut_right(28.0).center(26.0, 26.0);
-                if i > 0 {
-                    ui.icon_button(up, g::UP, "Move up", Act::Set(Rc::new(move |cfg| move_item(&mut cfg.quick.tiles, tile, -1))));
-                }
-                ui.text(label, row, 13.0, 500, c.text);
-            }
-            let inactive: Vec<_> = QuickTile::ALL.iter().copied().filter(|t| !qc.tiles.contains(t)).collect();
-            if !inactive.is_empty() {
-                a.cut_top(10.0);
-                ui.text("Add a control", a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-                for tile in inactive {
-                    let (glyph, label, ..) = tile_meta(tile, st, c.dark);
-                    let r = a.cut_top(46.0).inset(0.0, 2.0);
-                    ui.p.fill(r, 13.0, c.card.alpha(0.65));
-                    let mut row = r.inset(10.0, 0.0);
-                    ui.p.icon(glyph, row.cut_left(24.0), 15.0, c.dim);
-                    row.cut_left(8.0);
-                    let add = row.cut_right(28.0).center(24.0, 24.0);
-                    ui.p.circle(add.cx(), add.cy(), 10.5, c.good);
-                    ui.p.icon(g::ADD, add, 11.0, smooth_core::color::Color::WHITE);
-                    ui.spot(
-                        add,
-                        &format!("Add {label}"),
-                        12.0,
-                        Act::Set(Rc::new(move |cfg| {
-                            if !cfg.quick.tiles.contains(&tile) {
-                                cfg.quick.tiles.push(tile);
-                            }
-                        })),
-                    );
-                    ui.text(label, row, 13.0, 400, c.dim);
-                }
+                ui.spot(r, &format!("Add {label}"), 13.0, Act::QuickAdd(kind));
             }
         }
         Quick::Tray => {
@@ -701,11 +829,13 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
         let closed = size(&st, ctx, Quick::Main);
-        st.mixer = true;
-        assert_eq!(size(&st, ctx, Quick::Main), closed);
+        assert!(closed.1 > 200.0);
         assert_eq!(session_height(&st), 56.0);
+        st.mixer = true;
+        let open = size(&st, ctx, Quick::Main);
+        assert!(open.1 > 200.0);
         st.sound.sessions = vec![smooth_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
-        assert_eq!(size(&st, ctx, Quick::Main), closed);
+        assert_eq!(size(&st, ctx, Quick::Main), open);
         assert_eq!(session_height(&st), 560.0);
     }
 }

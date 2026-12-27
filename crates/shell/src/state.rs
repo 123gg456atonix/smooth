@@ -65,7 +65,7 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
-    Edit,
+    Add,
     Tray,
     Wifi,
     Bluetooth,
@@ -164,6 +164,17 @@ pub enum Session {
     SignOut,
     Restart,
     ShutDown,
+}
+
+/// What the user is currently holding inside the live Quick Settings editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickDrag {
+    pub kind: smooth_core::config::QuickKind,
+    pub col: u8,
+    pub row: u8,
+    pub w: u8,
+    pub h: u8,
+    pub resize: bool,
 }
 
 /// A change to the settings.
@@ -266,6 +277,12 @@ pub enum Act {
     EnableLiquidGlass,
     /// Expands or collapses the Liquid Glass tuning sliders in Settings.
     ToggleGlassOptions,
+    QuickEdit(bool),
+    QuickMove(smooth_core::config::QuickKind),
+    QuickResize(smooth_core::config::QuickKind),
+    QuickRemove(smooth_core::config::QuickKind),
+    QuickAdd(smooth_core::config::QuickKind),
+    QuickReset,
     Quit,
     RestartExplorer,
 }
@@ -414,6 +431,8 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    pub quick_edit: bool,
+    pub quick_drag: Option<QuickDrag>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub mouse: Option<os::mouse::Mouse>,
@@ -518,6 +537,8 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            quick_edit: false,
+            quick_drag: None,
             net: Default::default(),
             battery: None,
             mouse: None,
