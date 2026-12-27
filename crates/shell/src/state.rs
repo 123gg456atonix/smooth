@@ -65,6 +65,7 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
+    Edit,
     Tray,
     Wifi,
     Bluetooth,

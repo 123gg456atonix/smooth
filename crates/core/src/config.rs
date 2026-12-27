@@ -8,7 +8,7 @@ use std::path::Path;
 macro_rules! choice {
     ($(#[$m:meta])* $n:ident { $($v:ident),+ }) => {
         $(#[$m])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, std::hash::Hash, Serialize, Deserialize)]
         #[serde(rename_all = "kebab-case")]
         pub enum $n { #[default] $($v),+ }
         impl $n { pub const ALL: &'static [$n] = &[$($n::$v),+]; }
@@ -68,6 +68,14 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
+choice!(
+    /// Wide connectivity/system cards shown at the top of Quick Settings.
+    QuickCard { Wifi, Bluetooth, Sound, Power }
+);
+choice!(
+    /// Shortcut tiles available in Quick Settings.
+    QuickTile { Quiet, Focus, Theme, Screenshot, ColorPicker, NightLight, Cast, Accessibility, Settings, TaskManager, Clipboard, Lock, Sleep, Explorer }
+);
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
 impl Size {
@@ -156,6 +164,8 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    /// Quick Settings layout: which cards, sliders, tray and shortcut tiles appear and in what order.
+    pub quick: QuickCfg,
     /// User-defined JSON metric widgets; empty means no fetching at all.
     pub widgets: Vec<WidgetCfg>,
 }
@@ -338,6 +348,23 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickCfg {
+    pub cards: Vec<QuickCard>,
+    pub tiles: Vec<QuickTile>,
+    pub brightness: bool,
+    pub volume: bool,
+    pub tray: bool,
+}
+impl Default for QuickCfg {
+    fn default() -> Self {
+        use QuickCard::*;
+        use QuickTile::*;
+        Self { cards: vec![Wifi, Bluetooth, Sound, Power], tiles: vec![Quiet, Focus, Theme, Screenshot, ColorPicker, NightLight, Cast, Accessibility], brightness: true, volume: true, tray: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -552,6 +579,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            quick: section(&t, "quick"),
             widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
         };
         c.repair();
@@ -596,6 +624,10 @@ impl Config {
         for w in &mut self.widgets {
             w.refresh_minutes = w.refresh_minutes.clamp(5, 1440);
         }
+        let mut seen_cards = std::collections::HashSet::new();
+        self.quick.cards.retain(|c| seen_cards.insert(*c));
+        let mut seen_tiles = std::collections::HashSet::new();
+        self.quick.tiles.retain(|t| seen_tiles.insert(*t));
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -686,6 +718,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
     }
+    #[test]
+    fn quick_cfg_round_trip_and_dedup() {
+        let mut c = Config::parse("[quick]\ncards = [\"wifi\", \"wifi\", \"sound\"]\ntiles = [\"quiet\", \"lock\", \"quiet\"]\nbrightness = false\n");
+        assert_eq!(c.quick.cards, [QuickCard::Wifi, QuickCard::Sound]);
+        assert_eq!(c.quick.tiles, [QuickTile::Quiet, QuickTile::Lock]);
+        assert!(!c.quick.brightness && c.quick.volume && c.quick.tray);
+        c.quick.tiles.push(QuickTile::TaskManager);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
     #[test]
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
