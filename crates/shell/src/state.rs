@@ -65,7 +65,6 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
-    Add,
     Tray,
     Wifi,
     Bluetooth,
@@ -167,28 +166,6 @@ pub enum Session {
     ShutDown,
 }
 
-/// What the user is currently holding inside the live Quick Settings editor.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct QuickDrag {
-    pub kind: smooth_core::config::QuickKind,
-    pub col: u8,
-    pub row: u8,
-    pub w: u8,
-    pub h: u8,
-    pub resize: bool,
-    /// Panel row count frozen when the drag started so bottom-anchored panels never jump.
-    pub start_rows: u8,
-    /// Pointer offset inside the dragged item (logical px from item top-left).
-    pub dx: f32,
-    pub dy: f32,
-    /// Live surface-local pointer position while dragging/resizing.
-    pub lx: f32,
-    pub ly: f32,
-    /// Live control size offset when resizing (from item top-left).
-    pub raw_w: f32,
-    pub raw_h: f32,
-}
-
 /// A change to the settings.
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
@@ -260,7 +237,6 @@ pub enum Act {
     Wifi(bool),
     RefreshWifi,
     Bluetooth(bool),
-    AirplaneMode(bool),
     Connect(String, bool),
     Disconnect,
     Output(String),
@@ -292,12 +268,6 @@ pub enum Act {
     EnableLiquidGlass,
     /// Expands or collapses the Liquid Glass tuning sliders in Settings.
     ToggleGlassOptions,
-    QuickEdit(bool),
-    QuickMove(smooth_core::config::QuickKind),
-    QuickResize(smooth_core::config::QuickKind),
-    QuickRemove(smooth_core::config::QuickKind),
-    QuickAdd(smooth_core::config::QuickKind),
-    QuickReset,
     Quit,
     RestartExplorer,
 }
@@ -446,11 +416,6 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
-    pub quick_edit: bool,
-    pub quick_drag: Option<QuickDrag>,
-    /// Animated `[x, y, w, h]` positions for Quick Settings tiles while arranging.
-    pub quick_anim: HashMap<smooth_core::config::QuickKind, [f32; 4]>,
-    pub quick_anim_at: Option<Instant>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
@@ -556,10 +521,6 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
-            quick_edit: false,
-            quick_drag: None,
-            quick_anim: Default::default(),
-            quick_anim_at: None,
             net: Default::default(),
             battery: None,
             peripheral_batteries: None,

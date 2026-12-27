@@ -309,21 +309,6 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
-            Act::AirplaneMode(on) => {
-                let radio_on = !on;
-                if self.st.net.wifi.is_some() {
-                    self.st.net.wifi = Some(radio_on);
-                    let _ = self.to.net.send(net::Cmd::WifiPower(radio_on));
-                    if radio_on {
-                        self.after(Tick::Rescan, 0);
-                    }
-                }
-                if self.st.net.bluetooth.is_some() {
-                    self.st.net.bluetooth = Some(radio_on);
-                    let _ = self.to.net.send(net::Cmd::BluetoothPower(radio_on));
-                }
-                self.dirty |= topic::NET;
-            }
             Act::Connect(ssid, ask) => {
                 if ask {
                     self.st.drafts.insert(Field::WifiPassword, TextBox::default());
@@ -513,33 +498,6 @@ impl App {
             Act::ToggleGlassOptions => {
                 self.st.glass_open = !self.st.glass_open;
                 self.dirty |= topic::VIEW;
-            }
-            Act::QuickEdit(on) => {
-                self.st.quick_edit = on;
-                self.st.quick_drag = None;
-                self.st.quick_anim.clear();
-                self.st.quick_anim_at = None;
-                self.st.mixer = false;
-                self.dirty |= topic::VIEW;
-            }
-            Act::QuickMove(_) => {}
-            Act::QuickResize(k) => {
-                self.set(move |c| c.quick.cycle_size(k));
-                self.after(Tick::QuickAnim, 0);
-            }
-            Act::QuickRemove(k) => {
-                self.set(move |c| c.quick.remove_item(k));
-                self.after(Tick::QuickAnim, 0);
-            }
-            Act::QuickAdd(k) => {
-                self.set(move |c| c.quick.add_item(k));
-                self.st.quick_edit = true;
-                self.after(Tick::QuickAnim, 0);
-                self.open(What::Quick(Quick::Main), self.shown.panel.as_ref().map(|p| p.monitor), None);
-            }
-            Act::QuickReset => {
-                self.set(|c| c.quick = smooth_core::config::QuickCfg::default());
-                self.after(Tick::QuickAnim, 0);
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {

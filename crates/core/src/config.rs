@@ -68,42 +68,6 @@ choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
-choice!(
-    /// Controls that can live on the 4-column Quick Settings grid.
-    QuickKind {
-        Wifi,
-        Bluetooth,
-        Sound,
-        Power,
-        Brightness,
-        Volume,
-        Quiet,
-        Focus,
-        Theme,
-        Screenshot,
-        ColorPicker,
-        NightLight,
-        Cast,
-        Accessibility,
-        AirplaneMode,
-        Hotspot,
-        EnergySaver,
-        Project,
-        NearbyShare,
-        Vpn,
-        LiveCaptions,
-        RotationLock,
-        TouchKeyboard,
-        Magnifier,
-        Camera,
-        Settings,
-        TaskManager,
-        Clipboard,
-        Lock,
-        Sleep,
-        Explorer
-    }
-);
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
 impl Size {
@@ -194,8 +158,6 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
-    /// Quick Settings layout: which cards, sliders, tray and shortcut tiles appear and in what order.
-    pub quick: QuickCfg,
     /// User-defined JSON metric widgets; empty means no fetching at all.
     pub widgets: Vec<WidgetCfg>,
 }
@@ -378,170 +340,6 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
-}
-
-pub const QUICK_COLS: u8 = 4;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct QuickItem {
-    pub kind: QuickKind,
-    /// Grid column (`0..4`).
-    pub col: u8,
-    /// Grid row (`0..=16`).
-    pub row: u8,
-    /// Width in grid columns (`1`, `2`, or `4`).
-    pub w: u8,
-    /// Height in grid rows (`1` or `2`).
-    pub h: u8,
-}
-
-impl QuickItem {
-    pub fn default_size(kind: QuickKind) -> (u8, u8) {
-        match kind {
-            QuickKind::Wifi | QuickKind::Bluetooth | QuickKind::Sound | QuickKind::Power => (2, 1),
-            QuickKind::Brightness | QuickKind::Volume => (4, 1),
-            _ => (1, 1),
-        }
-    }
-    pub fn sizes(kind: QuickKind) -> &'static [(u8, u8)] {
-        match kind {
-            QuickKind::Brightness | QuickKind::Volume => &[(4, 1)],
-            QuickKind::Wifi | QuickKind::Bluetooth | QuickKind::Sound | QuickKind::Power => &[(2, 1), (1, 1), (2, 2), (4, 1)],
-            _ => &[(1, 1), (2, 1), (2, 2)],
-        }
-    }
-    pub fn clamp(&mut self) {
-        let sizes = Self::sizes(self.kind);
-        if !sizes.contains(&(self.w, self.h)) {
-            let (w, h) = Self::default_size(self.kind);
-            self.w = w;
-            self.h = h;
-        }
-        self.w = self.w.clamp(1, QUICK_COLS);
-        self.h = self.h.clamp(1, 2);
-        self.col = self.col.min(QUICK_COLS.saturating_sub(self.w));
-        self.row = self.row.min(16);
-    }
-    pub fn overlaps(&self, other: &QuickItem) -> bool {
-        self.col < other.col + other.w && other.col < self.col + self.w && self.row < other.row + other.h && other.row < self.row + self.h
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct QuickCfg {
-    pub items: Vec<QuickItem>,
-    pub tray: bool,
-}
-
-impl Default for QuickCfg {
-    fn default() -> Self {
-        use QuickKind::*;
-        let item = |kind, col, row, w, h| QuickItem { kind, col, row, w, h };
-        Self {
-            items: vec![
-                item(Wifi, 0, 0, 2, 1),
-                item(Bluetooth, 2, 0, 2, 1),
-                item(Sound, 0, 1, 2, 1),
-                item(Power, 2, 1, 2, 1),
-                item(Brightness, 0, 2, 4, 1),
-                item(Volume, 0, 3, 4, 1),
-                item(Quiet, 0, 4, 1, 1),
-                item(Focus, 1, 4, 1, 1),
-                item(Theme, 2, 4, 1, 1),
-                item(Screenshot, 3, 4, 1, 1),
-                item(ColorPicker, 0, 5, 1, 1),
-                item(NightLight, 1, 5, 1, 1),
-                item(Cast, 2, 5, 1, 1),
-                item(Accessibility, 3, 5, 1, 1),
-            ],
-            tray: true,
-        }
-    }
-}
-
-impl QuickCfg {
-    pub fn contains(&self, kind: QuickKind) -> bool {
-        self.items.iter().any(|i| i.kind == kind)
-    }
-    pub fn grid_rows(&self) -> u8 {
-        self.items.iter().map(|i| i.row.saturating_add(i.h)).max().unwrap_or(1).max(1)
-    }
-    pub fn remove_item(&mut self, kind: QuickKind) {
-        self.items.retain(|i| i.kind != kind);
-    }
-    fn first_free(&self, w: u8, h: u8, skip: Option<QuickKind>) -> (u8, u8) {
-        for row in 0..=16 {
-            for col in 0..=QUICK_COLS.saturating_sub(w) {
-                let probe = QuickItem { kind: QuickKind::Quiet, col, row, w, h };
-                if !self.items.iter().any(|x| Some(x.kind) != skip && x.overlaps(&probe)) {
-                    return (col, row);
-                }
-            }
-        }
-        (0, self.grid_rows().min(16))
-    }
-    pub fn add_item(&mut self, kind: QuickKind) {
-        if self.contains(kind) {
-            return;
-        }
-        let (w, h) = QuickItem::default_size(kind);
-        let (col, row) = self.first_free(w, h, None);
-        self.items.push(QuickItem { kind, col, row, w, h });
-    }
-    /// Move `kind` to `(col, row)`, shifting any overlapping items into the next free slot.
-    pub fn place_item(&mut self, kind: QuickKind, col: u8, row: u8) {
-        let Some(idx) = self.items.iter().position(|i| i.kind == kind) else { return };
-        self.items[idx].col = col;
-        self.items[idx].row = row;
-        self.items[idx].clamp();
-        let placed = self.items[idx].clone();
-        self.resolve_around(kind, &placed);
-    }
-    /// Resize `kind` to `(w, h)` (snapped to its nearest supported size), resolving any overlaps.
-    pub fn resize_item(&mut self, kind: QuickKind, w: u8, h: u8) {
-        let Some(idx) = self.items.iter().position(|i| i.kind == kind) else { return };
-        let &(bw, bh) = QuickItem::sizes(kind).iter().min_by_key(|&&(sw, sh)| (sw as i32 - w as i32).abs() * 2 + (sh as i32 - h as i32).abs() * 2).unwrap_or(&QuickItem::default_size(kind));
-        self.items[idx].w = bw;
-        self.items[idx].h = bh;
-        self.items[idx].clamp();
-        let placed = self.items[idx].clone();
-        self.resolve_around(kind, &placed);
-    }
-    pub fn cycle_size(&mut self, kind: QuickKind) {
-        let Some(item) = self.items.iter().find(|i| i.kind == kind) else { return };
-        let sizes = QuickItem::sizes(kind);
-        let cur = sizes.iter().position(|&s| s == (item.w, item.h)).unwrap_or(0);
-        let (nw, nh) = sizes[(cur + 1) % sizes.len()];
-        self.resize_item(kind, nw, nh);
-    }
-    fn resolve_around(&mut self, fixed: QuickKind, placed: &QuickItem) {
-        let mut kept = vec![placed.clone()];
-        let mut rest: Vec<QuickItem> = self.items.iter().filter(|i| i.kind != fixed).cloned().collect();
-        rest.sort_by_key(|i| (i.row, i.col));
-        for mut item in rest {
-            item.clamp();
-            if kept.iter().any(|k| k.overlaps(&item)) {
-                let mut found = None;
-                'search: for row in item.row..=16 {
-                    for col in 0..=QUICK_COLS.saturating_sub(item.w) {
-                        let probe = QuickItem { col, row, ..item.clone() };
-                        if !kept.iter().any(|k| k.overlaps(&probe)) {
-                            found = Some((col, row));
-                            break 'search;
-                        }
-                    }
-                }
-                if let Some((col, row)) = found {
-                    item.col = col;
-                    item.row = row;
-                }
-            }
-            kept.push(item);
-        }
-        kept.sort_by_key(|i| (i.row, i.col));
-        self.items = kept;
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -756,7 +554,6 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
-            quick: section(&t, "quick"),
             widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
         };
         c.repair();
@@ -801,27 +598,6 @@ impl Config {
         for w in &mut self.widgets {
             w.refresh_minutes = w.refresh_minutes.clamp(5, 1440);
         }
-        let mut seen_quick = std::collections::HashSet::new();
-        self.quick.items.retain(|i| seen_quick.insert(i.kind));
-        let mut placed: Vec<QuickItem> = vec![];
-        for mut item in std::mem::take(&mut self.quick.items) {
-            item.clamp();
-            if placed.iter().any(|k| k.overlaps(&item)) {
-                'search: for row in 0..=16 {
-                    for col in 0..=QUICK_COLS.saturating_sub(item.w) {
-                        let probe = QuickItem { col, row, ..item.clone() };
-                        if !placed.iter().any(|k| k.overlaps(&probe)) {
-                            item.col = col;
-                            item.row = row;
-                            break 'search;
-                        }
-                    }
-                }
-            }
-            placed.push(item);
-        }
-        placed.sort_by_key(|i| (i.row, i.col));
-        self.quick.items = placed;
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -912,25 +688,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "[look\ntint = 0.5");
         let _ = (std::fs::remove_file(p), std::fs::remove_file(copy));
     }
-    #[test]
-    fn quick_cfg_round_trip_and_dedup() {
-        let mut c = Config::default();
-        c.quick.remove_item(QuickKind::Cast);
-        c.quick.place_item(QuickKind::Lock, 0, 0);
-        c.quick.add_item(QuickKind::TaskManager);
-        c.quick.resize_item(QuickKind::Volume, 1, 2);
-        c.quick.place_item(QuickKind::Quiet, 2, 0);
-        assert!(c.quick.contains(QuickKind::TaskManager));
-        assert!(!c.quick.contains(QuickKind::Cast));
-        for (i, a) in c.quick.items.iter().enumerate() {
-            for b in &c.quick.items[i + 1..] {
-                assert!(!a.overlaps(b), "{a:?} overlaps {b:?}");
-            }
-        }
-        let round = Config::parse(&toml::to_string_pretty(&c).unwrap());
-        assert_eq!(round.quick, c.quick);
-    }
-
     #[test]
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");

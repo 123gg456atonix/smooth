@@ -75,7 +75,6 @@ pub enum Tick {
     Limits,
     Widgets,
     Mouse,
-    QuickAnim,
     Agents,
     /// Is there a new version?
     Update,
@@ -748,19 +747,6 @@ impl App {
                 } else {
                     self.st.mouse = None;
                     self.st.mouse_stale = false;
-                }
-            }
-            Tick::QuickAnim => {
-                let now = Instant::now();
-                let dt = self.st.quick_anim_at.map_or(1.0 / 60.0, |prev| now.saturating_duration_since(prev).as_secs_f32()).clamp(0.001, 0.05);
-                self.st.quick_anim_at = Some(now);
-                let moving = crate::views::quick::step_anim(&mut self.st, dt);
-                self.dirty |= topic::VIEW;
-                if moving {
-                    let hz = self.screens.iter().map(|s| os::util::refresh_rate(Some(&s.m.name))).max().unwrap_or(60).max(60);
-                    self.after(Tick::QuickAnim, (1000 / hz).max(6) as u64);
-                } else {
-                    self.st.quick_anim_at = None;
                 }
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
@@ -2004,8 +1990,6 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
-        self.st.quick_edit = false;
-        self.st.quick_drag = None;
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
