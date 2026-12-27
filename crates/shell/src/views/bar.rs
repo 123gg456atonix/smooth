@@ -1,12 +1,12 @@
 //! The bar: the islands and the pill at rest.
 use crate::state::*;
-use crate::surface::GROWTH;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_compose::parts::Growth;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Edge, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -31,16 +31,31 @@ pub const HUG: f32 = 3.0;
 fn below(st: &State) -> f32 {
     (H / 2.0 + 1.0 - st.cfg.bar.icon_size / 2.0 - HUG).max(2.0)
 }
-/// How much higher the island of the apps gets, so that a magnified icon has as much room above as below.
+/// How much all app icons grow while the pointer is over their island, and the one under it on top of that.
+const ALL: f32 = 0.2;
+const MORE: f32 = 0.15;
+/// The size of the highlight around the largest icon.
+fn largest(st: &State) -> f32 {
+    st.cfg.bar.icon_size * (1.0 + ALL + MORE) + HUG * 2.0
+}
+/// How much higher the island of the apps gets, so that the largest icon has as much room above as below.
 pub fn swell(st: &State) -> Option<f32> {
-    let icon = st.cfg.bar.icon_size;
-    let top = H / 2.0 - 1.0 + icon / 2.0 - icon * GROWTH - HUG;
-    (st.cfg.bar.magnify && st.cfg.bar.swell).then(|| (below(st) - top).max(0.0))
+    (st.cfg.bar.magnify && st.cfg.bar.swell).then(|| (largest(st) + below(st) * 2.0 - H).max(0.0))
+}
+/// How far that takes its lower edge down.
+pub fn down(st: &State) -> f32 {
+    swell(st).filter(|_| st.cfg.bar.edge == Edge::Top).unwrap_or(0.0)
+}
+/// What happens to the app icons meanwhile, at a scale of `k`. They grow around their middle. When
+/// their island does too, the row moves so far that the largest one keeps its distance to the lower edge.
+pub fn growth(st: &State, k: f32) -> Growth {
+    let rise = swell(st).map_or(0.0, |_| st.cfg.bar.icon_size * (ALL + MORE) / 2.0);
+    Growth { all: ALL, more: MORE, reach: 92.0 * k, shift: (down(st) - rise) * k }
 }
 /// What the island of the apps has beside the first and the last of them: again as much as below.
 pub fn ends(st: &State) -> f32 {
     match swell(st) {
-        Some(_) => (below(st) + st.cfg.bar.icon_size * GROWTH / 2.0 + HUG - SLOT / 2.0).max(4.0).round(),
+        Some(_) => (below(st) + (largest(st) - SLOT) / 2.0).max(4.0).round(),
         None => 5.0,
     }
 }
@@ -492,7 +507,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     f.add(SLOT, |ui, r| {
         ui.out.sprites.push(Sprite { key: START.into(), r: place(r), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(spot(r), tr("Start"), round, Act::Toggle(What::Start));
-        s.hug = Some((hug(r), true));
+        s.hug = Some(hug(r));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
@@ -505,7 +520,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
             let s = ui.spot(spot(r), &format!("{name}{open}"), round, Act::App(t.id.clone()));
-            s.hug = Some((hug(r), true));
+            s.hug = Some(hug(r));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
@@ -538,8 +553,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     if n < tasks.len() {
         f.add(SLOT, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
-            ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(spot(r), tr("More apps"), round, Act::Toggle(What::Widget(Island::Apps))).hug = Some((hug(r), false));
+            ui.out.sprites.push(Sprite { key: "more:".into(), r: place(r), draw: Drawn::Glyph(g::MORE, if alert { c.warn } else { c.dim }), magnify: true });
+            ui.spot(spot(r), tr("More apps"), round, Act::Toggle(What::Widget(Island::Apps))).hug = Some(hug(r));
         });
     }
     f.gap(ends(st));
@@ -814,17 +829,22 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         let (icon, up) = (st.cfg.bar.icon_size, swell(&st).unwrap());
-        // It stands on its lower edge, and the highlight around it grows with it.
-        let foot = H / 2.0 - 1.0 + icon / 2.0;
-        let (below, above) = (H - foot - HUG, foot - icon * GROWTH - HUG + up);
-        let beside = ends(&st) + SLOT / 2.0 - icon * GROWTH / 2.0 - HUG;
-        assert!((below - above).abs() < 0.01 && (below - beside).abs() <= 0.5, "{below} {above} {beside}");
+        let half = icon * (1.0 + ALL + MORE) / 2.0 + HUG;
+        let beside = ends(&st) + SLOT / 2.0 - half;
+        // It grows around its middle, which moves. At the top of the screen the island grows down instead of up.
+        for edge in [Edge::Bottom, Edge::Top] {
+            st.cfg.bar.edge = edge;
+            let middle = H / 2.0 - 1.0 + growth(&st, 1.0).shift;
+            let (top, bottom) = if edge == Edge::Bottom { (-up, H) } else { (0.0, H + up) };
+            let (above, below) = (middle - half - top, bottom - middle - half);
+            assert!((below - above).abs() < 0.01 && (below - beside).abs() <= 0.5, "{edge:?}: {above} {below} {beside}");
+        }
         for size in 16..=32 {
             st.cfg.bar.icon_size = size as f32;
             assert!(swell(&st).unwrap() >= 0.0 && ends(&st) >= 4.0);
         }
         st.cfg.bar.swell = false;
-        assert_eq!((swell(&st), ends(&st)), (None, 5.0));
+        assert_eq!((swell(&st), ends(&st), growth(&st, 1.0).shift), (None, 5.0, 0.0));
     }
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {

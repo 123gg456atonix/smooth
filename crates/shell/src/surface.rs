@@ -40,10 +40,6 @@ fn strip(i: i32, total: f32, k: f32) -> (f32, f32) {
 fn tile(k: f32) -> f32 {
     (TILE * k).round() / k
 }
-/// How much an icon grows right under the pointer.
-pub const GROWTH: f32 = 1.4;
-/// How far from the pointer icons still grow.
-const REACH: f32 = 92.0;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -242,6 +238,9 @@ pub const STEP: f32 = 6.0;
 pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
+    /// The pictures that a lens magnifies, and the dots under them. Both are in `above`.
+    pics: ContainerVisual,
+    dots: ContainerVisual,
     slide: Slide,
     /// What it paints, if not the whole view: see `views::still`.
     part: Option<fn(&mut Ui)>,
@@ -277,9 +276,18 @@ impl Page {
         root.Children()?.InsertAtTop(&chrome.visual)?;
         glass.content.Children()?.InsertAtTop(&root)?;
         glass.above.Children()?.InsertAtTop(&above)?;
+        let (pics, dots) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        above.Children()?.InsertAtTop(&dots)?;
+        above.Children()?.InsertAtTop(&pics)?;
+        if cx.st.cfg.bar.magnify && !cx.motion.reduced {
+            cx.lens.shift(&pics.cast()?, views::bar::growth(cx.st, cx.scale).shift)?;
+            cx.lens.shift(&dots.cast()?, views::bar::down(cx.st) * cx.scale)?;
+        }
         Ok(Page {
             root,
             above,
+            pics,
+            dots,
             slide: Slide::new(cx.gfx)?,
             part: None,
             still: None,
@@ -481,7 +489,7 @@ impl Page {
     /// Match the sprites on screen with the ones the view declared: move, change, add, remove.
     fn sprites(&mut self, cx: &Cx) -> Result<()> {
         let k = cx.scale;
-        let kids = self.above.Children()?;
+        let (pics, dots) = (self.pics.Children()?, self.dots.Children()?);
         let list = std::mem::take(&mut self.out.sprites);
         let first = self.sprites.is_empty();
         let mut old = std::mem::take(&mut self.sprites);
@@ -495,7 +503,7 @@ impl Page {
                 Drawn::Dot(col) => {
                     if live.dot.is_none() {
                         let f = Frame::new(cx.gfx, (self.size.w * 4.0, self.size.h * 2.0), 0.0, *col)?;
-                        kids.InsertAtBottom(&f.visual)?;
+                        dots.InsertAtBottom(&f.visual)?;
                         live.dot = Some(f);
                     }
                     let d = live.dot.as_ref().unwrap();
@@ -509,7 +517,7 @@ impl Page {
                     if live.pic.is_none() {
                         let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
                         holder.Children()?.InsertAtTop(&l.visual)?;
-                        kids.InsertAtTop(&holder)?;
+                        pics.InsertAtTop(&holder)?;
                         live.pic = Some((holder, l));
                     }
                     let (holder, l) = live.pic.as_ref().unwrap();
@@ -530,9 +538,9 @@ impl Page {
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
-                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
+                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: r.h / 2.0, Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, REACH * k, GROWTH)?;
+                            cx.lens.attach(&holder.cast()?, views::bar::growth(cx.st, k))?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -549,16 +557,16 @@ impl Page {
         }
         let out = cx.motion.popover();
         for (_, l) in old {
-            let v: Visual = match (&l.pic, &l.dot) {
+            let (host, v): (_, Visual) = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
                     zoom(&l.visual, None, 0.4, out)?;
-                    holder.cast()?
+                    (&self.pics, holder.cast()?)
                 }
-                (_, Some(d)) => d.visual.cast()?,
+                (_, Some(d)) => (&self.dots, d.visual.cast()?),
                 _ => continue,
             };
             fade(&v, None, 0.0, out, Duration::ZERO)?;
-            self.gone.push((self.above.clone(), v, Instant::now() + out));
+            self.gone.push((host.clone(), v, Instant::now() + out));
         }
         self.out.sprites = list;
         Ok(())
@@ -704,7 +712,7 @@ impl Page {
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
-        let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.hug.map_or(s.r, |h| h.0), s.glow?))));
+        let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.hug.unwrap_or(s.r), s.glow?))));
         let hug = p.and_then(|p| self.spot(p)?.hug).filter(|_| cx.st.cfg.bar.magnify && !cx.motion.reduced);
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.
@@ -720,14 +728,13 @@ impl Page {
                 if self.hover.is_none() {
                     let mut f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
                     if hug.is_some() {
-                        f = f.magnified(cx.lens, (views::bar::HUG * k).round(), cx.st.cfg.bar.edge == Edge::Bottom, self.size.h)?;
+                        f = f.magnified(cx.lens, views::bar::growth(cx.st, k), (views::bar::HUG * k).round(), self.size.h)?;
                     }
                     self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
                     self.hover = Some(f);
                 }
                 let f = self.hover.as_ref().unwrap();
                 let r = px(r, k);
-                f.reach(REACH * k, if hug.is_some_and(|h| h.1) { GROWTH } else { 1.0 })?;
                 f.go(r, q * k, near(f, r), time)?;
                 done[0] = true;
             }

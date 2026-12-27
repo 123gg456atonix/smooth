@@ -289,7 +289,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             if cfg.bar.magnify {
-                l.toggle(tr("Keep magnified icons inside"), tr("Their island grows with them"), cfg.bar.swell, |c| c.bar.swell ^= true);
+                l.toggle(tr("Grow the island with its icons"), tr("They keep the same room on every side"), cfg.bar.swell, |c| c.bar.swell ^= true);
             }
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
