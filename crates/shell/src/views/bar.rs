@@ -614,9 +614,18 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
             });
-            f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
+            f.gap(10.0);
+            // They lie on the island, which opens the brief everywhere else.
+            use smooth_platform::media::Cmd;
+            let toggle = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+            for (on, (glyph, label), cmd) in [(t.can_prev, (g::PREV, tr("Previous")), Cmd::Prev), (true, toggle, Cmd::Toggle), (t.can_next, (g::NEXT, tr("Next")), Cmd::Next)] {
+                if on {
+                    f.add(30.0, |ui, r| {
+                        ui.icon_button(r.center(30.0, 30.0), glyph, label, Act::Media(cmd));
+                    });
+                }
+            }
+            f.gap(9.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

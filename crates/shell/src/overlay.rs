@@ -2,7 +2,7 @@
 use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
-use crate::surface::{px, Cx, Place, Surface};
+use crate::surface::{px, Cx, Place, Surface, Turn};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
@@ -11,7 +11,7 @@ use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
-use smooth_motion::Motion;
+use smooth_motion::{Motion, Pair};
 use smooth_platform::taskbar::Strip;
 use smooth_platform::util::Monitor;
 use smooth_platform::wins::Landing;
@@ -50,6 +50,22 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
         None
     } else {
         panel_owner(w)
+    }
+}
+
+/// The side a panel comes from when it takes the place of another one in the same island: 1 is right.
+/// The start menu belongs to the apps, wherever they are. A page of the switches lies right of them.
+fn comes_from(old: &What, new: &What, places: &[(Island, Rect)]) -> f32 {
+    let x = |i: Island| places.iter().find(|p| p.0 == i).map(|p| p.1.cx());
+    let start = match (x(Island::Pill), x(Island::Apps)) {
+        (Some(pill), Some(apps)) if apps < pill => -1.0,
+        _ => 1.0,
+    };
+    match (old, new) {
+        (_, What::Start) => start,
+        (What::Start, _) => -start,
+        (_, What::Home | What::Quick(Quick::Main)) => -1.0,
+        _ => 1.0,
     }
 }
 
@@ -358,13 +374,32 @@ impl Overlay {
                     let (_, mut s) = old.remove(k);
                     let held = shown.held.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
-                    // Growing swings a little, going back does not.
-                    let spring = match panel {
-                        _ if held || unseen => None,
-                        None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
-                        _ => motion.panel(),
+                    let back = panel.is_none() && r.w <= s.rect.w && r.h <= s.rect.h;
+                    // From where it is now, which may be halfway.
+                    let is = s.glass.shape(Instant::now()).rect;
+                    let (dw, dh) = (r.w - is.w / self.scale, r.h - is.h / self.scale);
+                    let springs = match back {
+                        _ if held || unseen => Pair::default(),
+                        // Only pushed aside: that swings when something opens, and not on the way back.
+                        true if (r.w, r.h) == (s.rect.w, s.rect.h) => motion.retreat().into(),
+                        false if (r.w, r.h) == (s.rect.w, s.rect.h) => motion.panel().into(),
+                        true => motion.close((dw, r.w), (dh, r.h)),
+                        false if opens => motion.open(dw, dh),
+                        // An open panel that only changes its size stays on its edge.
+                        false => Pair { heave: None, ..motion.open(dw, dh) },
                     };
-                    s.update(&cx, &what, *r, dirty, spring)?;
+                    // What is in the island goes out over the edge of the screen, and the panel follows it.
+                    let edge = if bottom { 1.0 } else { -1.0 };
+                    let closes = !matches!(s.what, What::Island(_)) && matches!(what, What::Island(_));
+                    let from = match () {
+                        _ if opens => Some((0.0, -edge)),
+                        _ if closes => Some((0.0, edge)),
+                        // Another panel in the same island, such as the brief after the start menu.
+                        _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, &places), 0.0)),
+                        _ => None,
+                    };
+                    let turn = motion.slide().filter(|_| !unseen).zip(from).map(|(spring, from)| Turn { from, spring });
+                    s.update(&cx, &what, *r, dirty, springs, turn)?;
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
                         // Panels lie above the other islands.
@@ -426,11 +461,18 @@ impl Overlay {
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                    let spring = if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) };
+                    // From one island to the next, the content comes from the side that one is on.
+                    let side = p.from.cx() - s.owner;
+                    let beside = side.abs() > 1.0 && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
+                    let turn = spring.filter(|_| beside).map(|spring| Turn { from: (side.signum(), 0.0), spring });
+                    s.owner = p.from.cx();
+                    s.update(&cx, &p.what, r, dirty, spring, turn)?;
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let mut s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    s.owner = p.from.cx();
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
@@ -477,7 +519,7 @@ impl Overlay {
         let size = (self.m.w as f32, self.m.h as f32);
         let card = cargo.and_then(|c| Some((What::Carried(c.win), self.card(c)?)));
         match (self.cargo.as_mut(), &card) {
-            (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
+            (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None, None)?,
             (None, Some((what, r))) => {
                 // At once: it takes the place of what the pointer was on.
                 let s = Surface::new(&cx, &self.style, size, what, *r, (0.0, 0.0))?;
@@ -874,6 +916,10 @@ impl Overlay {
         win::visible(self.input, !gone);
     }
 
+    /// What had to wait for something to slide into place.
+    pub fn owed(&mut self) -> u32 {
+        self.bar.iter_mut().map(|b| &mut b.1).chain(self.pop.as_mut()).fold(0, |all, s| all | s.owed())
+    }
     /// Finish what was scheduled. Returns when to look again.
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
         let mut next: Option<Instant> = None;
@@ -967,6 +1013,16 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panels_of_one_island_come_from_their_side() {
+        let (pill, apps) = ((Island::Pill, rect(100.0, 0.0, 50.0, 46.0)), (Island::Apps, rect(300.0, 0.0, 50.0, 46.0)));
+        for (places, start) in [(vec![pill, apps], 1.0), (vec![(Island::Pill, apps.1), (Island::Apps, pill.1)], -1.0), (vec![pill], 1.0)] {
+            assert_eq!(comes_from(&What::Home, &What::Start, &places), start);
+            assert_eq!(comes_from(&What::Start, &What::Home, &places), -start);
+        }
+        let (main, sound) = (What::Quick(Quick::Main), What::Quick(Quick::Sound));
+        assert_eq!((comes_from(&main, &sound, &[]), comes_from(&sound, &main, &[])), (1.0, -1.0));
+    }
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();
