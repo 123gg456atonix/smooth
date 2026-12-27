@@ -305,7 +305,12 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
         let on = self.st.field == Some(f);
-        self.p.fill(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
+        let q = (r.h / 2.0).min(14.0);
+        if f == Field::Search {
+            self.sunk(r, q);
+        } else {
+            self.p.fill(r, q, if on { self.c.raised } else { self.c.well });
+        }
         let mut a = r.inset(14.0, 0.0);
         if let Some(gl) = glyph {
             self.p.icon(gl, a.cut_left(18.0), 15.0, self.c.dim);
@@ -315,6 +320,16 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.role = Role::Field;
         s.glow = None;
         self.edit(a, f, placeholder, size);
+    }
+    /// A hollow in the glass: its upper edge throws a small shadow into it.
+    fn sunk(&self, r: Rect, radius: f32) {
+        let (shade, shadow) = self.c.sunk;
+        self.p.fill(r, radius, shade);
+        self.p.fill_gradient(r, radius, &[(0.0, shadow.alpha(shadow.a * 0.7)), (5.0 / r.h, shadow.alpha(shadow.a * 0.2)), (11.0 / r.h, shadow.alpha(0.0))], false);
+        for (i, k) in [0.45, 0.22, 0.08].into_iter().enumerate() {
+            let i = i as f32;
+            self.p.stroke(r.inset(i, i), radius - i, 1.0, shadow.alpha(shadow.a * k));
+        }
     }
     /// The text of a field, its selection, inline IME composition and caret.
     pub fn edit(&mut self, a: Rect, f: Field, placeholder: &str, size: f32) {
