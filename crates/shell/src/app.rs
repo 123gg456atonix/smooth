@@ -715,9 +715,12 @@ impl App {
             Tick::Mouse => {
                 if self.st.cfg.bar.mouse_battery {
                     jobs::mouse(&self.link);
+                    if self.st.net.bluetooth == Some(true) {
+                        let _ = self.to.net.send(net::Cmd::Devices);
+                    }
                     self.after(Tick::Mouse, 5 * 60_000);
                 } else {
-                    self.st.mouse = None;
+                    self.st.devices.clear();
                     self.st.mouse_stale = false;
                 }
             }
@@ -1042,6 +1045,9 @@ impl App {
                 }
             }
             Msg::Net(n) => {
+                if st.cfg.bar.mouse_battery && n.bluetooth == Some(true) && st.net.bluetooth != Some(true) {
+                    let _ = self.to.net.send(net::Cmd::Devices);
+                }
                 if st.net != n {
                     st.net = n;
                     self.dirty |= topic::NET;
@@ -1209,17 +1215,12 @@ impl App {
                 st.readings = v;
                 self.dirty |= topic::ALL;
             }
-            Msg::Mouse(m) => {
-                match m {
-                    Some(m) => {
-                        st.mouse = Some(m);
-                        st.mouse_stale = false;
-                    }
-                    None => {
-                        if st.mouse.is_some() {
-                            st.mouse_stale = true;
-                        }
-                    }
+            Msg::Mouse(v) => {
+                if !v.is_empty() {
+                    st.devices = v;
+                    st.mouse_stale = false;
+                } else if !st.devices.is_empty() {
+                    st.mouse_stale = true;
                 }
                 self.dirty |= topic::CLOCK;
             }

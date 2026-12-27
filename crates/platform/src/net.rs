@@ -319,8 +319,11 @@ fn paired() -> Vec<Bluetooth> {
                 .collect())
         };
         for (name, v) in levels().unwrap_or_default() {
-            if let Some(d) = out.iter_mut().find(|d| d.connected && name.starts_with(&d.name)) {
-                d.battery = Some(v.min(100));
+            let nl = name.to_ascii_lowercase();
+            if let Some(d) = out.iter_mut().find(|d| d.connected && nl.starts_with(&d.name.to_ascii_lowercase())) {
+                if v <= 100 {
+                    d.battery = Some(v);
+                }
             }
         }
     }

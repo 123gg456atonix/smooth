@@ -322,22 +322,18 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(3.0);
                     f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
                 }
-                if let Some(m) = &st.mouse {
-                    f.gap(8.0);
-                    let low = m.percent <= 15 && m.charging != Some(true);
-                    let ink = if st.mouse_stale {
-                        c.dim
-                    } else if low {
-                        c.bad
-                    } else {
-                        c.text
-                    };
-                    f.icon('\u{E962}', 15.0, ink);
-                    f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(m.percent), "88%", 12.5, 400, if low && !st.mouse_stale { c.bad } else { c.dim });
-                    if m.charging == Some(true) && !st.mouse_stale {
-                        f.gap(2.0);
-                        f.icon(g::BOLT, 11.0, c.accent);
+                if st.cfg.bar.mouse_battery {
+                    let mut seen: Vec<String> = vec![];
+                    for d in &st.devices {
+                        seen.push(d.name.to_ascii_lowercase());
+                        draw_device_battery(f, device_glyph(d.kind), d.percent, d.charging, st.mouse_stale, c);
+                    }
+                    for d in &st.net.devices {
+                        let Some(pct) = d.battery else { continue };
+                        if !d.connected || seen.contains(&d.name.to_ascii_lowercase()) {
+                            continue;
+                        }
+                        draw_device_battery(f, bt_glyph(&d.name), pct, None, false, c);
                     }
                 }
             });
@@ -873,6 +869,59 @@ pub fn code(ui: &mut Ui) {
     ui.button(b, Some(gl), l, if k.copied { Kind::Normal } else { Kind::Primary }, Act::CopyCode);
 }
 
+fn device_glyph(kind: smooth_platform::mouse::DeviceKind) -> char {
+    match kind {
+        smooth_platform::mouse::DeviceKind::Mouse => '\u{E962}',
+        smooth_platform::mouse::DeviceKind::Keyboard => g::KEYBOARD,
+        smooth_platform::mouse::DeviceKind::Headset => g::HEADPHONES,
+    }
+}
+
+fn bt_glyph(name: &str) -> char {
+    let n = name.to_ascii_lowercase();
+    if n.contains("keyboard") || n.contains("keychron") || n.contains("mx keys") || n.contains("kbd") || n.contains("anne pro") {
+        g::KEYBOARD
+    } else if n.contains("mouse") || n.contains("mx master") || n.contains("mx anywhere") || n.contains("viper") || n.contains("deathadder") || n.contains("superlight") || n.contains("pro x") {
+        '\u{E962}'
+    } else if n.contains("headphone")
+        || n.contains("headset")
+        || n.contains("airpod")
+        || n.contains("buds")
+        || n.contains("ear")
+        || n.contains("wh-")
+        || n.contains("wf-")
+        || n.contains("qc")
+        || n.contains("arctis")
+        || n.contains("hyperx")
+        || n.contains("audio")
+    {
+        g::HEADPHONES
+    } else if n.contains("controller") || n.contains("xbox") || n.contains("dualsense") || n.contains("dualshock") || n.contains("gamepad") || n.contains("joy-con") {
+        '\u{E7FC}'
+    } else {
+        g::BLUETOOTH
+    }
+}
+
+fn draw_device_battery(f: &mut Flow, glyph: char, percent: u8, charging: Option<bool>, stale: bool, c: Palette) {
+    f.gap(8.0);
+    let low = percent <= 15 && charging != Some(true);
+    let ink = if stale {
+        c.dim
+    } else if low {
+        c.bad
+    } else {
+        c.text
+    };
+    f.icon(glyph, 15.0, ink);
+    f.gap(3.0);
+    f.sized(&smooth_core::i18n::percent(percent), "88%", 12.5, 400, if low && !stale { c.bad } else { c.dim });
+    if charging == Some(true) && !stale {
+        f.gap(2.0);
+        f.icon(g::BOLT, 11.0, c.accent);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -888,5 +937,17 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn bt_glyph_picks_matching_icon() {
+        use super::*;
+        assert_eq!(bt_glyph("MX Keys Mini"), g::KEYBOARD);
+        assert_eq!(bt_glyph("Keychron K2"), g::KEYBOARD);
+        assert_eq!(bt_glyph("MX Master 3S"), '\u{E962}');
+        assert_eq!(bt_glyph("AirPods Pro"), g::HEADPHONES);
+        assert_eq!(bt_glyph("WH-1000XM5"), g::HEADPHONES);
+        assert_eq!(bt_glyph("Xbox Wireless Controller"), '\u{E7FC}');
+        assert_eq!(bt_glyph("JBL Flip 6"), g::BLUETOOTH);
     }
 }
