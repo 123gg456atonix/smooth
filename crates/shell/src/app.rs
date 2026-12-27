@@ -72,6 +72,7 @@ pub enum Tick {
     Limits,
     Widgets,
     Mouse,
+    QuickAnim,
     Agents,
     /// Is there a new version?
     Update,
@@ -713,7 +714,7 @@ impl App {
                 }
             }
             Tick::Mouse => {
-                if self.st.cfg.bar.mouse_battery {
+                if self.st.cfg.bar.mouse_battery || self.st.cfg.bar.order.contains(&Island::Batteries) {
                     jobs::mouse(&self.link);
                     if self.st.net.bluetooth == Some(true) {
                         let _ = self.to.net.send(net::Cmd::Devices);
@@ -722,6 +723,19 @@ impl App {
                 } else {
                     self.st.devices.clear();
                     self.st.mouse_stale = false;
+                }
+            }
+            Tick::QuickAnim => {
+                let now = Instant::now();
+                let dt = self.st.quick_anim_at.map_or(1.0 / 60.0, |prev| now.saturating_duration_since(prev).as_secs_f32()).clamp(0.001, 0.05);
+                self.st.quick_anim_at = Some(now);
+                let moving = crate::views::quick::step_anim(&mut self.st, dt);
+                self.dirty |= topic::VIEW;
+                if moving {
+                    let hz = self.screens.iter().map(|s| os::util::refresh_rate(Some(&s.m.name))).max().unwrap_or(60).max(60);
+                    self.after(Tick::QuickAnim, (1000 / hz).max(6) as u64);
+                } else {
+                    self.st.quick_anim_at = None;
                 }
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
@@ -1045,7 +1059,8 @@ impl App {
                 }
             }
             Msg::Net(n) => {
-                if st.cfg.bar.mouse_battery && n.bluetooth == Some(true) && st.net.bluetooth != Some(true) {
+                let want_bt = st.cfg.bar.mouse_battery || st.cfg.bar.order.contains(&Island::Batteries);
+                if want_bt && n.bluetooth == Some(true) && st.net.bluetooth != Some(true) {
                     let _ = self.to.net.send(net::Cmd::Devices);
                 }
                 if st.net != n {
@@ -1222,7 +1237,7 @@ impl App {
                 } else if !st.devices.is_empty() {
                     st.mouse_stale = true;
                 }
-                self.dirty |= topic::CLOCK;
+                self.dirty |= topic::POWER | topic::NET | topic::CLOCK;
             }
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {

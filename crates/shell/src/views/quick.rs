@@ -51,14 +51,78 @@ fn local_cell(origin_x: f32, origin_y: f32, col: u8, row: u8, w: u8, h: u8) -> R
     rect(x, y, rw, rh)
 }
 
-/// Snap a window-space pointer position to a valid grid `(col, row)`.
+/// Snap a window-space pointer position to a valid grid `(col, row)` with magnetic snap-to-edge.
 pub fn snap_cell(surface: Rect, x: f32, y: f32, w: u8, max_rows: u8) -> (u8, u8) {
     let gx = x - (surface.x + PAD);
     let gy = y - (surface.y + PAD + EDIT_BAR_H + 10.0);
-    let col = (gx / (CELL_W + GRID_GAP)).round().clamp(0.0, QUICK_COLS.saturating_sub(w) as f32) as u8;
-    let max_row = max_rows.saturating_sub(1).min(12) as f32;
-    let row = (gy / (CELL_H + GRID_GAP)).round().clamp(0.0, max_row) as u8;
+    let grid_w = QUICK_COLS as f32 * CELL_W + (QUICK_COLS.saturating_sub(1)) as f32 * GRID_GAP;
+    let tile_w = w as f32 * CELL_W + (w.saturating_sub(1)) as f32 * GRID_GAP;
+    let rows = max_rows.clamp(1, 12);
+    let grid_h = rows as f32 * CELL_H + (rows.saturating_sub(1)) as f32 * GRID_GAP;
+    let snap = 14.0;
+
+    let col = if gx <= snap {
+        0
+    } else if gx + tile_w >= grid_w - snap {
+        QUICK_COLS.saturating_sub(w)
+    } else {
+        (gx / (CELL_W + GRID_GAP)).round().clamp(0.0, QUICK_COLS.saturating_sub(w) as f32) as u8
+    };
+    let max_row = rows.saturating_sub(1);
+    let row = if gy <= snap {
+        0
+    } else if gy + CELL_H >= grid_h - snap {
+        max_row
+    } else {
+        (gy / (CELL_H + GRID_GAP)).round().clamp(0.0, max_row as f32) as u8
+    };
     (col, row)
+}
+
+fn preview_items(st: &State) -> std::borrow::Cow<'_, [QuickItem]> {
+    if let Some(d) = st.quick_drag {
+        let mut cfg = st.cfg.quick.clone();
+        if d.resize {
+            cfg.resize_item(d.kind, d.w, d.h);
+        } else {
+            cfg.place_item(d.kind, d.col, d.row);
+        }
+        std::borrow::Cow::Owned(cfg.items)
+    } else {
+        std::borrow::Cow::Borrowed(&st.cfg.quick.items)
+    }
+}
+
+/// Advance fluid spring/ease animation for Quick Settings tiles while arranging.
+/// Returns `true` if another animation frame is needed.
+pub fn step_anim(st: &mut State, dt: f32) -> bool {
+    let oy = grid_top(st);
+    let items = preview_items(st).into_owned();
+    let k = 1.0 - (-dt * 20.0).exp();
+    let mut moving = false;
+    let alive: Vec<QuickKind> = items.iter().map(|i| i.kind).collect();
+    st.quick_anim.retain(|kind, _| alive.contains(kind));
+    for item in &items {
+        let target = local_cell(PAD, oy, item.col, item.row, item.w, item.h);
+        let t = [target.x, target.y, target.w, target.h];
+        if st.quick_drag.is_some_and(|d| d.kind == item.kind) {
+            st.quick_anim.insert(item.kind, t);
+            continue;
+        }
+        let cur = st.quick_anim.entry(item.kind).or_insert(t);
+        let mut dist = 0.0f32;
+        for j in 0..4 {
+            let delta = t[j] - cur[j];
+            dist = dist.max(delta.abs());
+            cur[j] += delta * k;
+        }
+        if dist > 0.35 {
+            moving = true;
+        } else {
+            *cur = t;
+        }
+    }
+    moving
 }
 
 /// Snap a dragged control width/height delta (in logical pixels) to its nearest supported `(w, h)`.
@@ -300,17 +364,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
         }
     }
 
-    // Live reflow preview: neighbors slide out of the way while dragging or resizing.
-    let preview_cfg = st.quick_drag.map(|d| {
-        let mut cfg = st.cfg.quick.clone();
-        if d.resize {
-            cfg.resize_item(d.kind, d.w, d.h);
-        } else {
-            cfg.place_item(d.kind, d.col, d.row);
-        }
-        cfg
-    });
-    let items = preview_cfg.as_ref().map_or(st.cfg.quick.items.as_slice(), |cfg| cfg.items.as_slice());
+    // Live reflow preview: neighbors slide smoothly out of the way while dragging or resizing.
+    let items = preview_items(st);
 
     // Drop target preview highlight while dragging or resizing.
     if let Some(d) = st.quick_drag {
@@ -320,12 +375,13 @@ fn main(ui: &mut Ui, mut a: Rect) {
         ui.p.stroke(ghost, rad, 1.8, c.accent.alpha(0.85));
     }
 
-    // Draw all resting controls first.
-    for item in items {
+    // Draw all resting controls first (at their fluid animated coordinates while editing).
+    for item in items.iter() {
         if st.quick_drag.is_some_and(|d| d.kind == item.kind) {
             continue;
         }
-        let r = local_cell(ox, oy, item.col, item.row, item.w, item.h);
+        let target = local_cell(ox, oy, item.col, item.row, item.w, item.h);
+        let r = if st.quick_edit { st.quick_anim.get(&item.kind).map_or(target, |&[ax, ay, aw, ah]| rect(ax, ay, aw, ah)) } else { target };
         if st.quick_edit {
             draw_grid_control(ui, item.kind, r, item.w, item.h, false);
         } else {
@@ -333,7 +389,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         }
     }
 
-    // Draw the dragged or resized control last (floating on top with shadow).
+    // Draw the dragged or resized control last (floating on top, snapping softly to edges).
     if let Some(d) = st.quick_drag {
         let float_r = if d.resize {
             let anchor = local_cell(ox, oy, d.col, d.row, d.w, d.h);
@@ -343,8 +399,22 @@ fn main(ui: &mut Ui, mut a: Rect) {
             rect(anchor.x, anchor.y, rw, rh)
         } else {
             let base = local_cell(ox, oy, d.col, d.row, d.w, d.h);
-            let fx = (d.lx - d.dx).clamp(PAD - 8.0, W - PAD - base.w + 8.0);
-            let fy = (d.ly - d.dy).clamp(oy - 10.0, oy + grid_h - base.h + 10.0);
+            let min_x = PAD;
+            let max_x = W - PAD - base.w;
+            let min_y = oy;
+            let max_y = oy + grid_h - base.h;
+            let mut fx = (d.lx - d.dx).clamp(min_x, max_x);
+            let mut fy = (d.ly - d.dy).clamp(min_y, max_y);
+            if fx - min_x < 6.0 {
+                fx = min_x;
+            } else if max_x - fx < 6.0 {
+                fx = max_x;
+            }
+            if fy - min_y < 6.0 {
+                fy = min_y;
+            } else if max_y - fy < 6.0 {
+                fy = max_y;
+            }
             rect(fx, fy, base.w, base.h)
         };
         let rad = item_radius(float_r, d.w, d.h);

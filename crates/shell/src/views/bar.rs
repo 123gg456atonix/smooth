@@ -114,6 +114,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Batteries => battery_entries(st).into_iter().map(|(name, _, pct, _, _)| format!("{name} {}", smooth_core::i18n::percent(pct))).collect::<Vec<_>>().join(", "),
         _ => String::new(),
     }
 }
@@ -151,6 +152,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Batteries => Some(("Device batteries".to_string(), Act::Toggle(What::Quick(if st.net.bluetooth == Some(true) { Quick::Bluetooth } else { Quick::Main })))),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
@@ -321,20 +323,6 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
                     f.gap(3.0);
                     f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
-                }
-                if st.cfg.bar.mouse_battery {
-                    let mut seen: Vec<String> = vec![];
-                    for d in &st.devices {
-                        seen.push(d.name.to_ascii_lowercase());
-                        draw_device_battery(f, device_glyph(d.kind), d.percent, d.charging, st.mouse_stale, c);
-                    }
-                    for d in &st.net.devices {
-                        let Some(pct) = d.battery else { continue };
-                        if !d.connected || seen.contains(&d.name.to_ascii_lowercase()) {
-                            continue;
-                        }
-                        draw_device_battery(f, bt_glyph(&d.name), pct, None, false, c);
-                    }
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
@@ -520,6 +508,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 None => f.text("Custom widgets", 12.5, 400, c.dim),
             }
         }
+        Island::Batteries => {
+            let entries = battery_entries(st);
+            if entries.is_empty() {
+                return;
+            }
+            f.gap(12.0);
+            for (idx, (_, glyph, pct, charging, stale)) in entries.into_iter().enumerate() {
+                if idx > 0 {
+                    f.gap(10.0);
+                }
+                draw_device_battery(f, glyph, pct, charging, stale, c);
+            }
+            f.gap(12.0);
+            return;
+        }
         Island::Wallpaper => {
             f.x = 5.0;
             f.add(74.0, |ui, r| {
@@ -557,7 +560,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         let draw = if !st.cfg.look.logo.is_empty() { st.icon(&format!("{}{}", crate::icons::FACE, st.cfg.look.logo)).map(|b| Drawn::Icon(b, 1.0)).unwrap_or(Drawn::Mark) } else { Drawn::Mark };
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        s.alt = Act::Open(What::Menu(Menu::System));
         s.pic = Some(START.into());
     });
     let tasks = st.tasks_on(ctx.monitor);
@@ -903,8 +906,24 @@ fn bt_glyph(name: &str) -> char {
     }
 }
 
+fn battery_entries(st: &State) -> Vec<(String, char, u8, Option<bool>, bool)> {
+    let mut out = vec![];
+    let mut seen: Vec<String> = vec![];
+    for d in &st.devices {
+        seen.push(d.name.to_ascii_lowercase());
+        out.push((d.name.clone(), device_glyph(d.kind), d.percent, d.charging, st.mouse_stale));
+    }
+    for d in &st.net.devices {
+        let Some(pct) = d.battery else { continue };
+        if !d.connected || seen.contains(&d.name.to_ascii_lowercase()) {
+            continue;
+        }
+        out.push((d.name.clone(), bt_glyph(&d.name), pct, None, false));
+    }
+    out
+}
+
 fn draw_device_battery(f: &mut Flow, glyph: char, percent: u8, charging: Option<bool>, stale: bool, c: Palette) {
-    f.gap(8.0);
     let low = percent <= 15 && charging != Some(true);
     let ink = if stale {
         c.dim
@@ -914,8 +933,8 @@ fn draw_device_battery(f: &mut Flow, glyph: char, percent: u8, charging: Option<
         c.text
     };
     f.icon(glyph, 15.0, ink);
-    f.gap(3.0);
-    f.sized(&smooth_core::i18n::percent(percent), "88%", 12.5, 400, if low && !stale { c.bad } else { c.dim });
+    f.gap(4.0);
+    f.sized(&smooth_core::i18n::percent(percent), "88%", 12.5, 600, if low && !stale { c.bad } else { c.text });
     if charging == Some(true) && !stale {
         f.gap(2.0);
         f.icon(g::BOLT, 11.0, c.accent);

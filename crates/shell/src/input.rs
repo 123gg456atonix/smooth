@@ -557,6 +557,7 @@ impl App {
                 if let Some(d) = self.st.quick_drag.take() {
                     if moved && d.kind == kind {
                         self.set(move |c| c.quick.place_item(d.kind, d.col, d.row));
+                        self.after(Tick::QuickAnim, 0);
                     }
                 }
                 self.dirty |= topic::VIEW;
@@ -570,6 +571,7 @@ impl App {
                         } else {
                             self.set(move |c| c.quick.cycle_size(d.kind));
                         }
+                        self.after(Tick::QuickAnim, 0);
                     }
                 }
                 self.dirty |= topic::VIEW;
@@ -710,7 +712,11 @@ impl App {
         let Some(cur) = self.st.quick_drag else { return };
         let Some(item) = self.st.cfg.quick.items.iter().find(|i| i.kind == kind) else { return };
         let (col, row) = crate::views::quick::snap_cell(sr, lx, ly, item.w, cur.start_rows);
+        let moved = (col, row) != (cur.col, cur.row);
         self.st.quick_drag = Some(QuickDrag { col, row, w: item.w, h: item.h, lx: lx - sr.x + cur.dx, ly: ly - sr.y + cur.dy, ..cur });
+        if moved {
+            self.after(Tick::QuickAnim, 0);
+        }
         self.dirty |= topic::VIEW;
     }
     fn drag_quick_resize(&mut self, n: usize, slot: Slot, kind: smooth_core::config::QuickKind, w_px: f32, h_px: f32) {
@@ -719,7 +725,11 @@ impl App {
         let Some(item) = self.st.cfg.quick.items.iter().find(|i| i.kind == kind) else { return };
         let (w, h) = crate::views::quick::snap_size(kind, w_px, h_px);
         let col = item.col.min(smooth_core::config::QUICK_COLS.saturating_sub(w));
+        let changed = (col, w, h) != (cur.col, cur.w, cur.h);
         self.st.quick_drag = Some(QuickDrag { col, row: item.row, w, h, raw_w: w_px.clamp(68.0, 360.0), raw_h: h_px.clamp(56.0, 152.0), ..cur });
+        if changed {
+            self.after(Tick::QuickAnim, 0);
+        }
         self.dirty |= topic::VIEW;
     }
 
@@ -1176,6 +1186,19 @@ impl App {
         };
         match k {
             Key::Win => toggle(self, What::Start, true),
+            Key::SystemMenu => {
+                let monitor = self.here();
+                let menu = What::Menu(Menu::System);
+                if self.shown.menu.as_ref().is_some_and(|p| p.what == menu && p.monitor == monitor) {
+                    self.close_menu();
+                    return;
+                }
+                self.close(false);
+                if let Some(bar) = self.screen(monitor).and_then(|s| s.surface(Slot::Bar(Island::Apps))) {
+                    let x = bar.page.out.spots.iter().find(|s| matches!(s.act, Act::Toggle(What::Start))).map_or(0.0, |s| s.r.cx());
+                    self.open_menu(menu, monitor, bar.rect.x + x, bar.rect.cy());
+                }
+            }
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),

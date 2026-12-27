@@ -26,6 +26,12 @@ pub struct At {
 }
 
 impl App {
+    pub fn run_dialog(&mut self) {
+        self.close(false);
+        util::thread("run", || {
+            taskbar::run_dialog();
+        });
+    }
     pub fn show_desktop(&mut self) {
         self.close(false);
         if !taskbar::toggle_desktop() {
@@ -424,6 +430,19 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::RunDialog => self.run_dialog(),
+            Act::Terminal(admin) => {
+                self.expect();
+                self.close(false);
+                util::thread("terminal", move || {
+                    let alias = std::env::var_os("LOCALAPPDATA").map(|dir| std::path::PathBuf::from(dir).join(r"Microsoft\WindowsApps\wt.exe"));
+                    if let Some(wt) = alias.filter(|p| p.exists()) {
+                        util::run(&wt.to_string_lossy(), "", admin);
+                    } else if let Ok(root) = std::env::var("SystemRoot") {
+                        util::run(&format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe"), "", admin);
+                    }
+                });
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -498,23 +517,29 @@ impl App {
             Act::QuickEdit(on) => {
                 self.st.quick_edit = on;
                 self.st.quick_drag = None;
+                self.st.quick_anim.clear();
+                self.st.quick_anim_at = None;
                 self.st.mixer = false;
                 self.dirty |= topic::VIEW;
             }
             Act::QuickMove(_) => {}
             Act::QuickResize(k) => {
                 self.set(move |c| c.quick.cycle_size(k));
+                self.after(Tick::QuickAnim, 0);
             }
             Act::QuickRemove(k) => {
                 self.set(move |c| c.quick.remove_item(k));
+                self.after(Tick::QuickAnim, 0);
             }
             Act::QuickAdd(k) => {
                 self.set(move |c| c.quick.add_item(k));
                 self.st.quick_edit = true;
+                self.after(Tick::QuickAnim, 0);
                 self.open(What::Quick(Quick::Main), self.shown.panel.as_ref().map(|p| p.monitor), None);
             }
             Act::QuickReset => {
                 self.set(|c| c.quick = smooth_core::config::QuickCfg::default());
+                self.after(Tick::QuickAnim, 0);
             }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
