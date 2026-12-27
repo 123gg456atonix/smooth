@@ -74,6 +74,7 @@ pub struct GlassStyle {
 }
 
 impl GlassStyle {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, radius: f32, blur: f32, liquid: Option<Liquid>, raw_wall: Option<Rc<Bitmap>>, dark: bool) -> Result<GlassStyle> {
         let frost_blur = (blur * scale).max(0.0);
         let reach = (radius * scale).round();
