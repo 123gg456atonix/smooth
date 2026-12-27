@@ -3,6 +3,26 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1
+
+### New
+
+- Liquid Glass material (`Material::Glass`) with D3D11 HLSL bevel refraction, RGB chromatic dispersion, directional specular light, splay sheen, adjustable border hairline, linear zero-tint frost diffusion, collapsible options, resource warning, and `games.blur_in_fullscreen` fallback/prune.
+- Backdrop blur radius (`0–24`) and shadow toggle, radius (`0–64`), and opacity (`0.0–1.0`) controls.
+- App icon press animation styles (`Bubbly`, `macOS`, `Windows`) and a custom Smooth logo picker (`look.logo`).
+- Wallpaper Engine integration with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, preview thumbnails, CLI switching, and Pause/Play + open footer.
+- Local Spotify SMTC integration with Shuffle/Repeat controls, `home.prefer_spotify`, and fallback accent colour.
+- Community PR features: synced LRCLIB lyrics (`home.lyrics`), wireless dongle mouse battery (`bar.mouse_battery`), custom JSON metric widgets (`Island::Custom`, `[[widgets]]`), search unit conversions, AI provider logos, `Detail::Accounts`, dual rings (`Ring::Dual`), `claude_keep`, and Antigravity CLI support.
+- Elevated Task Scheduler logon task autostart (`\Smooth`, with `HKCU\...\Run` fallback) and UIPI message filters for shell hooks and AppBar messages.
+
+### Better
+
+- Live cached DWM thumbnails for minimized / `Win+D` windows in both the bar hover popover and Alt+Tab.
+- App icon shown in the top-left corner of taskbar hover previews, with smooth cross-fades and animated glass tracking when switching between apps.
+- Alt+Tab previews open immediately on frame 0 with a darker backing tile and no index numbers, falling back to app icons or album art only when DWM refuses a thumbnail.
+- Elevated tray right-click focus handoff, `SPI_SETWORKAREA` loop guard, and `Win+D` desktop coverage checks.
+- Clean `GlassOptions` constructor for `GlassStyle::new` (passes strict `RUSTFLAGS=-Dwarnings` clippy checks).
+
 ## 0.6.0
 
 ### New
