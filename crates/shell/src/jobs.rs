@@ -299,11 +299,16 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
-pub fn wallpapers(link: &Link) {
+pub fn wallpapers(link: &Link, use_engine: bool) {
     let link = link.clone();
     thread("wallpapers", move || {
-        let (installed, running) = os::wallpaper_engine::status();
         let active = os::wallpaper::active_all();
+        if !use_engine {
+            let list = os::wallpaper::choices_named(120, 60);
+            link.send(Msg::Wallpapers(list, active, vec![], false, false));
+            return;
+        }
+        let (installed, running) = os::wallpaper_engine::status();
         let recent = os::wallpaper_engine::recent_projects();
         let list = if running { os::wallpaper_engine::choices(120) } else { os::wallpaper::choices_named(120, 60) };
         link.send(Msg::Wallpapers(list, active, recent, installed, running));

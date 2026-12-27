@@ -1290,8 +1290,10 @@ impl App {
                 }
             }
             Msg::WallpaperChanged => {
-                self.after(Tick::Wallpaper, 150);
-                jobs::wallpapers(&self.link);
+                if self.st.cfg.bar.wallpaper_engine {
+                    self.after(Tick::Wallpaper, 150);
+                    jobs::wallpapers(&self.link, true);
+                }
             }
             Msg::Wallpapers(v, active, recent, installed, running) => {
                 st.wallpapers = v;
@@ -1915,7 +1917,7 @@ impl App {
                 }
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
-            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -2400,6 +2402,10 @@ impl App {
         }
         if was.bar.mouse_battery != now.bar.mouse_battery {
             self.after(Tick::Mouse, 0);
+        }
+        if was.bar.wallpaper_engine != now.bar.wallpaper_engine {
+            self.st.wall_tab = WallTab::All;
+            jobs::wallpapers(&self.link, now.bar.wallpaper_engine);
         }
         if was.home.lyrics != now.home.lyrics {
             self.st.lyrics = None;

@@ -245,6 +245,8 @@ pub struct Bar {
     /// A wireless mouse's battery beside the laptop's, asked of its
     /// dongle every few minutes. Nothing is shown when no mouse answers.
     pub mouse_battery: bool,
+    /// Show Wallpaper Engine projects inside the Wallpaper menu.
+    pub wallpaper_engine: bool,
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
@@ -449,6 +451,7 @@ impl Default for Bar {
             middle_click_closes: false,
             labels: true,
             mouse_battery: true,
+            wallpaper_engine: true,
             disk: DiskShows::Free,
             pins: None,
             hidden_apps: vec![],

@@ -136,9 +136,12 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::ScreenTime => screen(ui, a),
         Island::Custom => custom(ui, a),
         Island::Wallpaper => {
-            title(ui, &mut a, tr("Wallpaper"), if st.wall_engine_running { "Wallpaper Engine" } else { "" });
-            let has_engine = st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p));
-            if has_engine && !st.wall_engine_running {
+            let show_engine = st.cfg.bar.wallpaper_engine;
+            let engine_running = show_engine && st.wall_engine_running;
+            let engine_installed = show_engine && st.wall_engine;
+            title(ui, &mut a, tr("Wallpaper"), if engine_running { "Wallpaper Engine" } else { "" });
+            let has_engine = show_engine && (st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p)));
+            if has_engine && !engine_running {
                 let tabs = [
                     ("All".to_string(), st.wall_tab == WallTab::All, Act::WallTab(WallTab::All)),
                     ("Wallpaper Engine".to_string(), st.wall_tab == WallTab::Engine, Act::WallTab(WallTab::Engine)),
@@ -151,7 +154,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
-            if st.wall_engine_running {
+            if engine_running {
                 let cols = foot.columns(2, 8.0);
                 if st.wall_paused {
                     ui.button(cols[0], Some(g::PLAY), tr("Play"), Kind::Normal, Act::WallEngine(WallCmd::Play));
@@ -159,7 +162,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     ui.button(cols[0], Some(g::PAUSE), tr("Pause"), Kind::Normal, Act::WallEngine(WallCmd::Pause));
                 }
                 ui.button(cols[1], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
-            } else if st.wall_engine {
+            } else if engine_installed {
                 let cols = foot.columns(2, 8.0);
                 ui.button(cols[0], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
                 ui.button(cols[1], None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
@@ -167,7 +170,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             }
             let items = st.shown_wallpapers();
-            if items.is_empty() && (st.wall_engine_running || st.wall_tab == WallTab::Engine) {
+            if items.is_empty() && show_engine && (engine_running || st.wall_tab == WallTab::Engine) {
                 ui.empty(a, g::PICTURE, "No Wallpaper Engine wallpapers", "Subscribe or create one in Wallpaper Engine");
             } else {
                 ui.out.body = Some((a, items.len().div_ceil(3) as f32 * 88.0));

@@ -376,7 +376,7 @@ impl App {
                     wallpaper::set_on(&p, idx);
                 });
                 self.after(Tick::Wallpaper, 400);
-                jobs::wallpapers(&self.link);
+                jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine);
             }
             Act::WallTab(t) => {
                 self.st.wall_tab = t;

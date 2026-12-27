@@ -613,6 +613,9 @@ impl State {
             .iter()
             .filter(|(p, _)| {
                 let engine = smooth_core::wallpaper_engine::is_project(p);
+                if !self.cfg.bar.wallpaper_engine {
+                    return !engine;
+                }
                 if self.wall_engine_running {
                     return engine;
                 }
