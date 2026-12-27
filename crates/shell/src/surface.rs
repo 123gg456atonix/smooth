@@ -912,7 +912,19 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, cx.ctx.monitor, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], slides: false, owed: 0, cut: None, owner: r.cx(), rect: r };
+        let mut s = Surface {
+            what: what.clone(),
+            key: views::key(cx.st, cx.ctx.monitor, what),
+            swapped: false,
+            page: Page::new(cx, &glass)?,
+            glass,
+            old: vec![],
+            slides: false,
+            owed: 0,
+            cut: None,
+            owner: r.cx(),
+            rect: r,
+        };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
@@ -994,7 +1006,11 @@ impl Surface {
     }
     /// What is still to be painted, once nothing slides any more.
     pub fn owed(&mut self) -> u32 {
-        if self.slides { 0 } else { std::mem::take(&mut self.owed) }
+        if self.slides {
+            0
+        } else {
+            std::mem::take(&mut self.owed)
+        }
     }
     /// All pages hang together like a strip of film. The next one is put at the end of it, and the whole
     /// strip moves until that one is in its place. Turning round halfway needs nothing special then.

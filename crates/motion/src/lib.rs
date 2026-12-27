@@ -520,7 +520,11 @@ mod tests {
             x.push(t0, p.unwrap(), way);
             let v: Vec<f32> = (0..1500).map(|i| x.value(t0 + Duration::from_millis(i))).collect();
             assert!(v[0].abs() < 0.01 && v[1499].abs() < 0.05);
-            if way > 0.0 { most(&v) } else { least(&v) }
+            if way > 0.0 {
+                most(&v)
+            } else {
+                least(&v)
+            }
         };
         // Drawn: 10.7 and 4.8 for an island that is 62 high. Here it is 46, whatever comes out of it.
         for high in [362.5, 500.0, 800.0] {

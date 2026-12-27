@@ -553,7 +553,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, (r.bottom() - below(st) / 2.0 - 1.7).min(r.bottom() - 4.2), w, 2.6), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite {
+                    key: format!("dot:{}", t.id),
+                    r: rect(r.cx() - w / 2.0, (r.bottom() - below(st) / 2.0 - 1.7).min(r.bottom() - 4.2), w, 2.6),
+                    draw: Drawn::Dot(col),
+                    magnify: false,
+                });
             }
         });
     }
