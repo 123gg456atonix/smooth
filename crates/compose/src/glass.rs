@@ -4,6 +4,7 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
+use crate::parts::Lens;
 use smooth_motion::{Animated, Moving, Pair, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
@@ -140,6 +141,8 @@ pub struct Glass {
     visible: Cell<bool>,
     pressed: Cell<bool>,
     lifted: Cell<f32>,
+    /// How much higher and rounder it is under the lens.
+    swells: Cell<(f32, f32)>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
@@ -148,6 +151,17 @@ pub struct Glass {
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
 const LEADS: [&HSTRING; 5] = [h!("pxl"), h!("pyl"), h!("wl"), h!("hl"), h!("rl")];
 const TRAILS: [&HSTRING; 5] = [h!("pxt"), h!("pyt"), h!("wt"), h!("ht"), h!("rt")];
+
+/// Number `i` of a shape follows its springs, and is larger by so much while the lens is at work.
+fn sum(props: &CompositionPropertySet, parts: &CompositionPropertySet, i: usize, more: Option<(&Lens, f32)>) -> Result<()> {
+    let extra = more.map_or(String::new(), |m| format!(" + l.k * {}", m.1));
+    let e = props.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("p.{} + p.{} - p.{}{extra}", NAMES[i], LEADS[i], TRAILS[i])))?;
+    e.SetReferenceParameter(h!("p"), parts)?;
+    if let Some((l, _)) = more {
+        l.bind(&e)?;
+    }
+    props.StartAnimation(NAMES[i], &e)
+}
 
 impl Glass {
     pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32)) -> Result<Glass> {
@@ -161,9 +175,7 @@ impl Glass {
             for n in [NAMES[i], LEADS[i], TRAILS[i]] {
                 parts.InsertScalar(n, 0.0)?;
             }
-            let sum = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("p.{} + p.{} - p.{}", NAMES[i], LEADS[i], TRAILS[i])))?;
-            sum.SetReferenceParameter(h!("p"), &parts)?;
-            props.StartAnimation(NAMES[i], &sum)?;
+            sum(&props, &parts, i, None)?;
         }
         let expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
             let x = c.CreateExpressionAnimationWithExpression(e)?;
@@ -241,6 +253,7 @@ impl Glass {
             visible: Cell::new(false),
             pressed: Cell::new(false),
             lifted: Cell::new(0.0),
+            swells: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
         })
@@ -351,6 +364,15 @@ impl Glass {
         x.SetReferenceParameter(h!("g"), &self.props)?;
         x.SetReferenceParameter(h!("s"), &slide.props)?;
         v.StartAnimation(h!("Offset"), &x)
+    }
+
+    /// Make room for what the lens magnifies: so much higher, away from the edge it rests on, and rounder.
+    pub fn swell(&self, lens: &Lens, by: (f32, f32)) -> Result<()> {
+        if self.swells.replace(by) == by {
+            return Ok(());
+        }
+        sum(&self.props, &self.parts, 3, Some((lens, by.0)))?;
+        sum(&self.props, &self.parts, 4, Some((lens, by.1)))
     }
 
     fn numbers(&self, s: Shape) -> [f32; 5] {

@@ -1,5 +1,6 @@
 //! The bar: the islands and the pill at rest.
 use crate::state::*;
+use crate::surface::GROWTH;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
@@ -23,6 +24,26 @@ const SHOT_H: f32 = 34.0;
 const SHOT_GAP: f32 = 6.0;
 pub const SHOT_ROUND: f32 = 10.0;
 pub const CODE_SIZE: (f32, f32) = (400.0, 196.0);
+
+/// Between an app icon and the highlight around it.
+pub const HUG: f32 = 3.0;
+/// Between the highlight of an app icon and the edge of the screen's side of the island.
+fn below(st: &State) -> f32 {
+    (H / 2.0 + 1.0 - st.cfg.bar.icon_size / 2.0 - HUG).max(2.0)
+}
+/// How much higher the island of the apps gets, so that a magnified icon has as much room above as below.
+pub fn swell(st: &State) -> Option<f32> {
+    let icon = st.cfg.bar.icon_size;
+    let top = H / 2.0 - 1.0 + icon / 2.0 - icon * GROWTH - HUG;
+    (st.cfg.bar.magnify && st.cfg.bar.swell).then(|| (below(st) - top).max(0.0))
+}
+/// What the island of the apps has beside the first and the last of them: again as much as below.
+pub fn ends(st: &State) -> f32 {
+    match swell(st) {
+        Some(_) => (below(st) + st.cfg.bar.icon_size * GROWTH / 2.0 + HUG - SLOT / 2.0).max(4.0).round(),
+        None => 5.0,
+    }
+}
 
 /// Lays things out from left to right. Without a painter it only measures.
 struct Flow<'u, 'a, 'p> {
@@ -57,13 +78,13 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = if i == Island::Pill { pill_height(st, ctx.monitor) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
-pub fn pill_height(st: &State) -> f32 {
-    match st.pill() {
+pub fn pill_height(st: &State, monitor: isize) -> f32 {
+    match st.pill(monitor) {
         Pill::Toast => 62.0,
         _ => PILL_H,
     }
@@ -71,12 +92,12 @@ pub fn pill_height(st: &State) -> f32 {
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
-    if let Some(whole) = whole(st, i) {
+    if let Some(whole) = whole(st, ctx.monitor, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
-        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
+        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
@@ -109,10 +130,10 @@ fn detail(st: &State, i: Island) -> String {
 }
 
 /// Islands that are one big button: what they are called and what they open.
-fn whole(st: &State, i: Island) -> Option<(String, Act)> {
+fn whole(st: &State, monitor: isize, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
-        Island::Pill => Some(match st.pill() {
+        Island::Pill => Some(match st.pill(monitor) {
             Pill::Toast => {
                 let t = st.toast.as_ref()?;
                 (
@@ -266,7 +287,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, ctx.monitor),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
@@ -460,12 +481,18 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
-    let icon = st.cfg.bar.icon_size;
-    f.gap(5.0);
+    let size = st.cfg.bar.icon_size;
+    let place = |r: Rect| rect(r.cx() - size / 2.0, r.cy() - size / 2.0 - 1.0, size, size);
+    let hug = |r: Rect| place(r).inset(-HUG, -HUG);
+    // The corners of an icon are about as round as this when it is large, and those of the highlight lie around them.
+    let round = 10.0 + HUG;
+    // They touch, so that the highlight glides from one to the next.
+    let spot = |r: Rect| r.center(SLOT, 34.0);
+    f.gap(ends(st));
     f.add(SLOT, |ui, r| {
-        let a = r.center(36.0, 32.0);
-        ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
-        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+        ui.out.sprites.push(Sprite { key: START.into(), r: place(r), draw: Drawn::Mark, magnify: true });
+        let s = ui.spot(spot(r), tr("Start"), round, Act::Toggle(What::Start));
+        s.hug = Some((hug(r), true));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
@@ -477,18 +504,18 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let s = ui.spot(spot(r), &format!("{name}{open}"), round, Act::App(t.id.clone()));
+            s.hug = Some((hug(r), true));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
-            let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };
-            ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
+            ui.out.sprites.push(Sprite { key: t.id.clone(), r: place(r), draw, magnify: true });
             if !t.windows.is_empty() {
                 let w = if on {
                     16.0
@@ -504,7 +531,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, (r.bottom() - below(st) / 2.0 - 1.7).min(r.bottom() - 4.2), w, 2.6), draw: Drawn::Dot(col), magnify: false });
             }
         });
     }
@@ -512,10 +539,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         f.add(SLOT, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            ui.spot(spot(r), tr("More apps"), round, Act::Toggle(What::Widget(Island::Apps))).hug = Some((hug(r), false));
         });
     }
-    f.gap(5.0);
+    f.gap(ends(st));
 }
 
 /// What an agent is up to.
@@ -554,9 +581,9 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-fn pill(f: &mut Flow, st: &State) {
+fn pill(f: &mut Flow, st: &State, monitor: isize) {
     let c = f.c;
-    match st.pill() {
+    match st.pill(monitor) {
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
@@ -782,11 +809,29 @@ pub fn code(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_magnified_icon_has_the_same_room_on_every_side() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let (icon, up) = (st.cfg.bar.icon_size, swell(&st).unwrap());
+        // It stands on its lower edge, and the highlight around it grows with it.
+        let foot = H / 2.0 - 1.0 + icon / 2.0;
+        let (below, above) = (H - foot - HUG, foot - icon * GROWTH - HUG + up);
+        let beside = ends(&st) + SLOT / 2.0 - icon * GROWTH / 2.0 - HUG;
+        assert!((below - above).abs() < 0.01 && (below - beside).abs() <= 0.5, "{below} {above} {beside}");
+        for size in 16..=32 {
+            st.cfg.bar.icon_size = size as f32;
+            assert!(swell(&st).unwrap() >= 0.0 && ends(&st) >= 4.0);
+        }
+        st.cfg.bar.swell = false;
+        assert_eq!((swell(&st), ends(&st)), (None, 5.0));
+    }
+    #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
-        assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
+        assert!(matches!(whole(&st, 0, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
     }
 
     #[test]

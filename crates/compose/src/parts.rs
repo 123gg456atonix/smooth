@@ -43,7 +43,11 @@ pub struct Frame {
     shape: CompositionSpriteShape,
     line: f32,
     at: Cell<Option<Rect>>,
+    /// Holds its place while a lens decides how much larger it is drawn.
+    base: Option<CompositionPropertySet>,
 }
+const PLACE: [&HSTRING; 4] = [h!("Offset.X"), h!("Offset.Y"), h!("Size.X"), h!("Size.Y")];
+const BASE: [&HSTRING; 4] = [h!("x"), h!("y"), h!("w"), h!("h")];
 
 impl Frame {
     /// `line`: thickness of the outline; 0 for a filled highlight.
@@ -58,9 +62,42 @@ impl Frame {
             shape.SetStrokeThickness(line)?;
         }
         visual.Shapes()?.Append(&shape)?;
-        let f = Frame { visual, geo, shape, line, at: Cell::new(None) };
+        let f = Frame { visual, geo, shape, line, at: Cell::new(None), base: None };
         f.color(gfx, col)?;
         Ok(f)
+    }
+    /// From now on it grows with what is in it, `pad` away from that on every side. It stands on its lower
+    /// edge if `up`, or hangs from the upper one, and may get `room` larger than its area.
+    pub fn magnified(mut self, lens: &Lens, pad: f32, up: bool, room: f32) -> Result<Frame> {
+        let c = self.visual.Compositor()?;
+        let base = c.CreatePropertySet()?;
+        for n in BASE.iter().chain(&[h!("m")]) {
+            base.InsertScalar(n, 0.0)?;
+        }
+        base.InsertScalar(h!("r"), 1.0)?;
+        let area = self.visual.Size()?;
+        self.visual.SetOffset(v3(0.0, -room))?;
+        self.visual.SetSize(v2(area.X, area.Y + room * 2.0))?;
+        let more = Lens::growth("(g.x + g.w / 2)", "g.r", "g.m");
+        let up = up as u8;
+        for (name, e) in [
+            (h!("Offset"), format!("Vector2(g.x - (g.w - {pad} * 2) * {more} / 2, g.y + {room} - {up} * (g.h - {pad} * 2) * {more})")),
+            (h!("Size"), format!("Vector2(g.w + (g.w - {pad} * 2) * {more}, g.h + (g.h - {pad} * 2) * {more})")),
+        ] {
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+            e.SetReferenceParameter(h!("g"), &base)?;
+            lens.bind(&e)?;
+            self.geo.StartAnimation(name, &e)?;
+        }
+        self.base = Some(base);
+        Ok(self)
+    }
+    /// What it lies around grows up to `max` times from now on.
+    pub fn reach(&self, r: f32, max: f32) -> Result<()> {
+        match &self.base {
+            Some(b) => b.InsertScalar(h!("r"), r).and_then(|_| b.InsertScalar(h!("m"), max - 1.0)),
+            None => Ok(()),
+        }
     }
     pub fn color(&self, gfx: &Gfx, col: Color) -> Result<()> {
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;
@@ -86,9 +123,12 @@ impl Frame {
         match on.filter(|_| was.is_some()) {
             Some(k) => self.shape_to(a, k)?,
             None => {
-                self.geo.SetOffset(v2(a.x, a.y))?;
-                self.geo.SetSize(v2(a.w, a.h))?;
-                Self::parts(a).into_iter().try_for_each(|(n, v)| put(&self.geo, n, v))?;
+                if self.base.is_none() {
+                    self.geo.SetOffset(v2(a.x, a.y))?;
+                    self.geo.SetSize(v2(a.w, a.h))?;
+                }
+                let (o, parts) = self.parts(a)?;
+                parts.into_iter().try_for_each(|(n, v)| put(&o, n, v))?;
             }
         }
         if was.is_none() {
@@ -97,10 +137,16 @@ impl Frame {
         Ok(())
     }
     fn shape_to(&self, a: Rect, on: Spring) -> Result<()> {
-        Self::parts(a).into_iter().try_for_each(|(n, v)| go(&self.geo, n, None, v, Some(on), Duration::ZERO))
+        let (o, parts) = self.parts(a)?;
+        parts.into_iter().try_for_each(|(n, v)| go(&o, n, None, v, Some(on), Duration::ZERO))
     }
-    fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
-        [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
+    /// What holds the four numbers of its place, and their names there.
+    fn parts(&self, a: Rect) -> Result<(CompositionObject, [(&'static HSTRING, f32); 4])> {
+        let (o, n) = match &self.base {
+            Some(b) => (b.cast()?, BASE),
+            None => (self.geo.cast()?, PLACE),
+        };
+        Ok((o, [(n[0], a.x), (n[1], a.y), (n[2], a.w), (n[3], a.h)]))
     }
     /// Draw in by `by` under a finger, and out again with 0.
     pub fn squeeze(&self, by: f32, on: Option<Spring>) -> Result<()> {
@@ -292,12 +338,22 @@ impl Lens {
     /// Let a visual centred at `x` (in the lens' coordinates) grow up to `max` times.
     pub fn attach(&self, v: &Visual, reach: f32, max: f32) -> Result<()> {
         let c = v.Compositor()?;
-        let near = "Max(0, 1 - Abs(this.Target.Offset.X + this.Target.Size.X / 2 - l.x) / r)";
-        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1)")))?;
-        e.SetReferenceParameter(h!("l"), &self.props)?;
+        let more = Lens::growth("(this.Target.Offset.X + this.Target.Size.X / 2)", "r", "m");
+        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(1 + {more}, 1 + {more}, 1)")))?;
         e.SetScalarParameter(h!("r"), reach)?;
         e.SetScalarParameter(h!("m"), max - 1.0)?;
+        self.bind(&e)?;
         v.StartAnimation(h!("Scale"), &e)
+    }
+    /// How much larger something with its middle at `x` gets, as a formula. In it `l` is the lens, which
+    /// reaches as far as `r` and adds at most `m`.
+    fn growth(x: &str, r: &str, m: &str) -> String {
+        let near = format!("Max(0, 1 - Abs({x} - l.x) / {r})");
+        format!("(l.k * {m} * {near} * {near} * (3 - 2 * {near}))")
+    }
+    /// Let `l` in a formula be this lens.
+    pub(crate) fn bind(&self, e: &ExpressionAnimation) -> Result<()> {
+        e.SetReferenceParameter(h!("l"), &self.props)
     }
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)
