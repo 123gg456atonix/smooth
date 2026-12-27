@@ -1829,6 +1829,7 @@ impl App {
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
                 self.st.notes = v;
+                self.hush_shots();
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));

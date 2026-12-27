@@ -483,7 +483,7 @@ impl App {
             self.close(true);
         }
     }
-    fn dismiss(&mut self, id: u32) {
+    pub fn dismiss(&mut self, id: u32) {
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);

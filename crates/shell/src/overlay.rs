@@ -64,7 +64,9 @@ fn comes_from(old: &What, new: &What, places: &[(Island, Rect)]) -> f32 {
     match (old, new) {
         (_, What::Start) => start,
         (What::Start, _) => -start,
-        (_, What::Home | What::Quick(Quick::Main)) => -1.0,
+        // The weather lies left of the switches.
+        (What::Weather, _) => 1.0,
+        (_, What::Home | What::Weather | What::Quick(Quick::Main)) => -1.0,
         _ => 1.0,
     }
 }
@@ -73,7 +75,9 @@ fn comes_from(old: &What, new: &What, places: &[(Island, Rect)]) -> f32 {
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
-        What::Quick(_) => Some(Island::Status),
+        What::Quick(_) | What::Weather => Some(Island::Status),
+        // The apps that found no room stay next to those that did.
+        What::Widget(i) if *i != Island::Apps => Some(*i),
         _ => None,
     }
 }
@@ -1050,8 +1054,14 @@ mod tests {
             for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
-            assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
-            assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
+            for what in [What::Quick(Quick::Main), What::Weather] {
+                assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Status));
+            }
+            assert_eq!(grows_from(&st, &What::Widget(Island::Github)), (!floating).then_some(Island::Github));
+            // These belong to icons, which have to stay in sight.
+            for what in [What::Widget(Island::Apps), What::Windows("a".into())] {
+                assert_eq!(grows_from(&st, &what), None);
+            }
         }
     }
     #[test]
