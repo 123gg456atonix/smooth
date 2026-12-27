@@ -328,6 +328,11 @@ pub struct Growth {
     pub shift: f32,
 }
 impl Growth {
+    /// The same as the formula, for something `far` from the pointer.
+    pub fn of(&self, far: f32) -> f32 {
+        let near = (1.0 - far.abs() / self.reach).max(0.0);
+        self.all + self.more * near * near * (3.0 - 2.0 * near)
+    }
     /// What is added to something with its middle at `x`, as a formula in which `l` is the lens.
     fn at(&self, x: &str) -> String {
         let Growth { all, more, reach, .. } = self;

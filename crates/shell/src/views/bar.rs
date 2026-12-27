@@ -33,10 +33,17 @@ fn below(st: &State) -> f32 {
 }
 /// How much all app icons grow while the pointer is over their island, and the one under it on top of that.
 const ALL: f32 = 0.2;
-const MORE: f32 = 0.15;
+const MORE: f32 = 0.35;
+/// How far from the pointer that begins. The neighbours only get a little of it.
+const REACH: f32 = 60.0;
+/// Large icons grow less, or two of them would overlap. They are closest with the pointer between them.
+fn more(st: &State) -> f32 {
+    let between = Growth { all: 0.0, more: 1.0, reach: REACH, shift: 0.0 }.of(SLOT / 2.0);
+    ((SLOT / st.cfg.bar.icon_size - 1.0 - ALL) / between).clamp(0.0, MORE)
+}
 /// The size of the highlight around the largest icon.
 fn largest(st: &State) -> f32 {
-    st.cfg.bar.icon_size * (1.0 + ALL + MORE) + HUG * 2.0
+    st.cfg.bar.icon_size * (1.0 + ALL + more(st)) + HUG * 2.0
 }
 /// How much higher the island of the apps gets, so that the largest icon has as much room above as below.
 pub fn swell(st: &State) -> Option<f32> {
@@ -49,8 +56,8 @@ pub fn down(st: &State) -> f32 {
 /// What happens to the app icons meanwhile, at a scale of `k`. They grow around their middle. When
 /// their island does too, the row moves so far that the largest one keeps its distance to the lower edge.
 pub fn growth(st: &State, k: f32) -> Growth {
-    let rise = swell(st).map_or(0.0, |_| st.cfg.bar.icon_size * (ALL + MORE) / 2.0);
-    Growth { all: ALL, more: MORE, reach: 92.0 * k, shift: (down(st) - rise) * k }
+    let rise = swell(st).map_or(0.0, |_| st.cfg.bar.icon_size * (ALL + more(st)) / 2.0);
+    Growth { all: ALL, more: more(st), reach: REACH * k, shift: (down(st) - rise) * k }
 }
 /// What the island of the apps has beside the first and the last of them: again as much as below.
 pub fn ends(st: &State) -> f32 {
@@ -828,8 +835,8 @@ mod tests {
         use super::*;
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        let (icon, up) = (st.cfg.bar.icon_size, swell(&st).unwrap());
-        let half = icon * (1.0 + ALL + MORE) / 2.0 + HUG;
+        let up = swell(&st).unwrap();
+        let half = largest(&st) / 2.0;
         let beside = ends(&st) + SLOT / 2.0 - half;
         // It grows around its middle, which moves. At the top of the screen the island grows down instead of up.
         for edge in [Edge::Bottom, Edge::Top] {
@@ -842,6 +849,12 @@ mod tests {
         for size in 16..=32 {
             st.cfg.bar.icon_size = size as f32;
             assert!(swell(&st).unwrap() >= 0.0 && ends(&st) >= 4.0);
+            // Next to each other, also when the pointer is between them.
+            let g = growth(&st, 1.0);
+            for x in [0.0, 7.0, 14.0, 21.0] {
+                let both = st.cfg.bar.icon_size * (2.0 + g.of(x) + g.of(SLOT - x)) / 2.0;
+                assert!(both <= SLOT + 0.01, "{size} at {x}: {both}");
+            }
         }
         st.cfg.bar.swell = false;
         assert_eq!((swell(&st), ends(&st), growth(&st, 1.0).shift), (None, 5.0, 0.0));
