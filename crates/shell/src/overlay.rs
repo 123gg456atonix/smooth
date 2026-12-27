@@ -57,7 +57,8 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
         What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
-        What::Quick(_) => Some(Island::Status),
+        What::Quick(_) | What::Weather => Some(Island::Status),
+        What::Widget(i) if *i != Island::Apps => Some(*i),
         _ => None,
     }
 }
@@ -1171,7 +1172,9 @@ mod tests {
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
-            assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
+            assert_eq!(grows_from(&st, &What::Weather), (!floating).then_some(Island::Status));
+            assert_eq!(grows_from(&st, &What::Widget(Island::Github)), (!floating).then_some(Island::Github));
+            assert_eq!(grows_from(&st, &What::Widget(Island::Apps)), None);
         }
     }
     #[test]

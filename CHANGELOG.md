@@ -3,23 +3,29 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
-## 0.6.1
+## 0.6.0-fork.3
 
 ### New
 
 - Liquid Glass material (`Material::Glass`) with D3D11 HLSL bevel refraction, RGB chromatic dispersion, directional specular light, splay sheen, adjustable border hairline, linear zero-tint frost diffusion, collapsible options, resource warning, and `games.blur_in_fullscreen` fallback/prune.
 - Backdrop blur radius (`0–24`) and shadow toggle, radius (`0–64`), and opacity (`0.0–1.0`) controls.
 - App icon press animation styles (`Bubbly`, `macOS`, `Windows`) and a custom Smooth logo picker (`look.logo`).
-- Wallpaper Engine integration with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, preview thumbnails, CLI switching, and Pause/Play + open footer.
+- Wallpaper Engine integration with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, preview thumbnails, CLI switching, Pause/Play + open footer, and a toggle under **Settings → Bar → Islands**.
 - Local Spotify SMTC integration with Shuffle/Repeat controls, `home.prefer_spotify`, and fallback accent colour.
-- Community PR features: synced LRCLIB lyrics (`home.lyrics`), wireless dongle mouse battery (`bar.mouse_battery`), custom JSON metric widgets (`Island::Custom`, `[[widgets]]`), search unit conversions, AI provider logos, `Detail::Accounts`, dual rings (`Ring::Dual`), `claude_keep`, and Antigravity CLI support.
+- Dedicated toggleable **Device batteries** island and popover panel (PR #808) with BatteryHub snapshot/CLI support and identity-matched Windows Bluetooth battery readings, refreshed every 30 seconds.
+- **Win+X** and right-click Start system tools menu (PR #1091) with Terminal / Terminal (Admin), Task Manager, Device Manager, Event Viewer, Disk/Computer Management, Run, Settings, Power, and Show desktop.
+- Community PR features: synced LRCLIB lyrics (`home.lyrics`), custom JSON metric widgets (`Island::Custom`, `[[widgets]]`), search unit conversions, AI provider logos, `Detail::Accounts`, dual rings (`Ring::Dual`), `claude_keep`, and Antigravity CLI support.
 - Elevated Task Scheduler logon task autostart (`\Smooth`, with `HKCU\...\Run` fallback) and UIPI message filters for shell hooks and AppBar messages.
 
 ### Better
 
+- All widget islands (`Memory`, `CPU`, `Disk`, `Network`, `AI limits`, `GitHub`, `Screen time`, `Wallpaper`, `Custom widgets`, `Device batteries`) and `Weather` now morph smoothly open and closed out of their own bar pills like Home, Start, and Quick Settings.
 - Live cached DWM thumbnails for minimized / `Win+D` windows in both the bar hover popover and Alt+Tab.
 - App icon shown in the top-left corner of taskbar hover previews, with smooth cross-fades and animated glass tracking when switching between apps.
-- Alt+Tab previews open immediately on frame 0 with a darker backing tile and no index numbers, falling back to app icons or album art only when DWM refuses a thumbnail.
+- Alt+Tab after `Win+D` or minimizing an app now selects the top recent window instead of skipping to the second app, and removes the leftover backing border rectangle around loaded previews.
+- Fixed pinned app tooltips showing stale wallpaper behind them in live Liquid Glass mode (`Overlay::update_glass` / `update_liquid` now update tooltips and `style.raw_wall`).
+- Fixed pinned app tooltip clearance and smooth glide between adjacent icons.
+- Centered **Device batteries** island icons and labels symmetrically with clean spacing.
 - Elevated tray right-click focus handoff, `SPI_SETWORKAREA` loop guard, and `Win+D` desktop coverage checks.
 - Clean `GlassOptions` constructor for `GlassStyle::new` (passes strict `RUSTFLAGS=-Dwarnings` clippy checks).
 
