@@ -212,6 +212,14 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
 The film and the banner above are code too: see [`film`](film).
 
+## Additional features in this branch
+
+- **Liquid Glass & backdrop controls:** D3D11 HLSL Liquid Glass material (`Material::Glass`) with `MagCapture` live background refraction, bevel refraction, chromatic dispersion, directional specular light, splay sheen, border hairline, linear zero-tint frost diffusion, collapsible options, resource warning menu, and `games.blur_in_fullscreen` auto-fallback/prune. Blur mode includes a `0–24` blur radius slider, and both modes support shadow toggle, radius (`0–64`), and opacity (`0.0–1.0`). Configured through `GlassOptions` in `smooth-compose`.
+- **Press styles & custom logo:** App icon press animation styles (`Bubbly`, `macOS`, `Windows`) and a custom logo image picker (`look.logo`) replacing the built-in mark on the Start button and Welcome/Settings views.
+- **Wallpaper Engine & Spotify SMTC:** Lists Wallpaper Engine projects with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, CLI switching, and Pause/Play + open footer. Adds Spotify shuffle/repeat controls, `home.prefer_spotify`, and fallback accent colour.
+- **Community PR integrations:** Includes **#11** (synced LRCLIB lyrics via `home.lyrics`, wireless dongle mouse battery via `bar.mouse_battery`, custom JSON metric widgets via `Island::Custom` / `[[widgets]]`, search unit conversions) and **#119** (AI provider logos, `Detail::Accounts`, `Ring::{Single, Dual, Off}`, `ai.{logos, names, numbers, antigravity}`, `claude_keep`, and Antigravity CLI support). **#52** and **#75** are already in `v0.6.0`.
+- **Autostart, tray & window fixes:** Elevated Task Scheduler logon task (`\Smooth`, `HKCU\...\Run` fallback), UIPI message filters and elevated tray right-click handoff, `SPI_SETWORKAREA` loop guard, `Win+D` desktop coverage checks, and the bar/Alt+Tab preview fixes above.
+
 ## Licence
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
