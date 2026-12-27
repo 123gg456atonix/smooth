@@ -147,6 +147,8 @@ pub struct Overlay {
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     thumbs_for: Vec<(isize, Rect)>,
+    /// Smooth fade-in `(start, delay, duration)` when switching between app previews.
+    thumbs_fade: Option<(Instant, Duration, Duration)>,
     strip: Option<Strip>,
     strip_at: Option<Instant>,
     pub bar: Vec<(Island, Surface)>,
@@ -216,6 +218,7 @@ impl Overlay {
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             thumbs_for: vec![],
+            thumbs_fade: None,
             strip: None,
             strip_at: None,
             bar: vec![],
@@ -554,8 +557,9 @@ impl Overlay {
         if self.cargo.is_some() {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            self.thumbs_fade = None;
+            let (list, _) = self.wanted_pictures_at(Instant::now());
+            self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
         }
 
         let k = self.scale;
@@ -611,25 +615,54 @@ impl Overlay {
             self.recover_thumbs();
         }
     }
-    /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand. They
-    /// cannot travel with it: they go when it sets out, and come when it is there.
+    /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand.
     fn pictures(&mut self, motion: Motion) {
-        let list = self.wanted_pictures();
         let now = Instant::now();
-        let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
+        let (list, _) = self.wanted_pictures_at(now);
         let is_switcher = self.sheet.as_ref().is_some_and(|s| s.what == What::Switcher);
-        let delay = if is_switcher {
-            Duration::ZERO
-        } else if self.sheet.is_some() {
-            motion.content_out() / 2
-        } else {
-            motion.popover().max(there)
-        };
+        if list.is_empty() {
+            self.thumbs.clear();
+            self.thumbs_at = None;
+            self.thumbs_for.clear();
+            self.thumbs_fade = None;
+            return;
+        }
+        if is_switcher {
+            // Show Alt+Tab DWM previews immediately so empty tiles never flash wallpaper.
+            self.thumbs_at = None;
+            self.thumbs_for.clear();
+            self.thumbs_fade = None;
+            self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
+            return;
+        }
+        if !self.thumbs.is_empty() && !self.thumbs.sources_match(&list) {
+            self.thumbs_at = None;
+            self.thumbs_for.clear();
+            let (delay, fade) = (motion.content_out().mul_f32(0.5), motion.content_in());
+            if fade.is_zero() {
+                self.thumbs_fade = None;
+                self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
+            } else {
+                self.thumbs_fade = Some((now, delay, fade));
+                self.thumbs.show_opacity(&list, 9.0 * self.scale, 0.0);
+            }
+            return;
+        }
+        if !self.thumbs.is_empty() {
+            self.thumbs_at = None;
+            self.thumbs_for.clear();
+            let alpha = self.thumb_alpha(now);
+            self.thumbs.show_opacity(&list, 9.0 * self.scale, alpha);
+            return;
+        }
+        let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
+        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
                 self.thumbs_at = None;
                 self.thumbs_for.clear();
+                self.thumbs_fade = None;
             }
             ThumbPlan::Shown => {
                 self.thumbs_at = None;
@@ -637,18 +670,48 @@ impl Overlay {
             }
             ThumbPlan::Keep => {}
             ThumbPlan::Wait(at) => {
-                if !self.thumbs.any(&list) {
-                    // The windows of another app, whose panel this was a moment ago.
-                    self.thumbs.clear();
-                }
                 self.thumbs_for = list;
                 self.thumbs_at = Some(at);
             }
         }
     }
+    fn thumb_alpha(&self, now: Instant) -> f32 {
+        let Some((start, delay, dur)) = self.thumbs_fade else { return 1.0 };
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed <= delay {
+            return 0.0;
+        }
+        if dur.is_zero() {
+            return 1.0;
+        }
+        let t = ((elapsed - delay).as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
+        self.wanted_pictures_at(Instant::now()).0
+    }
+    /// Thumbnail destinations in pixels at `now`, following the live animated glass shape.
+    fn wanted_pictures_at(&self, now: Instant) -> (Vec<(isize, Rect)>, bool) {
         let k = self.scale;
-        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
+        let mut out = vec![];
+        let mut moving = false;
+        for s in [&self.sheet, &self.pop, &self.cargo].into_iter().flatten() {
+            if s.page.out.thumbs.is_empty() {
+                continue;
+            }
+            let (ox, oy) = if !s.glass.settled(now) {
+                moving = true;
+                let cur = s.glass.shape(now);
+                let (ax, ay) = s.glass.anchor();
+                (cur.rect.x + cur.rect.w * ax - s.page.size.w * ax, cur.rect.y + cur.rect.h * ay - s.page.size.h * ay)
+            } else {
+                (s.rect.x * k, s.rect.y * k)
+            };
+            for (h, r) in &s.page.out.thumbs {
+                out.push((*h, rect((r.x * k + ox).round(), (r.y * k + oy).round(), (r.w * k).round(), (r.h * k).round())));
+            }
+        }
+        (out, moving)
     }
 
     /// Take clicks exactly where there is glass.
@@ -962,11 +1025,25 @@ impl Overlay {
             }
             keep
         });
+        let (list, moving) = self.wanted_pictures_at(now);
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            if !list.is_empty() {
+                self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
+            }
+            if moving {
+                soon(Some(now + Duration::from_millis(16)));
+            }
+        } else if self.thumbs_at.is_none() && !list.is_empty() && (moving || self.thumbs_fade.is_some()) {
+            let alpha = self.thumb_alpha(now);
+            self.thumbs.show_opacity(&list, 9.0 * self.scale, alpha);
+            if self.thumbs_fade.is_some_and(|(start, delay, dur)| now.saturating_duration_since(start) >= delay + dur) {
+                self.thumbs_fade = None;
+            }
+            if moving || self.thumbs_fade.is_some() {
+                soon(Some(now + Duration::from_millis(16)));
+            }
         }
         soon(self.thumbs_at);
         let panels = &self.panels;
@@ -1003,6 +1080,10 @@ impl Overlay {
         } else if !self.kept_off {
             win::raise(self.input);
         }
+    }
+    /// Source windows for which DWM could not provide a thumbnail on this screen.
+    pub fn failed_thumbs(&self) -> &[isize] {
+        self.thumbs.failed()
     }
 }
 

@@ -448,10 +448,16 @@ impl App {
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
+        let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
+            failed.extend(s.failed_thumbs().iter().copied());
+        }
+        if *self.st.thumb_failed.borrow() != failed {
+            *self.st.thumb_failed.borrow_mut() = failed;
+            self.dirty |= topic::VIEW;
         }
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
@@ -460,6 +466,14 @@ impl App {
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
+        }
+        let mut missing = std::collections::HashSet::new();
+        for s in &self.screens {
+            missing.extend(s.failed_thumbs().iter().copied());
+        }
+        if *self.st.thumb_failed.borrow() != missing {
+            *self.st.thumb_failed.borrow_mut() = missing;
+            self.dirty |= topic::VIEW;
         }
         // The graphics device can be taken away at any time: a driver update, a crash, sleep.
         if failed && self.gfx.recover() {
