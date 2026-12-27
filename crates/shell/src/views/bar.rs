@@ -548,15 +548,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Batteries => {
+            f.x = 0.0;
             let devices = st.device_batteries();
-            let Some(last) = devices.last() else {
-                f.icon(g::BATTERY[0], 17.0, c.dim);
-                f.gap(10.0);
+            if devices.is_empty() {
+                f.add(H, |ui, r| ui.p.icon(g::BATTERY[0], r, 17.0, c.dim));
                 return;
-            };
-            // Balance the extra space after the last text or charging glyph.
-            let inset = if last.charging { 2.0 } else { 1.0 };
-            f.gap(inset);
+            }
+            const PAD: f32 = 13.0;
+            f.gap(PAD);
             for (i, d) in devices.iter().enumerate() {
                 if i > 0 {
                     f.gap(12.0);
@@ -568,18 +567,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 } else {
                     c.text
                 };
-                f.icon(device_battery_glyph(d), 17.0, col);
+                f.add(16.0, |ui, r| ui.p.icon(device_battery_glyph(d), r, 16.0, col));
                 let level = device_battery_text(d);
                 if !level.is_empty() {
                     f.gap(4.0);
-                    f.text(&level, 13.0, 600, col);
+                    let w = f.sh.measure(&level, 13.0, 600, None).0.ceil();
+                    f.add(w, |ui, r| ui.text(&level, r, 13.0, 600, col));
                 }
                 if d.charging {
                     f.gap(2.0);
-                    f.icon(g::BOLT, 11.0, c.accent);
+                    f.add(11.0, |ui, r| ui.p.icon(g::BOLT, r, 11.0, c.accent));
                 }
             }
-            f.gap(10.0 - inset);
+            f.gap(PAD);
             return;
         }
         Island::Wallpaper => {
