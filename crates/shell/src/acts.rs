@@ -303,6 +303,21 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
             }
+            Act::AirplaneMode(on) => {
+                let radio_on = !on;
+                if self.st.net.wifi.is_some() {
+                    self.st.net.wifi = Some(radio_on);
+                    let _ = self.to.net.send(net::Cmd::WifiPower(radio_on));
+                    if radio_on {
+                        self.after(Tick::Rescan, 0);
+                    }
+                }
+                if self.st.net.bluetooth.is_some() {
+                    self.st.net.bluetooth = Some(radio_on);
+                    let _ = self.to.net.send(net::Cmd::BluetoothPower(radio_on));
+                }
+                self.dirty |= topic::NET;
+            }
             Act::Connect(ssid, ask) => {
                 if ask {
                     self.st.drafts.insert(Field::WifiPassword, TextBox::default());

@@ -9,12 +9,12 @@ use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
 use std::rc::Rc;
 
-const W: f32 = 360.0;
-const PAD: f32 = 18.0;
+const W: f32 = 384.0;
+const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
-const GRID_GAP: f32 = 12.0;
+const GRID_GAP: f32 = 8.0;
 const CELL_W: f32 = (W - PAD * 2.0 - GRID_GAP * (QUICK_COLS as f32 - 1.0)) / QUICK_COLS as f32;
-const CELL_H: f32 = CELL_W;
+const CELL_H: f32 = 62.0;
 const EDIT_BAR_H: f32 = 34.0;
 
 fn grid_top(st: &State) -> f32 {
@@ -25,10 +25,11 @@ fn grid_top(st: &State) -> f32 {
     }
 }
 
-fn item_radius(r: Rect, w: u8, h: u8) -> f32 {
+fn item_radius(_r: Rect, w: u8, h: u8) -> f32 {
     match (w, h) {
-        (2, 2) => 30.0,
-        _ => r.w.min(r.h) / 2.0,
+        (1, 1) => 15.0,
+        (2, 2) => 18.0,
+        _ => 17.0,
     }
 }
 
@@ -198,23 +199,21 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
 #[allow(clippy::too_many_arguments)]
 fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Act, more: Option<Act>, interactive: bool) {
     let c = ui.c;
-    let rad = r.h / 2.0;
-    ui.p.fill(r, rad, if on { c.accent.alpha(0.28) } else { c.card });
-    ui.p.stroke(r, rad, 1.0, Color::WHITE.alpha(if c.dark { 0.12 } else { 0.34 }));
+    ui.p.fill(r, 17.0, if on { c.accent.alpha(0.24) } else { c.card });
     if interactive {
-        let s = ui.spot(r, &format!("{title}: {sub}"), rad, act);
+        let s = ui.spot(r, &format!("{title}: {sub}"), 17.0, act);
         s.role = Role::Toggle(on);
     }
-    let mut a = r.inset(12.0, 0.0);
-    let i = a.cut_left(46.0).center(46.0, 46.0);
-    ui.p.circle(i.cx(), i.cy(), 23.0, if on { c.accent } else { c.track });
-    ui.p.icon(glyph, i, 19.0, if on { c.on_accent } else { c.text });
+    let mut a = r.inset(11.0, 0.0);
+    let i = a.cut_left(36.0).center(36.0, 36.0);
+    ui.p.circle(i.cx(), i.cy(), 18.0, if on { c.accent } else { c.track });
+    ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     a.cut_left(10.0);
     if let Some(m) = more {
         let b = a.cut_right(22.0);
         ui.p.icon(g::RIGHT, b, 11.0, c.dim);
         if interactive {
-            ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), rad, m);
+            ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &format!("{title}: {}", tr("more")), 17.0, m);
         }
     }
     ui.text(title, rect(a.x, a.cy() - 18.0, a.w, 18.0), 13.0, 600, c.text);
@@ -224,13 +223,11 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
 fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act, interactive: bool) {
     let c = ui.c;
     let lit = on == Some(true);
-    let rad = r.w.min(r.h) / 2.0;
-    ui.p.fill(r, rad, if lit { Color::WHITE.alpha(0.92) } else { c.card });
-    ui.p.stroke(r, rad, 1.0, Color::WHITE.alpha(if c.dark { 0.14 } else { 0.36 }));
-    ui.p.icon(glyph, r, 23.0, if lit { c.accent } else { c.text });
+    ui.p.fill(r, 15.0, if lit { c.accent } else { c.card });
+    ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 24.0), 17.0, if lit { c.on_accent } else { c.text });
+    ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.8, 400, if lit { c.on_accent } else { c.dim });
     if interactive {
-        let s = ui.spot(r, label, rad, act);
-        s.tip = Some(label.into());
+        let s = ui.spot(r, label, 15.0, act);
         if let Some(v) = on {
             s.role = Role::Toggle(v);
         }
@@ -239,19 +236,17 @@ fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: 
 
 fn large_card(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act: Option<Act>) {
     let c = ui.c;
-    let rad = 30.0;
-    ui.p.fill(r, rad, if on { c.accent.alpha(0.28) } else { c.card });
-    ui.p.stroke(r, rad, 1.0, Color::WHITE.alpha(if c.dark { 0.14 } else { 0.36 }));
+    ui.p.fill(r, 18.0, if on { c.accent.alpha(0.24) } else { c.card });
     if let Some(act) = act {
-        let s = ui.spot(r, title, rad, act);
+        let s = ui.spot(r, title, 18.0, act);
         s.role = Role::Toggle(on);
     }
-    let ic = rect(r.x + 16.0, r.y + 16.0, 52.0, 52.0);
-    ui.p.circle(ic.cx(), ic.cy(), 26.0, if on { c.accent } else { c.track });
-    ui.p.icon(glyph, ic, 24.0, if on { c.on_accent } else { c.text });
-    ui.text(title, rect(r.x + 18.0, r.bottom() - 52.0, r.w - 36.0, 22.0), 15.0, 600, c.text);
+    let ic = rect(r.x + 14.0, r.y + 14.0, 44.0, 44.0);
+    ui.p.circle(ic.cx(), ic.cy(), 22.0, if on { c.accent } else { c.track });
+    ui.p.icon(glyph, ic, 20.0, if on { c.on_accent } else { c.text });
+    ui.text(title, rect(r.x + 14.0, r.bottom() - 48.0, r.w - 28.0, 20.0), 14.0, 600, c.text);
     if !sub.is_empty() {
-        ui.text(sub, rect(r.x + 18.0, r.bottom() - 30.0, r.w - 36.0, 18.0), 12.0, 400, c.dim);
+        ui.text(sub, rect(r.x + 14.0, r.bottom() - 28.0, r.w - 28.0, 16.0), 11.5, 400, c.dim);
     }
 }
 
@@ -295,12 +290,12 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let ox = origin.x;
     let oy = grid_top(st);
 
-    // Subtle iOS-style circular ghost slots behind the grid while editing.
+    // Subtle ghost slots behind the grid while editing (matches Smooth's tile shape).
     if st.quick_edit {
         for r in 0..rows {
             for col in 0..QUICK_COLS {
                 let g = local_cell(ox, oy, col, r, 1, 1);
-                ui.p.circle(g.cx(), g.cy(), g.w.min(g.h) / 2.0 - 1.5, Color::WHITE.alpha(if c.dark { 0.08 } else { 0.28 }));
+                ui.p.fill(g, 15.0, Color::WHITE.alpha(if c.dark { 0.06 } else { 0.22 }));
             }
         }
     }
@@ -359,16 +354,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
 
     if st.quick_edit {
         a.cut_top(12.0);
-        let btn = a.cut_top(38.0).center(176.0, 38.0);
-        ui.p.fill(btn, 19.0, Color::WHITE.alpha(if c.dark { 0.14 } else { 0.48 }));
-        ui.p.stroke(btn, 19.0, 1.0, Color::WHITE.alpha(if c.dark { 0.24 } else { 0.55 }));
-        let mut row = btn.center(ui.p.measure("Add a Control", 13.0, 600) + 26.0, 38.0);
-        let plus = row.cut_left(18.0).center(18.0, 18.0);
-        ui.p.circle(plus.cx(), plus.cy(), 9.0, Color::WHITE);
-        ui.p.icon(g::ADD, plus, 10.5, smooth_core::color::rgb(0x22222a));
-        row.cut_left(8.0);
-        ui.text("Add a Control", row, 13.0, 600, c.text);
-        ui.spot(btn, "Add a Control", 19.0, Act::Open(What::Quick(Quick::Add)));
+        let btn = a.cut_top(34.0).center(172.0, 34.0);
+        ui.button(btn, Some(g::ADD), "Add a Control", Kind::Normal, Act::Open(What::Quick(Quick::Add)));
         return;
     }
 
@@ -380,32 +367,27 @@ fn draw_grid_control(ui: &mut Ui, kind: QuickKind, r: Rect, dw: u8, dh: u8, acti
     let rad = item_radius(r, dw, dh);
     draw_item(ui, kind, r, dw, dh, false);
 
-    // Soft outer edit border (matches iOS 18 Control Center framing).
-    ui.p.stroke(r, rad, if active { 2.0 } else { 1.5 }, if active { c.accent } else { Color::WHITE.alpha(if c.dark { 0.42 } else { 0.65 }) });
+    // Soft outer edit border matching Smooth's tile corners.
+    ui.p.stroke(r, rad, if active { 2.0 } else { 1.4 }, if active { c.accent } else { Color::WHITE.alpha(if c.dark { 0.36 } else { 0.55 }) });
 
     // Drag handle over the control body.
     ui.spot(r, kind_label(kind), rad, Act::QuickMove(kind));
 
     // Top-left circular minus (`−`) badge to remove.
-    let (rm_x, rm_y) = if dw == 1 && dh == 1 {
-        let d = rad * 0.72;
-        (r.cx() - d, r.cy() - d)
-    } else {
-        (r.x + 8.0, r.y + 8.0)
-    };
-    ui.p.circle(rm_x, rm_y + 1.0, 11.5, Color::BLACK.alpha(0.22));
-    ui.p.circle(rm_x, rm_y, 10.8, if c.dark { smooth_core::color::rgb(0xe5e5ec) } else { Color::WHITE });
-    ui.p.fill(rect(rm_x - 4.8, rm_y - 1.2, 9.6, 2.4), 1.2, smooth_core::color::rgb(0x2d2d37));
+    let (rm_x, rm_y) = (r.x + 5.0, r.y + 5.0);
+    ui.p.circle(rm_x, rm_y + 1.0, 11.0, Color::BLACK.alpha(0.22));
+    ui.p.circle(rm_x, rm_y, 10.2, if c.dark { smooth_core::color::rgb(0xe5e5ec) } else { Color::WHITE });
+    ui.p.fill(rect(rm_x - 4.4, rm_y - 1.1, 8.8, 2.2), 1.1, smooth_core::color::rgb(0x2d2d37));
     ui.spot(rect(rm_x - 13.0, rm_y - 13.0, 26.0, 26.0), &format!("Remove {}", kind_label(kind)), 13.0, Act::QuickRemove(kind));
 
-    // Bottom-right curved corner resize arc (matches iOS 18 Control Center).
+    // Bottom-right curved corner resize arc hugging the tile corner.
     if QuickItem::sizes(kind).len() > 1 {
         let cx = r.right() - rad;
         let cy = r.bottom() - rad;
-        let arc_r = rad + 1.0;
-        ui.p.arc(cx, cy, arc_r, 8.5, 0.305, 0.445, Color::BLACK.alpha(0.2));
-        ui.p.arc(cx, cy, arc_r, 6.0, 0.305, 0.445, Color::WHITE.alpha(if active { 1.0 } else { 0.88 }));
-        ui.spot(rect(r.right() - 28.0, r.bottom() - 28.0, 32.0, 32.0), &format!("Resize {}", kind_label(kind)), 14.0, Act::QuickResize(kind));
+        let arc_r = rad + 0.5;
+        ui.p.arc(cx, cy, arc_r, 6.5, 0.28, 0.47, Color::BLACK.alpha(0.2));
+        ui.p.arc(cx, cy, arc_r, 4.4, 0.28, 0.47, Color::WHITE.alpha(if active { 1.0 } else { 0.86 }));
+        ui.spot(rect(r.right() - 26.0, r.bottom() - 26.0, 30.0, 30.0), &format!("Resize {}", kind_label(kind)), 12.0, Act::QuickResize(kind));
     }
 }
 
@@ -452,8 +434,14 @@ fn draw_item(ui: &mut Ui, kind: QuickKind, r: Rect, w: u8, h: u8, interactive: b
             let mon = brightness(st, ui.ctx).map_or(ui.ctx.monitor, |s| s.monitor);
             if w == 1 && h == 2 {
                 vertical_capsule(ui, r, level, g::SUN, tr("Brightness"), Slide::Brightness(mon), interactive);
+            } else if interactive {
+                ui.slider(r.center(r.w, 38.0), level, Some(g::SUN), tr("Brightness"), Slide::Brightness(mon));
             } else {
-                horizontal_capsule(ui, r, level, g::SUN, tr("Brightness"), Slide::Brightness(mon), interactive);
+                ui.p.fill(r, 17.0, c.card);
+                let fill_w = (r.w * level).max(38.0);
+                ui.p.fill(rect(r.x, r.cy() - 19.0, fill_w, 38.0), 19.0, c.accent);
+                ui.p.icon(g::SUN, rect(r.x, r.cy() - 19.0, 38.0, 38.0), 16.0, c.on_accent);
+                ui.text(tr("Brightness"), rect(r.x + 44.0, r.y, r.w - 56.0, r.h), 12.5, 600, c.text);
             }
         }
         QuickKind::Volume => {
@@ -461,18 +449,20 @@ fn draw_item(ui: &mut Ui, kind: QuickKind, r: Rect, w: u8, h: u8, interactive: b
             if w == 1 && h == 2 {
                 vertical_capsule(ui, r, level, volume_glyph(st), tr("Volume"), Slide::Volume, interactive);
             } else if interactive {
-                let mut bar = r;
-                let btn = bar.cut_right(44.0).center(38.0, 38.0);
+                let mut bar = r.center(r.w, 38.0);
+                let btn = bar.cut_right(38.0);
                 bar.cut_right(6.0);
-                horizontal_capsule(ui, bar, level, volume_glyph(st), tr("Volume"), Slide::Volume, true);
-                ui.p.circle(btn.cx(), btn.cy(), 19.0, c.card);
-                ui.p.stroke(btn, 19.0, 1.0, Color::WHITE.alpha(if c.dark { 0.14 } else { 0.34 }));
+                ui.slider(bar, level, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
                 let label = tr("Volume mixer");
                 let toggle = ui.icon_button(btn, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
                 toggle.role = Role::Toggle(st.mixer);
                 toggle.tip = Some(label.into());
             } else {
-                horizontal_capsule(ui, r, level, volume_glyph(st), tr("Volume"), Slide::Volume, false);
+                ui.p.fill(r, 17.0, c.card);
+                let fill_w = (r.w * level).max(38.0);
+                ui.p.fill(rect(r.x, r.cy() - 19.0, fill_w, 38.0), 19.0, c.accent);
+                ui.p.icon(volume_glyph(st), rect(r.x, r.cy() - 19.0, 38.0, 38.0), 16.0, c.on_accent);
+                ui.text(tr("Volume"), rect(r.x + 44.0, r.y, r.w - 56.0, r.h), 12.5, 600, c.text);
             }
         }
         QuickKind::Wifi => {
@@ -562,62 +552,20 @@ fn draw_styled_card(ui: &mut Ui, r: Rect, w: u8, h: u8, glyph: char, title: &str
     }
 }
 
-/// Wide iOS-style horizontal capsule slider for `4×1` / `2×1` Brightness / Volume.
-fn horizontal_capsule(ui: &mut Ui, r: Rect, value: f32, glyph: char, label: &str, slide: Slide, interactive: bool) {
-    let c = ui.c;
-    let v = value.clamp(0.0, 1.0);
-    let rad = r.w.min(r.h) / 2.0;
-    ui.p.fill(r, rad, Color::BLACK.alpha(if c.dark { 0.34 } else { 0.16 }));
-    if v > 0.005 {
-        let fill_w = r.w * v;
-        ui.p.clip(rect(r.x, r.y, fill_w, r.h));
-        ui.p.fill(r, rad, Color::WHITE.alpha(if c.dark { 0.92 } else { 0.94 }));
-        ui.p.unclip();
-    }
-    ui.p.stroke(r, rad, 1.0, Color::WHITE.alpha(if c.dark { 0.16 } else { 0.35 }));
-    let icon_col = if v > 0.16 {
-        if matches!(slide, Slide::Brightness(_)) {
-            smooth_core::color::rgb(0xf5b301)
-        } else {
-            c.accent
-        }
-    } else {
-        c.text
-    };
-    let ic = rect(r.x + 14.0, r.y, 34.0, r.h);
-    ui.p.icon(glyph, ic, 22.0, icon_col);
-    if interactive {
-        let s = ui.spot(r, label, rad, Act::Slide(slide));
-        s.role = Role::Slider;
-        s.glow = None;
-        s.value = v;
-    }
-}
-
-/// Tall iOS-style vertical capsule slider for `1×2` Brightness / Volume.
+/// Tall vertical capsule slider matching Smooth's theme for `1×2` Brightness / Volume.
 fn vertical_capsule(ui: &mut Ui, r: Rect, value: f32, glyph: char, label: &str, slide: Slide, interactive: bool) {
     let c = ui.c;
     let v = value.clamp(0.0, 1.0);
-    let rad = r.w.min(r.h) / 2.0;
-    ui.p.fill(r, rad, Color::BLACK.alpha(if c.dark { 0.34 } else { 0.16 }));
+    let rad = 17.0;
+    ui.p.fill(r, rad, c.track);
     if v > 0.005 {
         let fill_h = r.h * v;
         ui.p.clip(rect(r.x, r.bottom() - fill_h, r.w, fill_h));
-        ui.p.fill(r, rad, Color::WHITE.alpha(if c.dark { 0.92 } else { 0.94 }));
+        ui.p.fill(r, rad, c.accent);
         ui.p.unclip();
     }
-    ui.p.stroke(r, rad, 1.0, Color::WHITE.alpha(if c.dark { 0.16 } else { 0.35 }));
-    let icon_col = if v > 0.24 {
-        if matches!(slide, Slide::Brightness(_)) {
-            smooth_core::color::rgb(0xf5b301)
-        } else {
-            c.accent
-        }
-    } else {
-        c.text
-    };
-    let ic = rect(r.x, r.bottom() - 50.0, r.w, 34.0);
-    ui.p.icon(glyph, ic, 22.0, icon_col);
+    let ic = rect(r.x, r.bottom() - 42.0, r.w, 28.0);
+    ui.p.icon(glyph, ic, 18.0, if v > 0.22 { c.on_accent } else { c.text });
     if interactive {
         let s = ui.spot(r, label, rad, Act::Slide(slide));
         s.role = Role::Slider;
@@ -642,6 +590,17 @@ fn kind_label(k: QuickKind) -> &'static str {
         QuickKind::NightLight => tr("Night light"),
         QuickKind::Cast => tr("Cast"),
         QuickKind::Accessibility => tr("Accessibility"),
+        QuickKind::AirplaneMode => "Airplane",
+        QuickKind::Hotspot => "Hotspot",
+        QuickKind::EnergySaver => "Energy saver",
+        QuickKind::Project => "Project",
+        QuickKind::NearbyShare => "Nearby",
+        QuickKind::Vpn => "VPN",
+        QuickKind::LiveCaptions => "Captions",
+        QuickKind::RotationLock => "Rotation",
+        QuickKind::TouchKeyboard => "Keyboard",
+        QuickKind::Magnifier => "Magnifier",
+        QuickKind::Camera => "Camera",
         QuickKind::Settings => tr("Settings"),
         QuickKind::TaskManager => "Task Manager",
         QuickKind::Clipboard => "Clipboard",
@@ -673,6 +632,17 @@ fn kind_glyph(k: QuickKind, dark: bool) -> char {
         QuickKind::NightLight => g::NIGHT,
         QuickKind::Cast => g::CAST,
         QuickKind::Accessibility => g::ACCESS,
+        QuickKind::AirplaneMode => '\u{E709}',
+        QuickKind::Hotspot => '\u{EC3F}',
+        QuickKind::EnergySaver => g::LEAF,
+        QuickKind::Project => g::SCREEN,
+        QuickKind::NearbyShare => '\u{E72D}',
+        QuickKind::Vpn => g::SHIELD,
+        QuickKind::LiveCaptions => '\u{E7F0}',
+        QuickKind::RotationLock => '\u{E755}',
+        QuickKind::TouchKeyboard => g::KEYBOARD,
+        QuickKind::Magnifier => g::SEARCH,
+        QuickKind::Camera => g::CAMERA,
         QuickKind::Settings => g::SETTINGS,
         QuickKind::TaskManager => g::SPEED,
         QuickKind::Clipboard => g::STASH,
@@ -698,6 +668,26 @@ fn tile_meta(t: QuickKind, st: &State, dark: bool) -> (char, &'static str, Optio
         QuickKind::NightLight => (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
         QuickKind::Cast => (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
         QuickKind::Accessibility => (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
+        QuickKind::AirplaneMode => {
+            let has_radio = st.net.wifi.is_some() || st.net.bluetooth.is_some();
+            let on = has_radio && st.net.wifi != Some(true) && st.net.bluetooth != Some(true);
+            let act = if has_radio { Act::AirplaneMode(!on) } else { Act::Url("ms-settings:network-airplanemode".into()) };
+            ('\u{E709}', "Airplane", has_radio.then_some(on), act)
+        }
+        QuickKind::Hotspot => ('\u{EC3F}', "Hotspot", None, Act::Url("ms-settings:network-mobilehotspot".into())),
+        QuickKind::EnergySaver => {
+            let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
+            let act = if st.mode.is_some() { Act::Mode(if st.mode == Some(Mode::Efficiency) { Mode::Balanced } else { Mode::Efficiency }) } else { Act::Url("ms-settings:batterysaver".into()) };
+            (g::LEAF, "Energy saver", Some(saver), act)
+        }
+        QuickKind::Project => (g::SCREEN, "Project", None, Act::Url("DisplaySwitch.exe".into())),
+        QuickKind::NearbyShare => ('\u{E72D}', "Nearby", None, Act::Url("ms-settings:crossdevice".into())),
+        QuickKind::Vpn => (g::SHIELD, "VPN", None, Act::Url("ms-settings:network-vpn".into())),
+        QuickKind::LiveCaptions => ('\u{E7F0}', "Captions", None, Act::Url("ms-settings:easeofaccess-closedcaptioning".into())),
+        QuickKind::RotationLock => ('\u{E755}', "Rotation", None, Act::Url("ms-settings:display".into())),
+        QuickKind::TouchKeyboard => (g::KEYBOARD, "Keyboard", None, Act::Url("ms-settings:easeofaccess-keyboard".into())),
+        QuickKind::Magnifier => (g::SEARCH, "Magnifier", None, Act::Url("magnify.exe".into())),
+        QuickKind::Camera => (g::CAMERA, "Camera", None, Act::Url("ms-settings:privacy-webcam".into())),
         QuickKind::Settings => (g::SETTINGS, tr("Settings"), None, Act::Open(What::Settings(Page::General))),
         QuickKind::TaskManager => (g::SPEED, "Task Manager", None, Act::Url("taskmgr.exe".into())),
         QuickKind::Clipboard => (g::STASH, "Clipboard", None, Act::Open(What::Clips)),
