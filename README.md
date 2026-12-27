@@ -165,7 +165,9 @@ else talks to the network only once you switch it on:
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
-| AI plan limits | the `https://` addresses you add, if any |
+| AI plan limits | the `https://` addresses you add, and `agy usage --json` if you switch Antigravity on |
+| Lyrics | song title, artist and duration, to LRCLIB, only if switched on |
+| Custom widgets | the JSON files or `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you
 pin one. The clipboard list, pictures included, is a folder on your computer and nothing else. It can be switched off, and
@@ -213,17 +215,60 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
 The film and the banner above are code too: see [`film`](film).
 
-## Additional features in this branch
+## Appearance, Liquid Glass & New Features
 
-- **Liquid Glass & backdrop controls:** D3D11 HLSL Liquid Glass material (`Material::Glass`) with `MagCapture` live background refraction, bevel refraction, chromatic dispersion, directional specular light, splay sheen, border hairline, linear zero-tint frost diffusion, collapsible options, resource warning menu, and `games.blur_in_fullscreen` auto-fallback/prune. Blur mode includes a `0–24` blur radius slider, and both modes support shadow toggle, radius (`0–64`), and opacity (`0.0–1.0`). Configured through `GlassOptions` in `smooth-compose`.
-- **Press styles & custom logo:** App icon press animation styles (`Bubbly`, `macOS`, `Windows`) and a custom logo image picker (`look.logo`) replacing the built-in mark on the Start button and Welcome/Settings views.
-- **Wallpaper Engine & Spotify SMTC:** Lists Wallpaper Engine projects with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, CLI switching, Pause/Play + open footer, and a toggle under *Settings → Bar → Islands*. Adds Spotify shuffle/repeat controls, `home.prefer_spotify`, and fallback accent colour.
-- **Community PR integrations:** Includes **#11** (synced LRCLIB lyrics via `home.lyrics`, custom JSON metric widgets via `Island::Custom` / `[[widgets]]`, search unit conversions), **#119** (AI provider logos, `Detail::Accounts`, `Ring::{Single, Dual, Off}`, `ai.{logos, names, numbers, antigravity}`, `claude_keep`, and Antigravity CLI support), **#808** (dedicated toggleable **Device batteries** island & popover panel with BatteryHub snapshot/CLI support and identity-matched Bluetooth battery readings), and **#1091** (<kbd>Win</kbd>+<kbd>X</kbd> / right-click Start system tools menu). **#52** and **#75** are already in `v0.6.0`.
-- **Animations, autostart, tray & window fixes:** Smooth morph opening/closing animations for all widget islands and Weather out of their own pills; elevated Task Scheduler logon task (`\Smooth`, `HKCU\...\Run` fallback); UIPI message filters and elevated tray right-click handoff; `SPI_SETWORKAREA` loop guard and `Win+D` desktop coverage checks; `Alt+Tab` after `Win+D`/minimize selecting the top recent window without leftover border rectangles; pinned app tooltip clearance and live Liquid Glass backdrop updates; and the bar/Alt+Tab preview fixes above.
+<p align="center"><img src="docs/images/liquid-glass-demo.webp" width="100%" alt="Spring-accurate Liquid Glass showcase: center Pill morphing into Home as bar islands part aside, followed by Appearance settings popping in and out over a static wallpaper"></p>
 
-## Licence
+<p align="center"><img src="docs/images/liquid-glass-bar.jpg" width="100%" alt="Floating Smooth bar showing custom Start logo, apps, live music pill, weather, AI ring, wallpaper thumbnail and memory island"></p>
+
+<p align="center"><img src="docs/images/liquid-glass-clear.jpg" width="100%" alt="Clear Liquid Glass without frost showing curved bevel refraction and RGB dispersion along the corners"></p>
+
+| Liquid Glass Appearance Settings | Local Spotify Integration | Wallpaper Engine Panel |
+|---|---|---|
+| ![Settings Appearance with Liquid Glass options expanded](docs/images/liquid-glass-settings.jpg) | ![Home panel with Spotify playback, Shuffle and Repeat controls](docs/images/spotify-player.jpg) | ![Wallpaper Engine panel with Active and Recent badges and CLI controls](docs/images/wallpaper-engine.jpg) |
+
+*(In the current build the Wallpaper Engine panel uses a 2-button Pause/Play + Wallpaper Engine footer without the Next button, and can be toggled under Settings → Bar → Islands.)*
+
+#### Device Batteries & System Tools Menu (`Win+X`)
+
+<p align="center"><img src="docs/images/device-batteries-bar.png" width="100%" alt="Floating bar showing the centered Device batteries island with mouse, charging headset, and low keyboard levels"></p>
+
+| Device Batteries Popover (PR #808) | System Tools Menu (`Win+X`, PR #1091) |
+|---|---|
+| ![Device batteries popover showing MX Master 3S, AirPods Pro with L/R detail, and Keychron K2](docs/images/device-batteries.png) | ![Smooth Win+X system tools menu with management tools, Terminal, Task Manager, Run, and power options](docs/images/system-menu.png) |
+
+### What was added from upstream Smooth (`v0.6.0`)
+
+| Area | Upstream Smooth (`v0.6.0`) | This build |
+|---|---|---|
+| **Appearance modes** | Classic frosted blur | **Blur** (live `0–24` blur slider, `0` disables blur) + hardware-accelerated **D3D11 HLSL Liquid Glass** (lazily created, GPU warning popup, collapsible options, `games.blur_in_fullscreen` auto-fallback & memory prune) |
+| **Liquid Glass optics** | — | Snell's-law **Refraction**, **Depth**, neutral-balanced **Dispersion** (adapted from `SaMaili/liquid-glass-renderer`), linear zero-tint **Frost**, **Light angle/intensity**, **Splay**, **Border** (default `0`), configured cleanly via `GlassOptions` |
+| **Capture & visibility** | — | `Glass + Live` uses the **Windows Magnification API** (`MW_FILTERMODE_EXCLUDE`) with recycled buffer pool (cap `2`) so Smooth stays visible in screenshots |
+| **Shadow & branding** | Fixed shadow, built-in 4-drop mark | Toggle backdrop shadow, adjust **Shadow radius** (`0–64`) and **Shadow opacity** (`0.0–1.0`); upload a **Custom Smooth logo** (`look.logo`) for Start, Welcome, and Settings |
+| **App press animations** | Single default animation | Choose **Bubbly**, **macOS**, or **Windows** press animation style (`look.press`) |
+| **Local Spotify integration** | Generic SMTC controls | Spotify detection, **Prefer Spotify** toggle (`home.prefer_spotify`), Spotify green fallback accent, **Shuffle** & **Repeat** (`Off` / `All` / `One`), synced LRCLIB lyrics (`home.lyrics`, off by default) |
+| **Wallpaper Engine** | Windows wallpapers only | `All` / `Wallpaper Engine` / `Windows` tabs (engine-only when running), Active/Recent badges from `config.json` (assets filtered out), CLI switching, **Pause/Play** + **Open Wallpaper Engine** footer, toggle under *Settings → Bar → Islands* (`bar.wallpaper_engine`) |
+| **Device batteries** | — | Dedicated toggleable **Device batteries** island (`Island::Batteries`) & popover panel (**PR #808**): BatteryHub snapshot/CLI support, identity-matched Windows Bluetooth readings, 30 s refresh, read-only accessibility spots, symmetrically centered icon/label alignment, single toggle under *Settings → Bar → Islands* |
+| **System tools (`Win+X`)** | Power menu only | **`Win+X`** (press again to dismiss) and right-click Start open Smooth's system tools menu (**PR #1091**): Installed apps, Power settings, Event Viewer, System, Device Manager, Network settings, Disk/Computer Management, Terminal / Terminal (Admin) with PowerShell fallback, Task Manager, Windows settings, File Explorer, Search, Run, Power, and Show desktop; adaptive row height for small screens |
+| **Bar animations & tooltips** | Widget islands pop open above bar | All widget islands (`Memory`, `CPU`, `Disk`, `Network`, `AI limits`, `GitHub`, `Screen time`, `Wallpaper`, `Custom widgets`, `Device batteries`) and **Weather** morph smoothly open/closed out of their own pills (while keeping *Floating panels* support). Pinned app tooltips respect `bar.labels`, scale clearance with icon size, glide smoothly between apps, and fix stale wallpaper behind tooltips in live Liquid Glass mode |
+| **Previews & Alt+Tab** | Static swap, `1..9` badges, skips minimized bar previews | Live cached DWM previews for minimized / `Win+D` windows in both bar hover popover and Alt+Tab, top-left app icon on bar previews, animated glass tracking & smooth cross-fade (`IDCompositionVisual3::SetOpacity2`), frame-0 Alt+Tab reveal with dark backing tile (no leftover border rectangle around loaded previews), fallback icon/album art only on DWM failure, removed `1..9` Alt+Tab badges, and fixed `Alt+Tab` after `Win+D`/minimize to select the top recent window instead of skipping to the second app |
+| **Autostart, tray & Win+D** | `HKCU\...\Run` only | Elevated Task Scheduler logon task (`\Smooth`, `HighestAvailable`, `HKCU\...\Run` fallback), UIPI message filters & elevated tray right-click focus handoff, `SPI_SETWORKAREA` loop guard, `Win+D` desktop coverage checks |
+
+### Features merged from upstream PRs
+
+- **[PR #11](https://github.com/fursonek/smooth/pull/11)** — Optional synced **lyrics** from LRCLIB, **custom JSON widgets** (`Island::Custom`, `[[widgets]]` in `config.toml`), and **unit conversions** in search *(its wireless dongle mouse battery toggle was replaced by PR #808 below)*.
+- **[PR #52](https://github.com/fursonek/smooth/pull/52)** — Per-app **volume mixer** beside the main volume slider *(already included in `v0.6.0`)*.
+- **[PR #75](https://github.com/fursonek/smooth/pull/75)** — Waits for actual **cursor movement** before changing selection in Alt+Tab *(already included in `v0.6.0`)*.
+- **[PR #119](https://github.com/fursonek/smooth/pull/119)** — **AI plan limits** upgrades: provider logos (`claude.png`, `openai-dark.png`, `openai-light.png`, `antigravity.png`), `Detail::Accounts`, dual-ring bar view (`Ring::{Single, Dual, Off}`), `claude_keep` window preservation, and **Antigravity** (`agy`) CLI support.
+- **[PR #808](https://github.com/fursonek/smooth/pull/808)** — Dedicated toggleable **Device batteries** island (`Island::Batteries`) & popover panel with BatteryHub snapshot/CLI support and identity-matched Windows Bluetooth battery readings, refreshed every 30 seconds.
+- **[PR #1091](https://github.com/fursonek/smooth/pull/1091)** — **`Win+X`** and right-click Start **system tools menu** with Terminal / Terminal (Admin), Task Manager, management consoles, Run, settings, power, and Show desktop.
+
+## Credits & Licence
+
+**Smooth** was originally created by **[fursonek](https://github.com/fursonek/smooth)** and Smooth contributors. This build is based on `v0.6.0` (`f8599a8`, current fork release `v0.6.0-fork.3`) and adds the features and PR integrations listed above under the GNU General Public License v3.0.
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
-MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+MIT or Apache 2.0. Liquid Glass refraction and dispersion shader model adapted from **[SaMaili/liquid-glass-renderer](https://github.com/SaMaili/liquid-glass-renderer)**.
+Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0. Synced lyrics (when enabled) by [LRCLIB](https://lrclib.net).
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
