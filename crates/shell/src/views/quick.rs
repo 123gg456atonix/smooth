@@ -125,11 +125,27 @@ pub fn step_anim(st: &mut State, dt: f32) -> bool {
     moving
 }
 
-/// Snap a dragged control width/height delta (in logical pixels) to its nearest supported `(w, h)`.
-pub fn snap_size(kind: QuickKind, w_px: f32, h_px: f32) -> (u8, u8) {
-    let cols = ((w_px + GRID_GAP) / (CELL_W + GRID_GAP)).round().clamp(1.0, QUICK_COLS as f32) as i32;
-    let rows = ((h_px + GRID_GAP) / (CELL_H + GRID_GAP)).round().clamp(1.0, 2.0) as i32;
-    *QuickItem::sizes(kind).iter().min_by_key(|&&(sw, sh)| (sw as i32 - cols).abs() * 2 + (sh as i32 - rows).abs() * 2).unwrap_or(&QuickItem::default_size(kind))
+/// Snap a dragged control resize to its nearest supported `(col, w, h)` with magnetic edge snapping.
+pub fn snap_resize(kind: QuickKind, orig_col: u8, row: u8, max_rows: u8, w_px: f32, h_px: f32) -> (u8, u8, u8) {
+    let sizes = QuickItem::sizes(kind);
+    let grid_w = QUICK_COLS as f32 * CELL_W + (QUICK_COLS.saturating_sub(1)) as f32 * GRID_GAP;
+    let rows = max_rows.clamp(1, 12);
+    let grid_h = rows as f32 * CELL_H + (rows.saturating_sub(1)) as f32 * GRID_GAP;
+    let start_x = orig_col as f32 * (CELL_W + GRID_GAP);
+    let start_y = row as f32 * (CELL_H + GRID_GAP);
+    let snap = 14.0;
+
+    let mut cols = ((w_px + GRID_GAP) / (CELL_W + GRID_GAP)).round().clamp(1.0, QUICK_COLS as f32) as u8;
+    let mut rh = ((h_px + GRID_GAP) / (CELL_H + GRID_GAP)).round().clamp(1.0, 2.0) as u8;
+    if start_x + w_px >= grid_w - snap {
+        cols = QUICK_COLS;
+    }
+    if start_y + h_px >= grid_h - snap && rows >= row.saturating_add(2) {
+        rh = 2;
+    }
+    let &(w, h) = sizes.iter().min_by_key(|&&(sw, sh)| (sw as i32 - cols as i32).abs() * 2 + (sh as i32 - rh as i32).abs() * 2).unwrap_or(&QuickItem::default_size(kind));
+    let col = orig_col.min(QUICK_COLS.saturating_sub(w));
+    (col, w, h)
 }
 
 fn tray(st: &State) -> Vec<usize> {
@@ -394,8 +410,15 @@ fn main(ui: &mut Ui, mut a: Rect) {
         let float_r = if d.resize {
             let anchor = local_cell(ox, oy, d.col, d.row, d.w, d.h);
             let max_w = (W - PAD - anchor.x).max(CELL_W);
-            let rw = d.raw_w.clamp(CELL_W * 0.85, max_w);
-            let rh = d.raw_h.clamp(CELL_H * 0.85, CELL_H * 2.0 + GRID_GAP);
+            let max_h = (oy + grid_h - anchor.y).clamp(CELL_H, CELL_H * 2.0 + GRID_GAP);
+            let mut rw = d.raw_w.clamp(CELL_W * 0.85, max_w);
+            let mut rh = d.raw_h.clamp(CELL_H * 0.85, max_h);
+            if max_w - rw < 10.0 {
+                rw = max_w;
+            }
+            if max_h - rh < 10.0 {
+                rh = max_h;
+            }
             rect(anchor.x, anchor.y, rw, rh)
         } else {
             let base = local_cell(ox, oy, d.col, d.row, d.w, d.h);

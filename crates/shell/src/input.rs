@@ -723,8 +723,7 @@ impl App {
         let _ = (n, slot);
         let Some(cur) = self.st.quick_drag else { return };
         let Some(item) = self.st.cfg.quick.items.iter().find(|i| i.kind == kind) else { return };
-        let (w, h) = crate::views::quick::snap_size(kind, w_px, h_px);
-        let col = item.col.min(smooth_core::config::QUICK_COLS.saturating_sub(w));
+        let (col, w, h) = crate::views::quick::snap_resize(kind, item.col, item.row, cur.start_rows, w_px, h_px);
         let changed = (col, w, h) != (cur.col, cur.w, cur.h);
         self.st.quick_drag = Some(QuickDrag { col, row: item.row, w, h, raw_w: w_px.clamp(68.0, 360.0), raw_h: h_px.clamp(56.0, 152.0), ..cur });
         if changed {
@@ -1241,8 +1240,14 @@ impl App {
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
+                    let fg = wins::foreground();
+                    let first_active = self.st.wins.first().is_some_and(|w| w.hwnd == fg && !w.minimized);
+                    if first_active || back {
+                        self.choose(if back { -1 } else { 1 });
+                    }
+                } else {
+                    self.choose(if back { -1 } else { 1 });
                 }
-                self.choose(if back { -1 } else { 1 });
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),

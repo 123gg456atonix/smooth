@@ -13,6 +13,7 @@ use smooth_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
+const BATTERY_ROW: f32 = 46.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -30,6 +31,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Batteries => (340.0, (PAD * 2.0 + 30.0 + battery_rows_height(st).max(80.0)).min(max).min(460.0)),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -132,6 +134,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::Batteries => {
+            title(ui, &mut a, "Device batteries", "");
+            if st.device_batteries().is_empty() {
+                let message = if st.peripheral_batteries.is_none() { "Refreshing…" } else { "No device battery readings" };
+                ui.center(message, a, 13.0, 400, c.dim);
+            } else {
+                ui.out.body = Some((a, battery_rows_height(st)));
+            }
+        }
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Custom => custom(ui, a),
@@ -617,9 +628,67 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     ui.out.thumbs.push((w.hwnd, shot));
 }
 
+pub(super) fn battery_rows_height(st: &State) -> f32 {
+    BATTERY_ROW * st.device_batteries().len() as f32
+}
+
+pub(super) fn battery_rows(ui: &mut Ui, mut a: Rect) {
+    let c = ui.c;
+    for d in ui.st.device_batteries() {
+        let row = a.cut_top(BATTERY_ROW).inset(12.0, 2.0);
+        let level = d.level_label().unwrap_or_default();
+        let sub = if !d.live {
+            "Last known"
+        } else if !d.detail.is_empty() {
+            &d.detail
+        } else if d.charging {
+            "Charging"
+        } else {
+            ""
+        };
+        ui.info(row, &d.name, battery_row_status(d, &level));
+        let mut r = row;
+        let col = if d.live { c.text } else { c.dim };
+        let glyph = device_battery_glyph(d);
+        ui.p.icon(glyph, r.cut_left(20.0), 17.0, col);
+        r.cut_left(12.0);
+        if !level.is_empty() {
+            let width = (ui.p.measure(&level, 12.5, 600) + 10.0).min(r.w / 3.0);
+            ui.right(&level, r.cut_right(width), 12.5, 600, col);
+            r.cut_right(8.0);
+        }
+        if sub.is_empty() {
+            ui.text(&d.name, r, 13.0, 600, col);
+        } else {
+            ui.text(&d.name, rect(r.x, r.y + 2.0, r.w, 20.0), 13.0, 600, col);
+            ui.text(sub, rect(r.x, r.y + 21.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
+    }
+}
+
+fn battery_row_status(d: &smooth_core::battery::Peripheral, level: &str) -> String {
+    let mut parts = Vec::new();
+    if !level.is_empty() {
+        parts.push(level);
+    }
+    if d.live && !d.detail.is_empty() {
+        parts.push(d.detail.as_str());
+    }
+    if d.charging {
+        parts.push("Charging");
+    } else if !d.live {
+        parts.push("Last known");
+    }
+    parts.join(", ")
+}
+
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Batteries) {
+        battery_rows(ui, a);
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {

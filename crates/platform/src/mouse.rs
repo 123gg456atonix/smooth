@@ -13,21 +13,6 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeviceKind {
-    Mouse,
-    Keyboard,
-    Headset,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    pub kind: DeviceKind,
-    pub name: String,
-    pub percent: u8,
-    pub charging: Option<bool>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mouse {
     pub name: String,
@@ -49,81 +34,43 @@ struct Coll {
 
 /// The first wireless mouse that answers, if any.
 pub fn battery() -> Option<Mouse> {
-    devices().into_iter().find(|d| d.kind == DeviceKind::Mouse).map(|d| Mouse { name: d.name, percent: d.percent, charging: d.charging })
-}
-
-/// Wireless mice, keyboards, and headsets reporting battery over HID.
-pub fn devices() -> Vec<Device> {
     let mut colls = collections();
     // The battery channel of CompX-family receivers is FF02:0002; other
     // vendor collections on the same dongle are tried only after it.
     colls.sort_by_key(|c| !(c.page == 0xFF02 && c.usage == 0x0002));
-    let mice: Vec<(u16, u16)> = colls.iter().filter(|c| c.page == 1 && c.usage == 2).map(|c| (c.vid, c.pid)).collect();
-    let keyboards: Vec<(u16, u16)> = colls.iter().filter(|c| c.page == 1 && c.usage == 6).map(|c| (c.vid, c.pid)).collect();
-    let mut out: Vec<Device> = vec![];
-    let mut push = |kind: DeviceKind, name: String, ch: Charge| {
-        let key = name.to_ascii_lowercase();
-        if !out.iter().any(|d| d.kind == kind && d.name.to_ascii_lowercase() == key && d.percent == ch.percent) {
-            out.push(Device { kind, name, percent: ch.percent, charging: ch.charging });
-        }
-    };
     // Vendor dialects first: they know charging state and are unambiguous.
     for c in &colls {
-        let pair = (c.vid, c.pid);
-        match mouse::dialect(c.vid) {
-            Dialect::Hidpp if c.page == 0xFF00 && c.out_len >= 7 && c.in_len >= 7 => {
-                for (kind, ch) in hidpp_all(c, keyboards.contains(&pair) && !mice.contains(&pair)) {
-                    push(kind, name(c, kind), ch);
-                }
-            }
-            Dialect::Razer if c.feat_len >= 91 => {
-                if let Some(ch) = razer(c) {
-                    let kind = if keyboards.contains(&pair) && !mice.contains(&pair) { DeviceKind::Keyboard } else { DeviceKind::Mouse };
-                    push(kind, name(c, kind), ch);
-                }
-            }
-            Dialect::Kysona if c.page >= 0xFF00 && c.in_len >= 17 && c.out_len >= 17 && !headset(c) => {
-                if let Some(ch) = kysona(c) {
-                    push(DeviceKind::Mouse, name(c, DeviceKind::Mouse), ch);
-                }
-            }
-            _ => {}
-        }
-    }
-    // Then any mouse or keyboard exposing the standard HID battery usage.
-    for c in &colls {
-        if c.page == 0x0D {
-            continue; // digitizers are never asked
-        }
-        let pair = (c.vid, c.pid);
-        let kind = if mice.contains(&pair) {
-            DeviceKind::Mouse
-        } else if keyboards.contains(&pair) {
-            DeviceKind::Keyboard
-        } else {
-            continue;
+        let charge = match mouse::dialect(c.vid) {
+            Dialect::Hidpp if c.page == 0xFF00 && c.out_len >= 7 && c.in_len >= 7 => hidpp(c),
+            Dialect::Razer if c.feat_len >= 91 => razer(c),
+            Dialect::Kysona if c.page >= 0xFF00 && c.in_len >= 17 && c.out_len >= 17 && !headset(c) => kysona(c),
+            _ => None,
         };
-        if let Some(ch) = generic(c) {
-            push(kind, name(c, kind), ch);
+        if let Some(ch) = charge {
+            return Some(Mouse { name: name(c), percent: ch.percent, charging: ch.charging });
         }
     }
-    out
+    // Then any mouse exposing the standard HID battery usage.
+    let mice: Vec<(u16, u16)> = colls.iter().filter(|c| c.page == 1 && c.usage == 2).map(|c| (c.vid, c.pid)).collect();
+    for c in &colls {
+        if c.page == 0x0D || !mice.contains(&(c.vid, c.pid)) {
+            continue; // digitizers are never asked; keyboards are not mice
+        }
+        if let Some(ch) = generic(c) {
+            return Some(Mouse { name: name(c), percent: ch.percent, charging: ch.charging });
+        }
+    }
+    None
 }
 
-fn name(c: &Coll, kind: DeviceKind) -> String {
+fn name(c: &Coll) -> String {
     if !c.name.is_empty() {
         return c.name.clone();
     }
-    match (c.vid, kind) {
-        (0x046D, DeviceKind::Keyboard) => "Logitech keyboard".into(),
-        (0x046D, DeviceKind::Headset) => "Logitech headset".into(),
-        (0x046D, _) => "Logitech mouse".into(),
-        (0x1532, DeviceKind::Keyboard) => "Razer keyboard".into(),
-        (0x1532, DeviceKind::Headset) => "Razer headset".into(),
-        (0x1532, _) => "Razer mouse".into(),
-        (_, DeviceKind::Keyboard) => "Wireless keyboard".into(),
-        (_, DeviceKind::Headset) => "Wireless headset".into(),
-        (_, DeviceKind::Mouse) => "Wireless mouse".into(),
+    match c.vid {
+        0x046D => "Logitech mouse".into(),
+        0x1532 => "Razer mouse".into(),
+        _ => "Wireless mouse".into(),
     }
 }
 
@@ -303,34 +250,13 @@ fn kysona(c: &Coll) -> Option<Charge> {
     found
 }
 
-fn hidpp_all(c: &Coll, default_keyboard: bool) -> Vec<(DeviceKind, Charge)> {
-    let Some(h) = open(&c.path) else { return vec![] };
-    let mut out = vec![];
-    for device in 1..=6u8 {
-        if let Some(ch) = hidpp_device(h, c, device) {
-            let kind = hidpp_kind(h, c, device).unwrap_or(if default_keyboard { DeviceKind::Keyboard } else { DeviceKind::Mouse });
-            out.push((kind, ch));
-        }
-    }
+fn hidpp(c: &Coll) -> Option<Charge> {
+    let h = open(&c.path)?;
+    let found = (1..=6u8).find_map(|device| hidpp_device(h, c, device));
     unsafe {
         let _ = CloseHandle(h);
     }
-    out
-}
-
-fn hidpp_kind(h: HANDLE, c: &Coll, device: u8) -> Option<DeviceKind> {
-    let p = hidpp_call(h, c, device, 0, 0, &0x0005u16.to_be_bytes())?;
-    let feat = *p.first()?;
-    if feat == 0 {
-        return None;
-    }
-    // Feature 0x0005 (DEVICE_NAME), function 2: getDeviceType.
-    let tp = hidpp_call(h, c, device, feat, 2, &[])?;
-    match *tp.first()? {
-        0 | 4 => Some(DeviceKind::Keyboard),
-        8 => Some(DeviceKind::Headset),
-        _ => Some(DeviceKind::Mouse),
-    }
+    found
 }
 
 fn hidpp_call(h: HANDLE, c: &Coll, device: u8, feature: u8, function: u8, params: &[u8]) -> Option<Vec<u8>> {

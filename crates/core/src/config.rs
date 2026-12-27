@@ -405,7 +405,7 @@ impl QuickItem {
     }
     pub fn sizes(kind: QuickKind) -> &'static [(u8, u8)] {
         match kind {
-            QuickKind::Brightness | QuickKind::Volume => &[(4, 1), (2, 1), (1, 2)],
+            QuickKind::Brightness | QuickKind::Volume => &[(4, 1)],
             QuickKind::Wifi | QuickKind::Bluetooth | QuickKind::Sound | QuickKind::Power => &[(2, 1), (1, 1), (2, 2), (4, 1)],
             _ => &[(1, 1), (2, 1), (2, 2)],
         }

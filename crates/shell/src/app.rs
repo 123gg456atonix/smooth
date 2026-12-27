@@ -27,11 +27,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+const BATTERY_REFRESH: Duration = Duration::from_secs(30);
 
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +68,7 @@ pub enum Tick {
     Files,
     Towns,
     Rescan,
+    PeripheralBatteries,
     Weather,
     Calendars,
     Github,
@@ -133,6 +136,7 @@ pub struct Services {
     pub notes: Option<Sender<notify::Cmd>>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
+    pub peripheral_batteries: SyncSender<()>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
     pub loader: Loader,
@@ -177,6 +181,7 @@ pub struct App {
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
+    batteries_due: Instant,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
@@ -276,6 +281,7 @@ impl App {
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
+            peripheral_batteries: os::peripherals::start(link.post(Msg::PeripheralBatteries)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
@@ -299,6 +305,7 @@ impl App {
             raw_walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
+            batteries_due: Instant::now(),
             hover: None,
             pointer: None,
             last: (0, 0),
@@ -535,6 +542,11 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
+        if self.wants_batteries() {
+            self.at(Tick::PeripheralBatteries, self.batteries_due);
+        } else {
+            self.cancel(Tick::PeripheralBatteries);
+        }
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
@@ -567,6 +579,11 @@ impl App {
                 }
             }
         }
+    }
+
+    fn wants_batteries(&self) -> bool {
+        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        matches!(self.panel(), Some(What::Quick(Quick::Power) | What::Widget(Island::Batteries))) || bar && self.st.cfg.bar.order.contains(&Island::Batteries)
     }
 
     fn tick(&mut self, t: Tick) {
@@ -713,15 +730,23 @@ impl App {
                     self.after(Tick::Widgets, mins as u64 * 60_000);
                 }
             }
-            Tick::Mouse => {
-                if self.st.cfg.bar.mouse_battery || self.st.cfg.bar.order.contains(&Island::Batteries) {
-                    jobs::mouse(&self.link);
-                    if self.st.net.bluetooth == Some(true) {
-                        let _ = self.to.net.send(net::Cmd::Devices);
+            Tick::PeripheralBatteries => {
+                if self.wants_batteries() {
+                    let now = Instant::now();
+                    if now >= self.batteries_due + BATTERY_REFRESH && self.st.peripheral_batteries.take().is_some() {
+                        self.dirty |= topic::PERIPHERALS;
                     }
+                    let _ = self.to.peripheral_batteries.try_send(());
+                    self.batteries_due = now + BATTERY_REFRESH;
+                    self.at(Tick::PeripheralBatteries, self.batteries_due);
+                }
+            }
+            Tick::Mouse => {
+                if self.st.cfg.bar.mouse_battery {
+                    jobs::mouse(&self.link);
                     self.after(Tick::Mouse, 5 * 60_000);
                 } else {
-                    self.st.devices.clear();
+                    self.st.mouse = None;
                     self.st.mouse_stale = false;
                 }
             }
@@ -1059,13 +1084,15 @@ impl App {
                 }
             }
             Msg::Net(n) => {
-                let want_bt = st.cfg.bar.mouse_battery || st.cfg.bar.order.contains(&Island::Batteries);
-                if want_bt && n.bluetooth == Some(true) && st.net.bluetooth != Some(true) {
-                    let _ = self.to.net.send(net::Cmd::Devices);
-                }
                 if st.net != n {
                     st.net = n;
                     self.dirty |= topic::NET;
+                }
+            }
+            Msg::PeripheralBatteries(devices) => {
+                if st.peripheral_batteries.as_ref() != Some(&devices) {
+                    st.peripheral_batteries = Some(devices);
+                    self.dirty |= topic::PERIPHERALS;
                 }
             }
             Msg::Screens(v) => {
@@ -1230,14 +1257,19 @@ impl App {
                 st.readings = v;
                 self.dirty |= topic::ALL;
             }
-            Msg::Mouse(v) => {
-                if !v.is_empty() {
-                    st.devices = v;
-                    st.mouse_stale = false;
-                } else if !st.devices.is_empty() {
-                    st.mouse_stale = true;
+            Msg::Mouse(m) => {
+                match m {
+                    Some(m) => {
+                        st.mouse = Some(m);
+                        st.mouse_stale = false;
+                    }
+                    None => {
+                        if st.mouse.is_some() {
+                            st.mouse_stale = true;
+                        }
+                    }
                 }
-                self.dirty |= topic::POWER | topic::NET | topic::CLOCK;
+                self.dirty |= topic::CLOCK;
             }
             Msg::Limits(accounts, found) => {
                 if st.found.codex_since != found.codex_since {

@@ -31,6 +31,7 @@ pub enum Msg {
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    PeripheralBatteries(Vec<smooth_core::battery::Peripheral>),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
@@ -60,7 +61,7 @@ pub enum Msg {
     Github(Vec<(Date, u8, u32)>),
     Lyrics(String, Option<Lyrics>),
     Readings(Vec<Reading>),
-    Mouse(Vec<os::mouse::Device>),
+    Mouse(Option<os::mouse::Mouse>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -759,12 +760,12 @@ pub fn widgets(link: &Link, cfgs: Vec<WidgetCfg>) {
     });
 }
 
-/// Wireless mouse, keyboard, and headset batteries, asked of their dongles.
-/// One look every few minutes on a worker thread; nothing stays open between looks.
+/// A wireless mouse's battery, asked of its dongle. One look every few
+/// minutes on a worker thread; nothing stays open between looks.
 pub fn mouse(link: &Link) {
     let link = link.clone();
     thread("mouse", move || {
-        link.send(Msg::Mouse(os::mouse::devices()));
+        link.send(Msg::Mouse(os::mouse::battery()));
     });
 }
 

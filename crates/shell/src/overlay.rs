@@ -322,12 +322,13 @@ impl Overlay {
         if self.style.liquid.is_none() || self.side == Side::Gone {
             return;
         }
+        self.style.raw_wall = Some(raw.clone());
         for (i, s) in &self.bar {
             if self.side.shows(*i) && s.glass.visible() {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip].into_iter().flatten() {
             if s.glass.visible() {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
@@ -348,7 +349,7 @@ impl Overlay {
                 let _ = s.glass.update_liquid(liq);
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip].into_iter().flatten() {
             if s.glass.visible() {
                 let _ = s.glass.update_liquid(liq);
             }

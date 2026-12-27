@@ -453,7 +453,8 @@ pub struct State {
     pub quick_anim_at: Option<Instant>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
-    pub devices: Vec<os::mouse::Device>,
+    pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
+    pub mouse: Option<os::mouse::Mouse>,
     pub mouse_stale: bool,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -561,7 +562,8 @@ impl State {
             quick_anim_at: None,
             net: Default::default(),
             battery: None,
-            devices: vec![],
+            peripheral_batteries: None,
+            mouse: None,
             mouse_stale: false,
             screens: vec![],
             mode: None,
@@ -619,6 +621,9 @@ impl State {
             glass_open: false,
             force_blur: false,
         }
+    }
+    pub fn device_batteries(&self) -> &[smooth_core::battery::Peripheral] {
+        self.peripheral_batteries.as_deref().unwrap_or_default()
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
