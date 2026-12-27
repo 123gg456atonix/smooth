@@ -167,7 +167,7 @@ pub enum Session {
 }
 
 /// What the user is currently holding inside the live Quick Settings editor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QuickDrag {
     pub kind: smooth_core::config::QuickKind,
     pub col: u8,
@@ -175,6 +175,17 @@ pub struct QuickDrag {
     pub w: u8,
     pub h: u8,
     pub resize: bool,
+    /// Panel row count frozen when the drag started so bottom-anchored panels never jump.
+    pub start_rows: u8,
+    /// Pointer offset inside the dragged item (logical px from item top-left).
+    pub dx: f32,
+    pub dy: f32,
+    /// Live surface-local pointer position while dragging/resizing.
+    pub lx: f32,
+    pub ly: f32,
+    /// Live control size offset when resizing (from item top-left).
+    pub raw_w: f32,
+    pub raw_h: f32,
 }
 
 /// A change to the settings.
