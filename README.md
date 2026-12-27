@@ -79,6 +79,7 @@ or another language is [a small change](CONTRIBUTING.md#languages).
 |---|---|
 | <kbd>Win</kbd> or <kbd>Ctrl</kbd>+<kbd>Esc</kbd> | Start and search |
 | <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
+| <kbd>Win</kbd>+<kbd>X</kbd> or right-click Start | system tools menu (Terminal, Task Manager, Device Manager, Run, settings, power, show desktop) |
 | <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
 | <kbd>Win</kbd>+<kbd>N</kbd> | notifications in the home panel |
 | <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>V</kbd> | volume of each app, and where the sound goes |
@@ -216,9 +217,9 @@ The film and the banner above are code too: see [`film`](film).
 
 - **Liquid Glass & backdrop controls:** D3D11 HLSL Liquid Glass material (`Material::Glass`) with `MagCapture` live background refraction, bevel refraction, chromatic dispersion, directional specular light, splay sheen, border hairline, linear zero-tint frost diffusion, collapsible options, resource warning menu, and `games.blur_in_fullscreen` auto-fallback/prune. Blur mode includes a `0–24` blur radius slider, and both modes support shadow toggle, radius (`0–64`), and opacity (`0.0–1.0`). Configured through `GlassOptions` in `smooth-compose`.
 - **Press styles & custom logo:** App icon press animation styles (`Bubbly`, `macOS`, `Windows`) and a custom logo image picker (`look.logo`) replacing the built-in mark on the Start button and Welcome/Settings views.
-- **Wallpaper Engine & Spotify SMTC:** Lists Wallpaper Engine projects with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, CLI switching, and Pause/Play + open footer. Adds Spotify shuffle/repeat controls, `home.prefer_spotify`, and fallback accent colour.
-- **Community PR integrations:** Includes **#11** (synced LRCLIB lyrics via `home.lyrics`, wireless dongle mouse battery via `bar.mouse_battery`, custom JSON metric widgets via `Island::Custom` / `[[widgets]]`, search unit conversions) and **#119** (AI provider logos, `Detail::Accounts`, `Ring::{Single, Dual, Off}`, `ai.{logos, names, numbers, antigravity}`, `claude_keep`, and Antigravity CLI support). **#52** and **#75** are already in `v0.6.0`.
-- **Autostart, tray & window fixes:** Elevated Task Scheduler logon task (`\Smooth`, `HKCU\...\Run` fallback), UIPI message filters and elevated tray right-click handoff, `SPI_SETWORKAREA` loop guard, `Win+D` desktop coverage checks, and the bar/Alt+Tab preview fixes above.
+- **Wallpaper Engine & Spotify SMTC:** Lists Wallpaper Engine projects with `All` / `Wallpaper Engine` / `Windows` tabs, Active/Recent badges, CLI switching, Pause/Play + open footer, and a toggle under *Settings → Bar → Islands*. Adds Spotify shuffle/repeat controls, `home.prefer_spotify`, and fallback accent colour.
+- **Community PR integrations:** Includes **#11** (synced LRCLIB lyrics via `home.lyrics`, custom JSON metric widgets via `Island::Custom` / `[[widgets]]`, search unit conversions), **#119** (AI provider logos, `Detail::Accounts`, `Ring::{Single, Dual, Off}`, `ai.{logos, names, numbers, antigravity}`, `claude_keep`, and Antigravity CLI support), **#808** (dedicated toggleable **Device batteries** island & popover panel with BatteryHub snapshot/CLI support and identity-matched Bluetooth battery readings), and **#1091** (<kbd>Win</kbd>+<kbd>X</kbd> / right-click Start system tools menu). **#52** and **#75** are already in `v0.6.0`.
+- **Animations, autostart, tray & window fixes:** Smooth morph opening/closing animations for all widget islands and Weather out of their own pills; elevated Task Scheduler logon task (`\Smooth`, `HKCU\...\Run` fallback); UIPI message filters and elevated tray right-click handoff; `SPI_SETWORKAREA` loop guard and `Win+D` desktop coverage checks; `Alt+Tab` after `Win+D`/minimize selecting the top recent window without leftover border rectangles; pinned app tooltip clearance and live Liquid Glass backdrop updates; and the bar/Alt+Tab preview fixes above.
 
 ## Licence
 
