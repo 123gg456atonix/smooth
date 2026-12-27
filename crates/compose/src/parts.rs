@@ -327,17 +327,21 @@ pub struct Growth {
     /// How far down they go meanwhile.
     pub shift: f32,
 }
+/// Growth falls off from a round top, so that nothing jerks when the pointer passes a middle, and fades out
+/// slowly. This part of the reach is round.
+const SOFT: f32 = 1.0 / 16.0;
 impl Growth {
     /// The same as the formula, for something `far` from the pointer.
     pub fn of(&self, far: f32) -> f32 {
-        let near = (1.0 - far.abs() / self.reach).max(0.0);
-        self.all + self.more * near * near * (3.0 - 2.0 * near)
+        let soft = self.reach * SOFT;
+        let near = (1.0 - (far.hypot(soft) - soft) / self.reach).max(0.0);
+        self.all + self.more * near * near
     }
     /// What is added to something with its middle at `x`, as a formula in which `l` is the lens.
     fn at(&self, x: &str) -> String {
         let Growth { all, more, reach, .. } = self;
-        let near = format!("Max(0, 1 - Abs({x} - l.x) / {reach})");
-        format!("(l.k * ({all} + {more} * {near} * {near} * (3 - 2 * {near})))")
+        let soft = reach * SOFT;
+        format!("(l.k * ({all} + {more} * Square(Max(0, 1 - (Sqrt(Square({x} - l.x) + {soft} * {soft}) - {soft}) / {reach}))))")
     }
 }
 

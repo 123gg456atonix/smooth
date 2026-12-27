@@ -32,10 +32,10 @@ fn below(st: &State) -> f32 {
     (H / 2.0 + 1.0 - st.cfg.bar.icon_size / 2.0 - HUG).max(2.0)
 }
 /// How much all app icons grow while the pointer is over their island, and the one under it on top of that.
-const ALL: f32 = 0.2;
-const MORE: f32 = 0.35;
-/// How far from the pointer that begins. The neighbours only get a little of it.
-const REACH: f32 = 60.0;
+const ALL: f32 = 0.15;
+const MORE: f32 = 0.45;
+/// How far from the pointer that begins: the neighbour gets about half of it, the next one a sixth.
+const REACH: f32 = 130.0;
 /// Large icons grow less, or two of them would overlap. They are closest with the pointer between them.
 fn more(st: &State) -> f32 {
     let between = Growth { all: 0.0, more: 1.0, reach: REACH, shift: 0.0 }.of(SLOT / 2.0);
