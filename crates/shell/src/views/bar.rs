@@ -486,7 +486,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let hug = |r: Rect| place(r).inset(-HUG, -HUG);
     // The corners of an icon are about as round as this when it is large, and those of the highlight lie around them.
     let round = 10.0 + HUG;
-    // They touch, so that the highlight glides from one to the next.
+    // They touch, so that there is always one with the highlight.
     let spot = |r: Rect| r.center(SLOT, 34.0);
     f.gap(ends(st));
     f.add(SLOT, |ui, r| {
