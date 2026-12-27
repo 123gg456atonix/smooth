@@ -609,8 +609,8 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     if shot.h <= 0.0 {
         return;
     }
-    ui.p.fill(shot, 9.0, if ui.c.dark { smooth_core::color::Color::BLACK.alpha(0.38) } else { ui.c.card });
     if ui.st.thumb_failed.borrow().contains(&w.hwnd) {
+        ui.p.fill(shot, 9.0, if ui.c.dark { smooth_core::color::Color::BLACK.alpha(0.38) } else { ui.c.card });
         if let Some(id) = owner {
             if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
                 if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
