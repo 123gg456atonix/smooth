@@ -224,6 +224,8 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
+    /// Most-recently-used window order (front first), preserved across Win+D and minimize.
+    pub mru: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -332,6 +334,7 @@ impl App {
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
+            mru: vec![],
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -998,8 +1001,13 @@ impl App {
     /// Another window came to the front.
     fn activated(&mut self) {
         let h = wins::root_owner(wins::foreground());
-        if self.screens.iter().any(|s| s.input == h) || h == 0 {
+        if self.screens.iter().any(|s| s.input == h) || h == 0 || wins::is_desktop(h) || wins::shell_overlay(h) {
             return;
+        }
+        let usable = self.st.wins.iter().any(|w| w.hwnd == h && !w.minimized) && !wins::desktop_above(h);
+        if usable {
+            self.mru.retain(|&x| x != h);
+            self.mru.insert(0, h);
         }
         if self.st.active != h {
             self.screen_time();
@@ -1652,6 +1660,7 @@ impl App {
             self.dirty |= topic::APPS;
         }
         st.attention.retain(|h| owner.contains_key(h));
+        self.mru.retain(|h| list.iter().any(|w| w.hwnd == *h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.

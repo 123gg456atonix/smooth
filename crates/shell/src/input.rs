@@ -1103,14 +1103,16 @@ impl App {
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let raw: Vec<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    self.switch_all = order_switch(&raw, &self.mru);
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
-                    let fg = wins::foreground();
-                    let first_active = self.st.wins.first().is_some_and(|w| w.hwnd == fg && !w.minimized);
+                    let fg = wins::root_owner(wins::foreground());
+                    let on_desktop = wins::is_desktop(fg) || self.screens.iter().any(|s| s.input == fg);
+                    let first_active = !on_desktop && self.switch_all.first().is_some_and(|&h| h == fg && !wins::desktop_above(h) && self.st.wins.iter().any(|w| w.hwnd == h && !w.minimized));
                     if first_active || back {
                         self.choose(if back { -1 } else { 1 });
                     }
@@ -1353,6 +1355,22 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     }
 }
 
+/// Orders live windows by MRU activation history first, appending any unseen windows in Z-order.
+fn order_switch(wins: &[isize], mru: &[isize]) -> Vec<isize> {
+    let mut out = Vec::with_capacity(wins.len());
+    for &h in mru {
+        if wins.contains(&h) && !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    for &h in wins {
+        if !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1387,5 +1405,14 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+
+    #[test]
+    fn order_switch_keeps_last_active_app_first_after_win_d() {
+        // After Win+D, EnumWindows Z-order may place B or C first, while MRU still remembers A.
+        let z_order = [20, 30, 10, 40];
+        let mru = [10, 30, 99]; // 99 was closed
+        assert_eq!(order_switch(&z_order, &mru), vec![10, 30, 20, 40]);
+        assert_eq!(order_switch(&z_order, &[]), vec![20, 30, 10, 40]);
     }
 }

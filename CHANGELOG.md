@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0-fork.3.1
+
+### Better
+
+- Fixed `Alt+Tab` after `Win+D` or minimizing an app reopening a different window: Smooth now tracks true most-recently-used (MRU) activation order across `Win+D`, ignores desktop/shell overlay activations, and selects the last active app first when switching from the desktop.
+- Updated README to the `35fe96c` base with Liquid Glass, Spotify, Wallpaper Engine, Device batteries (PR #808), and `Win+X` system tools menu (PR #1091) previews.
+
 ## 0.6.0-fork.3
 
 ### New
