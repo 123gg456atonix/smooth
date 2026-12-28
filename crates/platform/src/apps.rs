@@ -627,6 +627,124 @@ pub fn watch_pins(post: Post<Vec<Shortcut>>) {
     });
 }
 
+/// Read Windows 11 Start menu pins via `Export-StartLayout` (since `start2.bin` is encrypted).
+pub fn start_pins() -> Option<Vec<String>> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let tmp = std::env::temp_dir().join(format!("smooth-start-layout-{}.json", std::process::id()));
+    let cmd = format!("Export-StartLayout -Path '{}' -ErrorAction Stop", tmp.to_string_lossy().replace('\'', "''"));
+    let ok = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let text = std::fs::read_to_string(&tmp).ok();
+    let _ = std::fs::remove_file(&tmp);
+    if !ok {
+        return None;
+    }
+    Some(parse_start_layout(&text?))
+}
+
+/// Extract pinned app IDs and expanded `.lnk` paths from `Export-StartLayout` JSON output.
+fn parse_start_layout(json: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in [r#""packagedAppId""#, r#""desktopAppLink""#] {
+        let mut rest = json;
+        while let Some(at) = rest.find(key) {
+            rest = &rest[at + key.len()..];
+            let Some(colon) = rest.find(':') else { break };
+            rest = rest[colon + 1..].trim_start();
+            if !rest.starts_with('"') {
+                continue;
+            }
+            let mut raw = String::new();
+            let mut chars = rest[1..].chars();
+            let mut esc = false;
+            for c in chars.by_ref() {
+                if esc {
+                    match c {
+                        '\\' => raw.push('\\'),
+                        '"' => raw.push('"'),
+                        'n' => raw.push('\n'),
+                        't' => raw.push('\t'),
+                        _ => raw.push(c),
+                    }
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    raw.push(c);
+                }
+            }
+            let val = if key == r#""desktopAppLink""# { expand_env(&raw) } else { raw };
+            if !val.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&val)) {
+                out.push(val);
+            }
+        }
+    }
+    out
+}
+
+fn expand_env(s: &str) -> String {
+    let mut buf = vec![0u16; 32_768];
+    let n = unsafe { ExpandEnvironmentStringsW(&HSTRING::from(s), Some(&mut buf)) } as usize;
+    if n > 0 && n <= buf.len() {
+        String::from_utf16_lossy(&buf[..n.saturating_sub(1)])
+    } else {
+        s.to_string()
+    }
+}
+
+/// Reports whenever Windows 11's Start menu pins (`start2.bin`) change.
+pub fn watch_start_pins(post: Post<Vec<String>>) {
+    crate::util::thread("start-pins-watch", move || {
+        // Send initial snapshot once on startup.
+        if let Some(pins) = start_pins() {
+            post(pins);
+        }
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+        let dir = PathBuf::from(local).join(r"Packages\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\LocalState");
+        if !dir.is_dir() {
+            return;
+        }
+        let h = unsafe {
+            FindFirstChangeNotificationW(
+                &HSTRING::from(dir.as_os_str()),
+                false,
+                FILE_NOTIFY_CHANGE_FILE_NAME | windows::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_LAST_WRITE | windows::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_SIZE,
+            )
+        };
+        let Ok(h) = h else { return };
+        if h.is_invalid() {
+            return;
+        }
+        let src = Source::Dir(h);
+        let mut last_sig = std::fs::metadata(dir.join("start2.bin")).and_then(|m| m.modified()).ok();
+        loop {
+            let r = unsafe { WaitForMultipleObjects(&[src.handle()], false, INFINITE) };
+            if r != WAIT_OBJECT_0 {
+                break;
+            }
+            if !src.arm() {
+                break;
+            }
+            // Wait for StartMenuExperienceHost to finish flushing start2.bin.
+            std::thread::sleep(std::time::Duration::from_millis(450));
+            let sig = std::fs::metadata(dir.join("start2.bin")).and_then(|m| m.modified()).ok();
+            if sig == last_sig {
+                continue;
+            }
+            last_sig = sig;
+            if let Some(pins) = start_pins() {
+                post(pins);
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,5 +819,14 @@ mod tests {
         for bad in [r"C:\a\pic.png", r"C:\a\notes.txt", r"C:\a\doc.pdf", r"C:\a\folder"] {
             assert!(!is_pinnable_file(bad), "{bad}");
         }
+    }
+    #[test]
+    fn parses_export_start_layout_json() {
+        let json = r#"{"pinnedList":[{"packagedAppId":"Vendor.App_abc!App"},{"desktopAppLink":"%SystemRoot%\\System32\\notepad.exe"}]}"#;
+        let pins = parse_start_layout(json);
+        assert_eq!(pins.len(), 2);
+        assert_eq!(pins[0], "Vendor.App_abc!App");
+        assert!(pins[1].to_ascii_lowercase().ends_with("notepad.exe"));
+        assert!(!pins[1].contains('%'));
     }
 }

@@ -249,6 +249,8 @@ pub struct App {
     pins_were: Vec<String>,
     /// Last Explorer `Taskband` pin snapshot, used to sync live Explorer "Pin to taskbar" changes.
     explorer_pins: Option<Vec<String>>,
+    /// Last Windows 11 Start menu pin snapshot (`Export-StartLayout`), used to sync "Pin to Start".
+    explorer_start_pins: Option<Vec<String>>,
     quit: bool,
 }
 
@@ -351,6 +353,7 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             explorer_pins: None,
+            explorer_start_pins: None,
             quit: false,
         };
         a.tidy();
@@ -369,6 +372,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         os::apps::watch_pins(a.link.post(Msg::Pins));
+        os::apps::watch_start_pins(a.link.post(Msg::StartPins));
         os::wallpaper_engine::watch(a.link.post(|()| Msg::WallpaperChanged));
         let _ = a.to.media.send(media::Cmd::PreferSpotify(a.st.cfg.home.prefer_spotify));
         a.refresh_apps();
@@ -1263,6 +1267,45 @@ impl App {
                     }
                 }
                 self.windows();
+            }
+            Msg::StartPins(v) => {
+                // Resolve each StartLayout entry (AUMID or `.lnk`) into Smooth's canonical app ID.
+                let resolved: Vec<String> = v
+                    .iter()
+                    .filter_map(|raw| {
+                        if raw.contains(":\\") {
+                            os::apps::resolve_pin(raw, &self.st.apps)
+                        } else {
+                            self.st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(raw)).map(|a| a.id.clone()).or_else(|| Some(raw.clone()))
+                        }
+                    })
+                    .collect();
+                let prev = self.explorer_start_pins.replace(resolved.clone());
+                if let Some(prev) = prev {
+                    let mut cur = crate::views::start::pinned(&self.st);
+                    let mut changed = false;
+                    let mut last_added = String::new();
+                    for id in &resolved {
+                        if !prev.iter().any(|p| p.eq_ignore_ascii_case(id)) && !cur.iter().any(|p| p.eq_ignore_ascii_case(id)) {
+                            last_added = self.st.app_name(id);
+                            cur.push(id.clone());
+                            changed = true;
+                        }
+                    }
+                    for id in &prev {
+                        if !resolved.iter().any(|p| p.eq_ignore_ascii_case(id)) {
+                            let before = cur.len();
+                            cur.retain(|p| !p.eq_ignore_ascii_case(id));
+                            changed |= cur.len() != before;
+                        }
+                    }
+                    if changed {
+                        self.set(|c| c.bar.start_pins = Some(cur));
+                        if !last_added.is_empty() {
+                            self.say(tr("Pin to Start"), &last_added);
+                        }
+                    }
+                }
             }
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);
@@ -2473,6 +2516,9 @@ impl App {
             stripped_was.glass_splay = now.look.glass_splay;
             stripped_was.glass_border = now.look.glass_border;
             let liquid_only = was.general.language == now.general.language && stripped_was == now.look && self.effective_material() == smooth_core::config::Material::Glass;
+            let mut no_accent_was = was.look.clone();
+            no_accent_was.accent = now.look.accent.clone();
+            let accent_only = was.general.language == now.general.language && no_accent_was == now.look;
             if liquid_only {
                 let liq = smooth_compose::Liquid {
                     refraction: now.look.glass_refraction,
@@ -2488,6 +2534,10 @@ impl App {
                     s.update_liquid(liq);
                 }
                 self.dirty |= topic::VIEW;
+            } else if accent_only {
+                // Update accent palette live without tearing down/rebuilding Glass layers or backdrops.
+                self.look();
+                self.dirty = topic::ALL;
             } else {
                 if was.look.font != now.look.font {
                     self.gfx.shared.set_family(&now.look.font);

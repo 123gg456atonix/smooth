@@ -62,7 +62,7 @@ fn glance(bgra: &[u8]) -> u64 {
 }
 
 /// So many black pictures are not believed after a change of size. Then it is really dark there.
-const DOUBT: u32 = 2;
+const DOUBT: u32 = 4;
 
 /// Captures the live screen (including open apps, browsers, videos, and Wallpaper Engine)
 /// through the Windows Magnification API using `MW_FILTERMODE_EXCLUDE` so Smooth's own
