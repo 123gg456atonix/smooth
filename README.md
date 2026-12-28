@@ -12,9 +12,13 @@ in MB/s or Mbps, a choice of what stands beside the song, a music player in quic
 pill at one width. [RELEASE_NOTES.md](RELEASE_NOTES.md)
 has the details and the measurements.
 
+![Steam downloads, notifications at the top, the player in quick settings, three kinds of music pill, and the list that ends programs in the background](docs/images/light-features.webp)
+
+*Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
+
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
-*The pictures here are from the official Smooth.*
+*This picture, the banner and those further down are from the official Smooth.*
 
 ## What it does
 
