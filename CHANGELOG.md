@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0-light.5
+
+### New
+
+- **Your Steam games on the bar.** The Steam island opens your installed games as covers: click one to play, drag it to its place,
+  right-click it for more. It marks the game that is running, shows what you played last, and your status can be changed there.
+- A download is on top of the games, with its speed, graph and pause. The island is now always there; to have it only while
+  something downloads, as before, choose *Settings → Steam and network → Show it → While downloading*.
+- **How your graphics card is doing**: the GPU panel has a second tab with its memory, temperatures, clocks, power and fan, as
+  the driver of AMD or NVIDIA tells them.
+
 ## 0.6.0-light.4
 
 ### Fixed

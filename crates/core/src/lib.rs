@@ -39,4 +39,4 @@ pub const APP: &str = "Smooth";
 /// name above, so that only one Smooth is ever in charge of the taskbar.
 pub const EDITION: &str = "Smooth Light";
 /// The version of Smooth it is made from, and its own number.
-pub const EDITION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-light.4");
+pub const EDITION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-light.5");
