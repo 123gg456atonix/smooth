@@ -272,10 +272,12 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
-    pub top: Option<bool>,
+    pub gpu: bool,
+    /// Also which programs take the most.
+    pub top: bool,
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
+/// Measures the computer when asked.
 pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
     let link = link.clone();
@@ -285,14 +287,19 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
-            let list = match ask.top {
-                Some(m) => Some(s.top(6, m)),
-                None => {
-                    s.clear_top();
-                    None
+            if s.stale() {
+                // A load needs two looks, and nobody wants to wait for the next one.
+                s.sample(ask.disks, ask.disk_activity, ask.gpu);
+                if ask.top {
+                    s.top(0);
                 }
-            };
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            let now = s.sample(ask.disks, ask.disk_activity, ask.gpu);
+            let list = ask.top.then(|| s.top(6));
+            if list.is_none() {
+                s.clear_top();
+            }
             link.send(Msg::Stats(now, list));
         }
     });

@@ -23,6 +23,11 @@ fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
     (cols, most, most / 1.6 + HEAD)
 }
 
+/// Whether there is room for a button that closes the window.
+fn closes(r: smooth_core::Rect) -> bool {
+    r.w > 90.0
+}
+
 /// Column and row of the `i`th of `n` windows. A last row that is not full stands in the middle.
 fn cell(i: usize, n: usize, cols: usize) -> (f32, f32) {
     let row = i / cols;
@@ -54,6 +59,7 @@ pub fn draw(ui: &mut Ui) {
     }
     let (cols, w, h) = grid(st.switch.len(), ui.ctx);
     let left = a.cx() - cols as f32 * w / 2.0;
+    let mut shown = vec![];
     for (i, hwnd) in st.switch.iter().enumerate() {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
         let id = st.owner.get(hwnd).cloned().unwrap_or_default();
@@ -69,6 +75,9 @@ pub fn draw(ui: &mut Ui) {
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
+        if closes(r) {
+            t.cut_right(26.0);
+        }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
         // Slightly darker backing tile so stale wallpaper never flashes before DWM draws.
@@ -77,6 +86,11 @@ pub fn draw(ui: &mut Ui) {
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         }
         ui.out.thumbs.push((*hwnd, shot));
+        shown.push((r, *hwnd, &win.title));
+    }
+    // After all the windows: the keys count on those being the first.
+    for (r, hwnd, title) in shown.into_iter().filter(|s| closes(s.0)) {
+        ui.icon_button(rect(r.right() - 29.0, r.y + 4.0, 24.0, 24.0), g::CLOSE, &format!("{} {title}", tr("Close")), Act::CloseWindow(hwnd));
     }
 }
 

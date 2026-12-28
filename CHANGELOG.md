@@ -14,9 +14,12 @@ those who use Smooth: what they will notice, in plain words.
 - **The search is at the bottom of Start**, and with several screens you choose which islands the others show.
 - **Chat with T3 Code** in the panel of the AI limits, by adame: your threads, new ones, dictation and pictures of the screen. It needs
   T3 Code on the same PC, and can be switched off under *AI and T3 Code*.
+- **How busy the graphics card is**, on the bar and with the programs that use it most: *Islands* → *GPU*.
+- **A button to close a window** in Alt+Tab.
 
 ### Fixed
 
+- The programs in the panels of the memory and the processor are there at once. Before, the list came a second later.
 - With a hidden bar, Alt+Tab began with an old picture in its glass.
 - Glass that moves is drawn once for every frame of the monitor. Before, it could not keep up above 60 Hz.
 - Without springs, panels no longer hitch halfway while they open and close.
