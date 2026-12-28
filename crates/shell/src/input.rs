@@ -247,12 +247,7 @@ impl App {
         }
         let was = std::mem::replace(&mut self.hover, hit);
         let on_pill = matches!(hit, Some((_, Slot::Bar(Island::Pill), _)));
-        if on_pill != self.st.pill_hover {
-            self.st.pill_hover = on_pill;
-            if self.st.pill() == Pill::Media {
-                self.dirty |= topic::PILL;
-            }
-        }
+        self.set_pill_hover(on_pill);
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
@@ -416,7 +411,8 @@ impl App {
                 Grab::Text(*f, slot)
             }
             _ => {
-                if button == Button::Left && matches!(slot, Slot::Bar(_)) {
+                let child_btn = matches!(spot.act, Act::Media(_) | Act::TimerPause);
+                if button == Button::Left && matches!(slot, Slot::Bar(_)) && !child_btn {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
@@ -683,12 +679,7 @@ impl App {
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
         });
         self.hover = None;
-        if self.st.pill_hover {
-            self.st.pill_hover = false;
-            if self.st.pill() == Pill::Media {
-                self.dirty |= topic::PILL;
-            }
-        }
+        self.set_pill_hover(false);
         self.point(n, Some((x, y)));
         self.point_clip();
     }

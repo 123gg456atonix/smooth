@@ -318,7 +318,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, ctx.w),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
@@ -712,7 +712,43 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-fn pill(f: &mut Flow, st: &State) {
+/// Stable text width for the current song's pill. When lyrics are loaded, fits the
+/// longest lines (up to a screen-proportional ceiling) so lines are not cut off at
+/// 210 px and the pill does not resize from line to line.
+fn media_text_width(st: &State, sh: &Shared, title: &str, artist: &str, screen_w: f32) -> f32 {
+    let mut w = sh.measure(title, 13.0, 600, None).0;
+    let max_w = (screen_w * 0.28).clamp(210.0, 380.0);
+    let min_w = if st.track.as_ref().is_some_and(|t| t.can_shuffle || t.can_repeat) { 130.0 } else { 60.0 };
+    if st.cfg.home.lyrics {
+        if let Some((k, l)) = &st.lyrics {
+            if *k == smooth_core::lyrics::key(artist, title) {
+                w = w.max(sh.measure(artist, 11.5, 400, None).0);
+                if !l.lines.is_empty() {
+                    // Measure the 3 longest lines by byte length to catch the widest rendered line cheaply.
+                    let mut top: [&str; 3] = [""; 3];
+                    for (_, line) in &l.lines {
+                        if let Some(min_idx) = top.iter().enumerate().min_by_key(|(_, s)| s.len()).map(|(i, _)| i) {
+                            if line.len() > top[min_idx].len() {
+                                top[min_idx] = line.as_str();
+                            }
+                        }
+                    }
+                    for line in top.into_iter().filter(|s| !s.is_empty()) {
+                        w = w.max(sh.measure(line, 11.5, 400, None).0);
+                    }
+                } else if !l.plain.trim().is_empty() {
+                    w = w.max(sh.measure(l.plain.trim(), 11.5, 400, None).0);
+                }
+                return (w.ceil() + 2.0).clamp(min_w, max_w);
+            }
+        }
+    }
+    let second = st.lyric().unwrap_or(artist);
+    w = w.max(sh.measure(second, 11.5, 400, None).0);
+    (w.ceil() + 2.0).clamp(min_w, 210.0)
+}
+
+fn pill(f: &mut Flow, st: &State, screen_w: f32) {
     let c = f.c;
     match st.pill() {
         Pill::Idle => {
@@ -759,43 +795,87 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(10.0);
-            let second = st.lyric().unwrap_or(&t.artist);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(second, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            let shown = media_text_width(st, f.sh, &t.title, &t.artist, screen_w);
+            let alpha = st.pill_btn_alpha.clamp(0.0, 1.0);
+            let content_x = 8.0 + 30.0 + 10.0;
+            let cover_right = 8.0 + 30.0;
+            let avail = shown + 14.0 + 26.0 + 16.0;
+            let pill_right = content_x + avail;
+            let clip_r = rect(cover_right + 2.0, 2.0, pill_right - cover_right - 6.0, f.h - 4.0);
+            let travel = f.h;
+            let text_off = -alpha * travel;
             f.add(shown, |ui, r| {
-                let full = ui.p.measure(&t.title, 13.0, 600);
-                let second = st.lyric().unwrap_or(&t.artist);
-                let (title, artist) = if second.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
-                let style = Ui::style(13.0, 600, c.text, Align::Left);
-                if full > r.w && st.cfg.look.marquee && st.look.animations {
-                    ui.out.marquee = Some((title, t.title.clone(), style));
-                } else {
-                    ui.p.text(&t.title, title, style);
-                }
-                if let Some(a) = artist {
-                    ui.text(second, a, 11.5, 400, if st.lyric().is_some() { c.accent } else { c.dim });
+                if alpha < 0.99 {
+                    let full = ui.p.measure(&t.title, 13.0, 600);
+                    let second = st.lyric().unwrap_or(&t.artist);
+                    let (title, artist) = if second.is_empty() { (r.offset(0.0, text_off), None) } else { (rect(r.x, 6.0 + text_off, r.w, 18.0), Some(rect(r.x, 23.0 + text_off, r.w, 16.0))) };
+                    let style = Ui::style(13.0, 600, c.text, Align::Left);
+                    if full > r.w && st.cfg.look.marquee && st.look.animations && alpha < 0.05 {
+                        ui.out.marquee = Some((title, t.title.clone(), style));
+                    } else {
+                        ui.p.clip(clip_r);
+                        ui.p.text(&t.title, title, style);
+                        ui.p.unclip();
+                    }
+                    if let Some(a) = artist {
+                        ui.p.clip(clip_r);
+                        let sub = if st.lyric().is_some() { c.accent } else { c.dim };
+                        ui.text(second, a, 11.5, 400, sub);
+                        ui.p.unclip();
+                    }
                 }
             });
             f.gap(14.0);
-            if st.pill_hover {
-                use smooth_platform::media::Cmd;
-                let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-                f.add(26.0, |ui, r| {
-                    ui.icon_button(r.center(26.0, 26.0), g::PREV, tr("Previous"), Act::Media(Cmd::Prev));
-                });
-                f.gap(2.0);
-                f.add(26.0, |ui, r| {
-                    ui.icon_button(r.center(26.0, 26.0), gl, l, Act::Media(Cmd::Toggle));
-                });
-                f.gap(2.0);
-                f.add(26.0, |ui, r| {
-                    ui.icon_button(r.center(26.0, 26.0), g::NEXT, tr("Next"), Act::Media(Cmd::Next));
-                });
-                f.gap(10.0);
-            } else {
-                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-                f.gap(16.0);
-            }
+            f.add(26.0, |ui, r| {
+                let wave_a = (1.0 - alpha * 1.6).clamp(0.0, 1.0);
+                if wave_a > 0.01 {
+                    ui.out.wave = Some((r.center(26.0, 20.0), music_color(st).alpha(wave_a)));
+                }
+                if alpha > 0.01 || st.pill_hover {
+                    use smooth_platform::media::{Cmd, Repeat};
+                    let tint = music_color(st);
+                    let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                    let mut items: Vec<(char, &str, Cmd, Color, bool)> = Vec::with_capacity(5);
+                    if t.can_shuffle {
+                        items.push((g::SHUFFLE, "Shuffle", Cmd::Shuffle, if t.shuffle { tint } else { c.dim }, false));
+                    }
+                    items.push((g::PREV, tr("Previous"), Cmd::Prev, c.text, false));
+                    items.push((gl, l, Cmd::Toggle, c.text, true));
+                    items.push((g::NEXT, tr("Next"), Cmd::Next, c.text, false));
+                    if t.can_repeat {
+                        let rg = if t.repeat == Repeat::One { g::REPEAT_ONE } else { g::REPEAT };
+                        let rl = if t.repeat == Repeat::One { "Repeat one" } else { "Repeat" };
+                        let rc = if t.repeat != Repeat::Off { tint } else { c.dim };
+                        items.push((rg, rl, Cmd::Repeat, rc, false));
+                    }
+                    // Edge-to-edge buttons slide up from below inside the pill clip so shifting
+                    // between them glides the hover highlight without flickering.
+                    let btn_w = 34.0;
+                    let btn_h = 32.0;
+                    let ctrl_w = btn_w * items.len() as f32;
+                    let x0 = (cover_right + (pill_right - cover_right - ctrl_w) / 2.0).round();
+                    let y_rest = (r.h - btn_h) / 2.0;
+                    let btn_off = (1.0 - alpha) * travel;
+                    let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+                    ui.p.clip(clip_r);
+                    for (idx, (glyph, label, cmd, col, is_play)) in items.into_iter().enumerate() {
+                        let bx = x0 + idx as f32 * btn_w;
+                        let br = rect(bx, y_rest + btn_off, btn_w, btn_h);
+                        if is_play {
+                            ui.p.circle(br.cx(), br.cy(), 15.0, col);
+                            ui.p.icon(glyph, br, 13.5, ink);
+                        } else {
+                            let size = if matches!(cmd, Cmd::Shuffle | Cmd::Repeat) { 13.5 } else { 14.0 };
+                            ui.p.icon(glyph, br, size, col);
+                        }
+                        if st.pill_hover {
+                            ui.spot(rect(bx, y_rest, btn_w, btn_h), label, btn_h / 2.0, Act::Media(cmd));
+                        }
+                    }
+                    ui.p.unclip();
+                }
+            });
+            f.gap(16.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
@@ -998,5 +1078,23 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    #[test]
+    fn media_width_fits_song_lyrics_without_hover_shift() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.home.lyrics = true;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let long_line = "This is a much longer lyric line that used to get truncated";
+        st.lyrics = Some((smooth_core::lyrics::key("Artist", "Song"), smooth_core::lyrics::Lyrics { lines: vec![(0.0, "Short".into()), (4.0, long_line.into())], plain: String::new() }));
+        let w_rest = media_text_width(&st, &sh, "Song", "Artist", 1920.0);
+        st.pill_hover = true;
+        let w_hover = media_text_width(&st, &sh, "Song", "Artist", 1920.0);
+        assert_eq!(w_rest, w_hover);
+        assert!(w_rest > 210.0 && w_rest <= 380.0);
+        st.lyrics = None;
+        assert!(media_text_width(&st, &sh, "Song", "Artist", 1920.0) < 210.0);
     }
 }

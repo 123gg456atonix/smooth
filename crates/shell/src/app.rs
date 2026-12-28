@@ -92,6 +92,8 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// Animates the hover-only music controls fading into the pill.
+    PillHover,
 }
 
 struct TrayMenu {
@@ -206,6 +208,7 @@ pub struct App {
     pub before: isize,
     active: bool,
     tray_menu: Option<TrayMenu>,
+    pill_anim: Option<(Instant, f32, f32)>,
     passing: Option<Passing>,
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
@@ -328,6 +331,7 @@ impl App {
             passing: None,
             active: false,
             tray_menu: None,
+            pill_anim: None,
             covered: vec![],
             reached: vec![],
             revealed: None,
@@ -837,6 +841,24 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::PillHover => {
+                if let Some((start, from, to)) = self.pill_anim {
+                    const DUR: f32 = 0.22;
+                    let t = (start.elapsed().as_secs_f32() / DUR).clamp(0.0, 1.0);
+                    // Smooth cubic ease-out.
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    self.st.pill_btn_alpha = from + (to - from) * eased;
+                    if t >= 1.0 {
+                        self.st.pill_btn_alpha = to;
+                        self.pill_anim = None;
+                    } else {
+                        self.after(Tick::PillHover, 16);
+                    }
+                    if self.st.pill() == Pill::Media {
+                        self.dirty |= topic::PILL;
+                    }
+                }
+            }
         }
     }
 
@@ -1644,6 +1666,8 @@ impl App {
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.st.pill_hover = false;
+        self.st.pill_btn_alpha = 0.0;
+        self.pill_anim = None;
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -2265,6 +2289,24 @@ impl App {
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
+    }
+    /// Smoothly fade the pill's hover-only music controls in or out.
+    pub fn set_pill_hover(&mut self, on: bool) {
+        if on == self.st.pill_hover {
+            return;
+        }
+        self.st.pill_hover = on;
+        let to = if on { 1.0 } else { 0.0 };
+        if self.motion.reduced || self.st.pill() != Pill::Media {
+            self.pill_anim = None;
+            self.st.pill_btn_alpha = to;
+            if self.st.pill() == Pill::Media {
+                self.dirty |= topic::PILL;
+            }
+            return;
+        }
+        self.pill_anim = Some((Instant::now(), self.st.pill_btn_alpha, to));
+        self.after(Tick::PillHover, 16);
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
     fn tray_in_panel(&self) -> bool {
