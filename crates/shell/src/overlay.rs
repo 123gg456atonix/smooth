@@ -140,6 +140,8 @@ pub struct Overlay {
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
     /// The islands, and what opens above them.
+    shade: SpriteVisual,
+    shade_opacity: f32,
     bars: ContainerVisual,
     panels: ContainerVisual,
     touch: Touch,
@@ -199,8 +201,17 @@ impl Overlay {
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let shade = c.CreateSpriteVisual()?;
+        let strip_h = (layout::STRIP * scale).round();
+        let shade_y = if st.cfg.bar.edge == Edge::Bottom { m.h as f32 - strip_h } else { 0.0 };
+        shade.SetSize(windows_numerics::Vector2 { X: m.w as f32, Y: strip_h })?;
+        shade.SetOffset(windows_numerics::Vector3 { X: 0.0, Y: shade_y, Z: 0.0 })?;
+        shade.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color { A: 255, R: 0, G: 0, B: 0 })?)?;
+        shade.SetOpacity(0.0)?;
+        shade.SetIsVisible(false)?;
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
+        root.Children()?.InsertAtTop(&shade)?;
         root.Children()?.InsertAtTop(&touch.visual)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
@@ -213,6 +224,8 @@ impl Overlay {
             input_bounds: (0, 0, 1, 1),
             gfx: gfx.clone(),
             _target: target,
+            shade,
+            shade_opacity: 0.0,
             bars,
             panels,
             touch,
@@ -979,6 +992,27 @@ impl Overlay {
     pub fn keep_off(&mut self, st: &State, on: bool) {
         if std::mem::replace(&mut self.kept_off, on) != on {
             self.mask(st);
+        }
+    }
+    /// Fade the dark strip behind the bar pills when a window is maximized on this screen.
+    pub fn set_maximized_shade(&mut self, opacity: f32, motion: Motion, instant: bool) {
+        let to = opacity.clamp(0.0, 1.0);
+        if (self.shade_opacity - to).abs() < 0.001 && !instant {
+            return;
+        }
+        self.shade_opacity = to;
+        if to > 0.001 {
+            let _ = self.shade.SetIsVisible(true);
+        }
+        let dur = if instant || motion.reduced { Duration::ZERO } else { Duration::from_millis(200) };
+        if dur.is_zero() {
+            let _ = self.shade.SetOpacity(to);
+            if to <= 0.001 {
+                let _ = self.shade.SetIsVisible(false);
+            }
+        } else {
+            // Animate from current live opacity (`None`) so rapid toggles stay smooth without snapping.
+            let _ = smooth_compose::glass::fade(&self.shade, None, to, dur, Duration::ZERO);
         }
     }
     /// The pointer touches the edge where the bar is hidden: answer at once.
