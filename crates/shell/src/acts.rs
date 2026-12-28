@@ -447,6 +447,11 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::OpenSoundSettings => {
+                self.expect();
+                self.close(false);
+                util::thread("open-sound", notify::open_sound_settings);
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
