@@ -119,6 +119,8 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Custom,
+    /// There only while Steam downloads something.
+    Steam,
 }
 
 impl Island {
@@ -138,6 +140,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
         Island::Custom,
+        Island::Steam,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {

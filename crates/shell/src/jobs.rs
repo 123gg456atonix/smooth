@@ -66,6 +66,7 @@ pub enum Msg {
     Lyrics(String, Option<Lyrics>),
     Readings(Vec<Reading>),
     Mouse(Option<os::mouse::Mouse>),
+    Steam(Option<smooth_core::steam::Progress>, Option<Arc<Pixels>>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -1139,6 +1140,21 @@ pub fn mouse(link: &Link) {
     let link = link.clone();
     thread("mouse", move || {
         link.send(Msg::Mouse(os::mouse::battery()));
+    });
+}
+
+/// Follows an active Steam download by reading Steam's log and manifest files.
+pub fn steam(link: &Link) {
+    static WATCH: Mutex<Option<os::steam::Watch>> = Mutex::new(None);
+    let link = link.clone();
+    thread("steam", move || {
+        let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if w.is_none() {
+            *w = os::steam::Watch::new();
+        }
+        let p = w.as_mut().and_then(|w| w.look());
+        let picture = w.as_ref().filter(|_| p.is_some()).and_then(|w| w.picture());
+        link.send(Msg::Steam(p, picture));
     });
 }
 

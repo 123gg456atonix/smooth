@@ -43,6 +43,7 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const PERIPHERALS: u32 = 1 << 25;
+    pub const STEAM: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -86,6 +87,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Batteries) | What::Widget(I::Batteries) => PERIPHERALS,
+        What::Island(I::Steam) | What::Widget(I::Steam) => STEAM,
         What::Island(I::Custom) | What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,

@@ -83,6 +83,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
             }
             Island::Batteries if !s.detail.is_empty() => Some(s.detail.clone()),
             Island::Batteries | Island::ShowDesktop => Some(s.label.clone()),
+            Island::Steam => Some(s.detail.clone()),
             _ => None,
         };
     }
@@ -134,6 +135,15 @@ fn detail(st: &State, i: Island) -> String {
             })
             .collect::<Vec<_>>()
             .join(", "),
+        Island::Steam => st.steam.as_ref().map_or(String::new(), |p| {
+            let mut v = vec![format!("{} / {}", bytes(p.done), bytes(p.total))];
+            if p.paused {
+                v.push(tr("Paused").into());
+            } else if p.speed > 0.0 {
+                v.push(speed(p.speed));
+            }
+            v.join(" · ")
+        }),
         _ => String::new(),
     }
 }
@@ -172,6 +182,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Batteries => Some(("Device batteries".to_string(), Act::Toggle(What::Widget(i)))),
+        Island::Steam => Some((super::settings::island_name(i).into(), Act::Toggle(What::Widget(i)))),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
@@ -321,6 +332,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st, ctx.w),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Steam if st.steam.is_none() => return,
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -530,6 +542,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             f.gap(5.0);
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
+        }
+        Island::Steam => {
+            let Some(p) = &st.steam else { return };
+            f.icon(if p.paused { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
+            f.gap(8.0);
+            let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
+            f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
+            f.gap(9.0);
+            f.add(64.0, |ui, r| {
+                let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+                ui.p.fill(b, 2.5, c.track);
+                ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
+            });
+            f.gap(9.0);
+            f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
         }
         Island::Custom => {
             f.icon(g::BOLT, 14.0, c.dim);

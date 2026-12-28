@@ -75,6 +75,7 @@ pub enum Tick {
     Limits,
     Widgets,
     Mouse,
+    Steam,
     Agents,
     /// Is there a new version?
     Update,
@@ -388,7 +389,7 @@ impl App {
         }
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Steam, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -789,6 +790,12 @@ impl App {
                     self.st.mouse = None;
                     self.st.mouse_stale = false;
                 }
+            }
+            Tick::Steam if self.st.cfg.bar.order.contains(&Island::Steam) => jobs::steam(&self.link),
+            Tick::Steam => {
+                (self.st.steam, self.st.steam_picture) = (None, None);
+                self.st.steam_speeds.clear();
+                self.dirty |= topic::STEAM;
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -1404,6 +1411,27 @@ impl App {
             Msg::Readings(v) => {
                 st.readings = v;
                 self.dirty |= topic::ALL;
+            }
+            Msg::Steam(p, picture) => {
+                match picture {
+                    Some(p) if st.steam_picture.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) => {}
+                    p => st.steam_picture = p.map(|p| (p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()))),
+                }
+                if st.steam.as_ref().map(|s| s.app) != p.as_ref().map(|s| s.app) {
+                    st.steam_speeds.clear();
+                }
+                if let Some(p) = p.as_ref().filter(|p| p.speed > 0.0) {
+                    st.steam_speeds.push_back(p.speed as f32);
+                    if st.steam_speeds.len() > 90 {
+                        st.steam_speeds.pop_front();
+                    }
+                }
+                if st.steam != p || p.is_some() {
+                    st.steam = p;
+                    self.dirty |= topic::STEAM;
+                }
+                let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                self.after(Tick::Steam, if self.st.steam.is_some() && seen { 2000 } else { 6000 });
             }
             Msg::Mouse(m) => {
                 match m {
@@ -2701,6 +2729,9 @@ impl App {
         }
         if was.widgets != now.widgets || (was.bar.order != now.bar.order && now.bar.order.contains(&Island::Custom)) {
             self.after(Tick::Widgets, 0);
+        }
+        if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Steam) != was.bar.order.contains(&Island::Steam) {
+            self.after(Tick::Steam, 0);
         }
         if was.bar.mouse_battery != now.bar.mouse_battery {
             self.after(Tick::Mouse, 0);
