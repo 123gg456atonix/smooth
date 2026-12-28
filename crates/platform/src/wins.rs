@@ -328,14 +328,24 @@ pub fn minimize(h: isize) {
 pub fn minimized(h: isize) -> bool {
     unsafe { IsIconic(hwnd(h)).as_bool() }
 }
-/// What is to be seen of a window on the desktop, and whether it is maximised. Nothing while it is minimised.
-pub fn frame(h: isize) -> Option<(Rect, bool)> {
-    let (w, mut r) = (hwnd(h), RECT::default());
+/// How a window lies on the desktop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// What is to be seen of it.
+    pub seen: Rect,
+    /// How far that is from its real corner: the invisible edges that are there to be grabbed.
+    pub edge: (f32, f32),
+    pub maximized: bool,
+}
+/// Nothing while it is minimised.
+pub fn frame(h: isize) -> Option<Frame> {
+    let (w, mut r, mut all) = (hwnd(h), RECT::default(), RECT::default());
     unsafe {
-        if IsIconic(w).as_bool() || DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+        if IsIconic(w).as_bool() || DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() || GetWindowRect(w, &mut all).is_err() {
             return None;
         }
-        (r.right > r.left && r.bottom > r.top).then(|| (from(r), IsZoomed(w).as_bool()))
+        let edge = ((r.left - all.left).max(0) as f32, (r.top - all.top).max(0) as f32);
+        (r.right > r.left && r.bottom > r.top).then(|| Frame { seen: from(r), edge, maximized: IsZoomed(w).as_bool() })
     }
 }
 /// Have Windows show the next change of a window without its own animation, or with it again. `false` when it

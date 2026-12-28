@@ -171,9 +171,6 @@ const BRAKE: f32 = 0.08;
 /// As fast as this, in pixels a second. What is slower stops sooner.
 const FAST: f32 = 1000.0;
 
-/// So much of the pace of an island is left for a window.
-const FAR: f32 = 0.62;
-
 /// How long a movement that takes the place of another needs to get going, if it was drawn without that.
 const SOFT: f32 = 0.06;
 
@@ -364,8 +361,10 @@ impl Motion {
     /// A window moves like an island. It has the whole screen to cross, so it takes more time, and there is no edge
     /// it could come away from.
     fn far(&self, p: Pair) -> Pair {
+        // What does not swing takes long over the last bit.
+        let far = if self.style == Style::Calm { 0.8 } else { 0.62 };
         let slower = |p| match p {
-            Path::Drawn { curve, pace, swing } => Path::Drawn { curve, pace: pace * FAR, swing },
+            Path::Drawn { curve, pace, swing } => Path::Drawn { curve, pace: pace * far, swing },
             p => p,
         };
         Pair { across: slower(p.across), down: slower(p.down), heave: None }

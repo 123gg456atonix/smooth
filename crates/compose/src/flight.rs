@@ -14,6 +14,8 @@ use windows::Win32::Graphics::Dwm::*;
 pub struct Place {
     pub rect: Rect,
     pub radius: f32,
+    /// What the picture of a window has to the left of it and above it, although nothing is to be seen there.
+    pub edge: (f32, f32),
 }
 impl Place {
     fn numbers(&self) -> [f32; 5] {
@@ -32,18 +34,16 @@ enum Way {
 /// How long it takes to show and to go.
 const SHOWS: f32 = 0.05;
 const GOES: f32 = 0.11;
-/// It speaks of having arrived when it is not larger than this, compared to the icon, or not smaller, compared to the window.
+/// It speaks of having arrived when it is not larger than this, compared to the icon, or when so many units of the
+/// window are missing.
 const AS_ICON: f32 = 1.7;
-const AS_WINDOW: f32 = 0.96;
-/// As much as a picture may be larger than its window: the edges Windows adds to a maximised one.
-const EDGES: f32 = 40.0;
-
+const MISSING: f32 = 5.0;
 struct Flight {
     source: isize,
     id: isize,
-    /// The size of the picture, and of the window it is of.
-    size: (f32, f32),
+    /// The size of the window it is of, and where that begins in the picture.
     full: (f32, f32),
+    edge: (f32, f32),
     page: IDCompositionVisual3,
     clip: IDCompositionRectangleClip,
     scale: IDCompositionScaleTransform,
@@ -67,12 +67,20 @@ struct Look {
 }
 /// The picture fills the shape and what is over is cut off, at both sides or at the bottom: a window is known by its
 /// top. So it is never squeezed.
-fn look(v: [f32; 5], size: (f32, f32), full: (f32, f32)) -> Look {
+fn look(v: [f32; 5], full: (f32, f32), edge: (f32, f32)) -> Look {
     let [cx, cy, w, h, r] = v;
     let (w, h) = (w.max(1.0), h.max(1.0));
     let k = (w / full.0).max(h / full.1);
     let seen = rect(cx - w / 2.0, cy - h / 2.0, w, h);
-    Look { seen, radius: r.clamp(0.0, w.min(h) / 2.0), scale: k, at: (cx - size.0 * k / 2.0, seen.y - (size.1 - full.1) * k / 2.0) }
+    Look { seen, radius: r.clamp(0.0, w.min(h) / 2.0), scale: k, at: (cx - (full.0 / 2.0 + edge.0) * k, seen.y - edge.1 * k) }
+}
+
+/// The middle of something that is so much larger than what lies under it that it covers that.
+fn covering(at: f32, under: f32, larger: f32) -> f32 {
+    if larger < 0.0 {
+        return at;
+    }
+    at.clamp(under - larger / 2.0, under + larger / 2.0)
 }
 
 fn between(v: &[(f32, f32)], t: f32) -> f32 {
@@ -85,7 +93,14 @@ fn between(v: &[(f32, f32)], t: f32) -> f32 {
 
 impl Flight {
     fn at(&self, now: Instant) -> [f32; 5] {
-        [0, 1, 2, 3, 4].map(|i| self.vals[i].value(now))
+        let mut v = [0, 1, 2, 3, 4].map(|i| self.vals[i].value(now));
+        if self.way == Way::Out {
+            // While it swings it is larger than its window, which is there already. It must not lay bare an edge of it.
+            for i in 0..2 {
+                v[i] = covering(v[i], self.vals[i].target(), v[i + 2] - self.vals[i + 2].target());
+            }
+        }
+        v
     }
     fn seen(&self, now: Instant) -> f32 {
         between(&self.veil.1, now.saturating_duration_since(self.veil.0).as_secs_f32())
@@ -97,7 +112,7 @@ impl Flight {
     }
     /// Have the window manager play all of it.
     fn play(&self, t: &Tree, now: Instant, steps: &[[f32; 5]]) -> Result<()> {
-        let looks: Vec<Look> = steps.iter().map(|v| look(*v, self.size, self.full)).collect();
+        let looks: Vec<Look> = steps.iter().map(|v| look(*v, self.full, self.edge)).collect();
         let line = |f: fn(&Look) -> f32, eps: f32| points(&looks.iter().map(f).collect::<Vec<_>>(), eps);
         let (dev, c) = (&t.dev, &self.clip);
         unsafe {
@@ -114,7 +129,7 @@ impl Flight {
             run(dev, &round, |a| c.SetBottomLeftRadiusY(a), |v| c.SetBottomLeftRadiusY2(v))?;
             run(dev, &round, |a| c.SetBottomRightRadiusX(a), |v| c.SetBottomRightRadiusX2(v))?;
             run(dev, &round, |a| c.SetBottomRightRadiusY(a), |v| c.SetBottomRightRadiusY2(v))?;
-            let k = line(|l| l.scale, 0.1 / self.size.0.max(self.size.1));
+            let k = line(|l| l.scale, 0.1 / self.full.0.max(self.full.1));
             run(dev, &k, |a| self.scale.SetScaleX(a), |v| self.scale.SetScaleX2(v))?;
             run(dev, &k, |a| self.scale.SetScaleY(a), |v| self.scale.SetScaleY2(v))?;
             run(dev, &line(|l| l.at.0, 0.1), |a| self.shift.SetOffsetX(a), |v| self.shift.SetOffsetX2(v))?;
@@ -194,7 +209,7 @@ impl Flights {
         head(f, now, window, m.grow((to.w - w) / k, (to.h - h) / k), scale);
         f.way = Way::Out;
         let steps = f.steps(now);
-        let near = steps.iter().position(|v| v[2] >= to.w * AS_WINDOW && v[3] >= to.h * AS_WINDOW).unwrap_or(0) as f32 * STEP;
+        let near = steps.iter().position(|v| v[2] >= to.w - MISSING * k && v[3] >= to.h - MISSING * k).unwrap_or(0) as f32 * STEP;
         f.near = Some(now + Duration::from_secs_f32(near));
         f.gone = None;
         f.veil = (now, vec![(0.0, f.seen(now)), (SHOWS, 1.0)]);
@@ -318,14 +333,12 @@ impl Flights {
             let _ = DwmUnregisterThumbnail(plain);
         }
         let ((page, clip, scale, shift), id) = made?;
-        let (size, r) = ((size.cx as f32, size.cy as f32), window.rect);
-        let same = (size.0 - r.w).abs() < EDGES && (size.1 - r.h).abs() < EDGES;
         let now = Instant::now();
         self.list.push(Flight {
             source,
             id,
-            size,
-            full: if same { (r.w, r.h) } else { size },
+            full: (size.cx as f32, size.cy as f32),
+            edge: window.edge,
             page,
             clip,
             scale,
@@ -361,17 +374,23 @@ mod tests {
 
     #[test]
     fn the_picture_fills_the_shape_and_is_never_squeezed() {
-        let size = (1600.0, 900.0);
-        let all = look([800.0, 450.0, 1600.0, 900.0, 8.0], size, size);
+        let (size, none) = ((1600.0, 900.0), (0.0, 0.0));
+        let all = look([800.0, 450.0, 1600.0, 900.0, 8.0], size, none);
         assert_eq!((all.scale, all.at, all.seen), (1.0, (0.0, 0.0), rect(0.0, 0.0, 1600.0, 900.0)));
-        let icon = look([500.0, 1000.0, 30.0, 30.0, 60.0], size, size);
+        let icon = look([500.0, 1000.0, 30.0, 30.0, 60.0], size, none);
         assert_eq!(icon.scale, 30.0 / 900.0);
         assert_eq!(icon.radius, 15.0, "not rounder than a circle");
         assert!((icon.at.0 + size.0 * icon.scale / 2.0 - 500.0).abs() < 1e-3, "the middle of it stays the middle");
-        assert_eq!(look([800.0, 450.0, 1600.0, 500.0, 8.0], size, size).at.1, 200.0, "its top is always to be seen");
-        // The picture of a maximised window has edges that are not on the screen.
-        let over = look([800.0, 450.0, 1600.0, 900.0, 0.0], (1622.0, 922.0), size);
+        assert_eq!(look([800.0, 450.0, 1600.0, 500.0, 8.0], size, none).at.1, 200.0, "its top is always to be seen");
+        // The edges to grab a window by are in the picture as well.
+        let over = look([800.0, 450.0, 1600.0, 900.0, 0.0], size, (11.0, 11.0));
         assert_eq!((over.scale, over.at), (1.0, (-11.0, -11.0)));
+    }
+    #[test]
+    fn it_never_lays_bare_what_it_covers() {
+        assert_eq!(covering(520.0, 500.0, 10.0), 505.0);
+        assert_eq!(covering(498.0, 500.0, 10.0), 498.0);
+        assert_eq!(covering(300.0, 500.0, -400.0), 300.0, "still on its way");
     }
     #[test]
     fn it_shows_as_much_as_it_should() {

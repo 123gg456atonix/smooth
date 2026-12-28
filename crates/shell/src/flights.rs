@@ -18,8 +18,7 @@ use windows::Win32::Foundation::HWND;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seat {
     pub icon: Rect,
-    pub home: Option<Rect>,
-    pub maximized: bool,
+    pub home: Option<wins::Frame>,
     pub scale: f32,
 }
 
@@ -84,9 +83,8 @@ pub fn seat(list: impl Iterator<Item = (isize, Rect, f32)>) {
         let old = std::mem::take(&mut a.seats);
         a.seats = list
             .map(|(h, icon, scale)| {
-                let was = old.get(&h).and_then(|s| Some((s.home?, s.maximized)));
-                let now = wins::frame(h).or(was);
-                (h, Seat { icon, home: now.map(|n| n.0), maximized: now.is_some_and(|n| n.1), scale })
+                let home = wins::frame(h).or_else(|| old.get(&h)?.home);
+                (h, Seat { icon, home, scale })
             })
             .collect();
     });
@@ -120,8 +118,8 @@ pub fn ready(h: isize) {
         }
         a.armed.push((h, Instant::now() + PRESSED));
         // It may have moved a moment ago.
-        if let (Some(s), Some((r, max))) = (a.seats.get_mut(&h), wins::frame(h)) {
-            (s.home, s.maximized) = (Some(r), max);
+        if let (Some(s), Some(now)) = (a.seats.get_mut(&h), wins::frame(h)) {
+            s.home = Some(now);
         }
         a.fly(h, |f, s, _| f.hold(h, s.window()));
     })
@@ -200,16 +198,16 @@ pub fn tick(now: Instant) -> (Vec<Did>, Option<Instant>) {
 impl Seat {
     /// In pixels of the desktop.
     fn window(&self) -> Place {
-        let round = if self.maximized { 0.0 } else { 8.0 * self.scale };
-        Place { rect: self.home.unwrap_or(self.icon), radius: round }
+        let Some(h) = self.home else { return self.icon() };
+        Place { rect: h.seen, radius: if h.maximized { 0.0 } else { 8.0 * self.scale }, edge: h.edge }
     }
     fn icon(&self) -> Place {
-        Place { rect: self.icon, radius: self.icon.w * 0.24 }
+        Place { rect: self.icon, radius: self.icon.w * 0.24, edge: (0.0, 0.0) }
     }
     fn within(mut self, (x, y): (i32, i32)) -> Seat {
         let (dx, dy) = (-x as f32, -y as f32);
         self.icon = self.icon.offset(dx, dy);
-        self.home = self.home.map(|r| r.offset(dx, dy));
+        self.home = self.home.map(|h| wins::Frame { seen: h.seen.offset(dx, dy), ..h });
         self
     }
 }
