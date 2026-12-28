@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -47,7 +48,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -59,11 +60,17 @@ impl App {
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
-                if self.is_open(&w, at.monitor) && !self.soft {
+                // The brief opens where it was clicked, and moves there if it is open in the other place.
+                let own = at.slot == Slot::Bar(Island::Status) && w == What::Home && self.st.cfg.home.in_place && !self.st.cfg.bar.floating_panels;
+                let island = own.then_some(Island::Status);
+                if self.is_open(&w, at.monitor) && !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.at == island) {
+                    if w == What::Widget(Island::Steam) && self.st.download.is_some() {
+                        return self.act(Act::Downloads, at);
+                    }
                     self.close(true)
                 } else {
-                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
-                    self.open(w, Some(at.monitor), from)
+                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(Island::Apps))).then_some(at.from);
+                    self.open_in(w, Some(at.monitor), from, island)
                 }
             }
             Act::Close => self.close(true),
@@ -236,8 +243,96 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::AiTab(tab) => {
+                self.st.t3_chat.tab = tab;
+                self.st.t3_chat.picked = true;
+                match tab {
+                    AiTab::Chat => {
+                        self.set_field(Some(Field::T3Chat));
+                        let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                        jobs::t3_load(&self.link, target);
+                        self.after(Tick::Agents, 500);
+                    }
+                    AiTab::Limits => {
+                        self.stop_dictation();
+                        self.set_field(None);
+                        self.after(Tick::Limits, 0);
+                    }
+                }
+                self.dirty |= topic::T3CHAT | topic::LIMITS | topic::VIEW;
+            }
+            Act::T3Thread(id) => {
+                self.st.t3_chat.composing_new = false;
+                self.st.t3_chat.active_thread = Some(id.clone());
+                self.st.t3_chat.error = None;
+                self.set_field(Some(Field::T3Chat));
+                jobs::t3_load(&self.link, Some(id));
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Act::T3New => {
+                self.st.t3_chat.composing_new = true;
+                self.st.t3_chat.messages.clear();
+                self.st.t3_chat.error = None;
+                if self.st.t3_chat.new_project.is_none() {
+                    self.st.t3_chat.new_project = self.st.t3_chat.projects.first().map(|p| p.id.clone());
+                }
+                self.set_field(Some(Field::T3Chat));
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Act::T3Project(pid) => {
+                self.st.t3_chat.new_project = Some(pid);
+                self.dirty |= topic::T3CHAT;
+            }
+            Act::T3Provider(pid) => {
+                self.st.t3_chat.new_provider = pid;
+                self.dirty |= topic::T3CHAT;
+            }
+            Act::T3Capture => {
+                let mon = self.screens.iter().find(|s| s.m.id == at.monitor).or_else(|| self.screens.first());
+                if let Some(s) = mon {
+                    let exclude: Vec<isize> = self.screens.iter().map(|sc| sc.show).collect();
+                    jobs::t3_capture(&self.link, s.m.x, s.m.y, s.m.w, s.m.h, exclude);
+                }
+            }
+            Act::T3ClearAttach => {
+                self.st.t3_chat.attached_shot = None;
+                self.dirty |= topic::T3CHAT;
+            }
+            Act::T3Dictate => {
+                if self.dictation.is_some() || self.st.t3_chat.listening {
+                    self.stop_dictation();
+                } else {
+                    self.set_field(Some(Field::T3Chat));
+                    self.st.t3_chat.error = None;
+                    self.st.t3_chat.listening = true;
+                    self.st.t3_chat.partial_speech.clear();
+                    self.dictation = Some(smooth_platform::speech::Dictation::start(self.link.post(jobs::Msg::T3Speech)));
+                    self.dirty |= topic::T3CHAT;
+                }
+            }
+            Act::T3Copy(idx, text) => {
+                if self.copy(&text) {
+                    self.st.t3_chat.copied = Some((idx, Instant::now() + Duration::from_millis(1600)));
+                    self.after(Tick::Agents, 1650);
+                    self.dirty |= topic::T3CHAT;
+                }
+            }
+            Act::T3OpenExternal => {
+                if let Some(id) = self.st.t3_chat.active_thread.clone() {
+                    self.act(Act::Agent(id), at);
+                } else if let Some(t3) = self.st.t3().cloned() {
+                    self.app(&t3.id, at.monitor);
+                }
+            }
             Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                let note = self
+                    .st
+                    .notes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .or(self.st.toast.as_ref().map(|t| &t.note))
+                    .or(self.st.notif_islands.iter().find(|i| i.toast.note.id == id).map(|i| &i.toast.note))
+                    .cloned();
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -246,12 +341,22 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::IslandDismiss(seq) => {
+                let id = self.st.notif_islands.iter().find(|i| i.seq == seq).map_or(0, |i| i.toast.note.id);
+                if id != 0 {
+                    self.to.notes(notify::Cmd::Remove(id));
+                    self.st.notes.retain(|n| n.id != id);
+                }
+                self.dismiss_island_seq(seq);
+            }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
                 self.st.toast = None;
+                self.dismiss_all_islands();
                 self.dirty |= topic::NOTES;
             }
+            Act::TestNotification => self.say(tr("Notification island"), tr("Notifications now appear here")),
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
@@ -391,6 +496,11 @@ impl App {
                 self.after(Tick::Wallpaper, 400);
                 jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine);
             }
+            Act::GpuTab(t) => {
+                self.st.gpu_tab = t;
+                self.dirty |= topic::STATS;
+                self.after(Tick::Stats, 0);
+            }
             Act::WallTab(t) => {
                 self.st.wall_tab = t;
                 self.dirty |= topic::WALL;
@@ -435,6 +545,24 @@ impl App {
                     }
                 });
             }
+            Act::Game(id) => {
+                let open: Vec<(isize, &str)> = self.st.wins.iter().map(|w| (w.hwnd, w.exe.as_str())).collect();
+                match smooth_core::tasks::to_show(&self.st.steam.windows(&id, &open), self.st.active) {
+                    Some(w) => {
+                        self.close(false);
+                        wins::activate(w);
+                    }
+                    // Running without a window: Steam knows better what to do.
+                    None => self.launch(crate::views::steam::app(&id), false),
+                }
+            }
+            Act::SteamStatus(s) => {
+                if let Some(to) = crate::views::steam::status_link(s) {
+                    self.st.steam_status = Some((s, self.st.steam.status, Instant::now() + Duration::from_secs(180)));
+                    self.dirty |= topic::STEAM;
+                    self.act(Act::Url(to.into()), at);
+                }
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -451,6 +579,34 @@ impl App {
                 self.expect();
                 self.close(false);
                 util::thread("open-sound", notify::open_sound_settings);
+            }
+            Act::SteamHold(on) => {
+                // It does so within a second; the next look shows what has come of it.
+                if let Some(p) = &mut self.st.download {
+                    (p.paused, p.speed) = (on, 0.0);
+                }
+                self.dirty |= topic::STEAM;
+                util::thread("steam hold", move || smooth_platform::download::hold(on));
+                self.cancel(Tick::Download);
+                self.after(Tick::Download, 2000);
+            }
+            Act::Downloads => {
+                // Steam takes a moment to answer a link, but its window can come at once.
+                let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
+                let window = self.st.wins.iter().find(own).map(|w| w.hwnd);
+                match window {
+                    Some(h) => {
+                        self.close(false);
+                        wins::activate(h);
+                    }
+                    None => {
+                        self.expect();
+                        self.close(false);
+                    }
+                }
+                util::thread("open", || {
+                    util::open("steam://open/downloads");
+                });
             }
             Act::Reveal(p) => {
                 self.expect();
@@ -504,7 +660,7 @@ impl App {
             }
             Act::EnableLiquidGlass => {
                 self.st.glass_open = true;
-                self.set(|c| c.look.material = smooth_core::config::Material::Glass);
+                self.set(|c| c.look.enable_liquid());
                 self.dirty |= topic::VIEW;
             }
             Act::ToggleGlassOptions => {
@@ -593,13 +749,17 @@ impl App {
             self.close(true);
         }
     }
-    fn dismiss(&mut self, id: u32) {
+    pub fn dismiss(&mut self, id: u32) {
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
+        }
+        let seqs: Vec<u64> = self.st.notif_islands.iter().filter(|i| i.toast.note.id == id).map(|i| i.seq).collect();
+        for seq in seqs {
+            self.dismiss_island_seq(seq);
         }
         self.dirty |= topic::NOTES;
     }
@@ -718,6 +878,42 @@ impl App {
                 }
             }
             Field::Name | Field::Font | Field::AccentHex | Field::Github => self.set_field(None),
+            Field::T3Chat => {
+                if self.st.t3_chat.sending {
+                    return;
+                }
+                let interim = std::mem::take(&mut self.st.t3_chat.partial_speech);
+                self.stop_dictation();
+                let text = match (text.is_empty(), interim.trim().is_empty()) {
+                    (false, false) => format!("{text} {}", interim.trim()),
+                    (true, false) => interim.trim().to_string(),
+                    _ => text,
+                };
+                let shot = self.st.t3_chat.attached_shot.take();
+                if text.is_empty() && shot.is_none() {
+                    return;
+                }
+                let payload = match (&shot, text.is_empty()) {
+                    (Some(p), true) => format!("Look at this picture of my screen: {p}"),
+                    (Some(p), false) => format!("{text}\n\n[Picture of my screen: {p}]"),
+                    (None, _) => text.clone(),
+                };
+                let shown = match (&shot, text.is_empty()) {
+                    (Some(_), true) => "📎 Picture of the screen".to_string(),
+                    (Some(_), false) => format!("{text}\n📎 Picture of the screen"),
+                    (None, _) => text,
+                };
+                self.st.t3_chat.messages.push(smooth_core::agents::ChatMessage { id: "pending".into(), role: smooth_core::agents::ChatRole::User, text: shown, streaming: false });
+                self.st.t3_chat.sending = true;
+                self.st.t3_chat.error = None;
+                let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                let proj = self.st.t3_chat.new_project.clone();
+                let prov = self.st.t3_chat.new_provider.as_deref().and_then(|pid| self.st.t3_chat.providers.iter().find(|p| p.id == pid).map(|p| (p.id.clone(), p.model.clone())));
+                clear(self);
+                jobs::t3_send(&self.link, target, proj, prov, payload);
+                self.after(Tick::Agents, 450);
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
         }
     }
     /// Fields that hold a setting take effect when they are left.

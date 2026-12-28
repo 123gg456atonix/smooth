@@ -53,6 +53,14 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// How a speed is told: megabytes or megabits a second.
+    Rate { Bytes, Bits }
+);
+choice!(
+    /// What stands beside the song in the pill: the sound itself, the buttons, or those and how far it is.
+    Beside { Wave, Buttons, Playback }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// Surface material mode: classic frosted blur or iOS-style Liquid Glass.
@@ -67,6 +75,29 @@ choice!(
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
+choice!(
+    /// Size of the top notification island. `Auto` follows the app's general size.
+    IslandSize { Auto, Small, Normal, Large }
+);
+choice!(
+    /// Which screen shows the top notification island.
+    IslandScreen { Main, Cursor, All }
+);
+choice!(
+    /// Animation feel of the top notification island.
+    IslandSpeed { Smooth, Fast, UltraSmooth }
+);
+
+impl IslandSize {
+    pub fn factor(self) -> f32 {
+        match self {
+            IslandSize::Auto | IslandSize::Normal => 1.0,
+            IslandSize::Small => 0.86,
+            IslandSize::Large => 1.18,
+        }
+    }
+}
+
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -109,6 +140,7 @@ pub enum Island {
     Apps,
     Memory,
     Cpu,
+    Gpu,
     Disk,
     Network,
     Ai,
@@ -119,6 +151,8 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Custom,
+    /// The games, and what Steam downloads.
+    Steam,
 }
 
 impl Island {
@@ -128,6 +162,7 @@ impl Island {
         Island::Apps,
         Island::Memory,
         Island::Cpu,
+        Island::Gpu,
         Island::Disk,
         Island::Network,
         Island::Ai,
@@ -138,6 +173,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
         Island::Custom,
+        Island::Steam,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -156,6 +192,7 @@ pub struct Config {
     pub search: SearchCfg,
     pub alerts: Alerts,
     pub games: Games,
+    pub steam: SteamCfg,
     pub feeds: Feeds,
     pub ai: Ai,
     /// User-defined JSON metric widgets; empty means no fetching at all.
@@ -236,6 +273,8 @@ pub struct Bar {
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
+    /// Islands that only the main screen shows.
+    pub main_only: Vec<Island>,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
@@ -246,6 +285,8 @@ pub struct Bar {
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
+    /// The island of the apps grows with its icons, so that they stay in it.
+    pub swell: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     /// A wireless mouse's battery beside the laptop's, asked of its
@@ -254,6 +295,7 @@ pub struct Bar {
     /// Show Wallpaper Engine projects inside the Wallpaper menu.
     pub wallpaper_engine: bool,
     pub disk: DiskShows,
+    pub rate: Rate,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -281,6 +323,10 @@ impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
 }
+impl Home {
+    pub const LYRICS_MIN: f32 = 100.0;
+    pub const LYRICS_MAX: f32 = 400.0;
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -294,8 +340,17 @@ pub struct Home {
     /// Fetch synced lyrics from LRCLIB for the playing song. Off by default:
     /// it is the one media feature that sends a song title off the PC.
     pub lyrics: bool,
+    /// With lyrics the pill keeps one width, whatever the length of the line that is sung.
+    pub steady_lyrics: bool,
+    /// That width, of the words alone.
+    pub lyrics_width: f32,
+    pub beside: Beside,
+    /// The player also stands at the top of the quick settings, while there is something to play.
+    pub in_quick: bool,
     /// Prefer Spotify when several media apps expose Windows SMTC sessions.
     pub prefer_spotify: bool,
+    /// Opens from the date and the time too when they are clicked, not only from the pill.
+    pub in_place: bool,
     pub focus_minutes: i64,
 }
 
@@ -323,6 +378,11 @@ pub struct Alerts {
     pub in_pill: bool,
     /// Play the Windows default notification sound on new notifications.
     pub sound: bool,
+    /// Show notifications in an animated island at the top of the screen.
+    pub island: bool,
+    pub island_size: IslandSize,
+    pub island_screen: IslandScreen,
+    pub island_speed: IslandSpeed,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -338,6 +398,23 @@ pub struct Games {
     /// Switch Liquid Glass to Blur and prune unused memory while a game or fullscreen app runs.
     pub blur_in_fullscreen: bool,
     pub exes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteamCfg {
+    pub favourites_only: bool,
+    /// The island is there only while Steam downloads something.
+    pub only_downloads: bool,
+    /// A row of the games played last, below the others.
+    pub recent: bool,
+    /// The user's own status, next to the name.
+    pub status: bool,
+    /// The order given to the games by dragging, by their numbers. Those that are gone keep their place; whoever is
+    /// not in here comes last.
+    pub order: Vec<String>,
+    /// Games that are not shown, by their numbers.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -372,6 +449,8 @@ impl Default for WidgetCfg {
 pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
+    /// Talk to T3 Code in the panel of the limits.
+    pub chat: bool,
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
@@ -425,14 +504,14 @@ impl Default for Look {
             shadow_radius: 34.0,
             shadow_opacity: 1.0,
             blur: 9,
-            glass_refraction: 68.0,
-            glass_depth: 38.0,
-            glass_dispersion: 48.0,
+            glass_refraction: 70.0,
+            glass_depth: 23.0,
+            glass_dispersion: 24.0,
             glass_frost: 0.0,
-            glass_light_angle: -45.0,
-            glass_light_intensity: 54.0,
-            glass_splay: 76.0,
-            glass_border: 0.0,
+            glass_light_angle: -180.0,
+            glass_light_intensity: 0.0,
+            glass_splay: 40.0,
+            glass_border: 9.0,
             accent: String::new(),
             logo: String::new(),
             font: String::new(),
@@ -444,6 +523,15 @@ impl Default for Look {
         }
     }
 }
+impl Look {
+    /// Switch Liquid Glass on. It looks best with a tint of its own, but one that somebody chose stays.
+    pub fn enable_liquid(&mut self) {
+        self.material = Material::Glass;
+        if self.tint == Look::default().tint {
+            self.tint = 0.66;
+        }
+    }
+}
 impl Default for Bar {
     fn default() -> Self {
         use Island::*;
@@ -452,17 +540,20 @@ impl Default for Bar {
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
+            main_only: vec![],
             floating_panels: false,
             hide: Hide::Never,
             maximized_shade: 0.0,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
+            swell: true,
             middle_click_closes: false,
             labels: true,
             mouse_battery: true,
             wallpaper_engine: true,
             disk: DiskShows::Free,
+            rate: Rate::Bytes,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -473,7 +564,22 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, prefer_spotify: true, focus_minutes: 25 }
+        Self {
+            media: true,
+            timer: true,
+            stash: true,
+            todo: true,
+            notifications: true,
+            calendar: true,
+            in_place: true,
+            lyrics: false,
+            steady_lyrics: true,
+            beside: Beside::Wave,
+            lyrics_width: 210.0,
+            in_quick: false,
+            prefer_spotify: true,
+            focus_minutes: 25,
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -488,12 +594,30 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, sound: false, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            island: false,
+            island_size: IslandSize::Auto,
+            island_screen: IslandScreen::Main,
+            island_speed: IslandSpeed::Smooth,
+            sound: false,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            muted: vec![],
+        }
     }
 }
 impl Default for Games {
     fn default() -> Self {
         Self { step_aside: true, blur_in_fullscreen: false, exes: vec![] }
+    }
+}
+impl Default for SteamCfg {
+    fn default() -> Self {
+        Self { favourites_only: false, only_downloads: false, recent: true, status: true, order: vec![], hidden: vec![] }
     }
 }
 impl Default for Feeds {
@@ -506,6 +630,7 @@ impl Default for Ai {
     fn default() -> Self {
         Self {
             t3: true,
+            chat: true,
             claude: true,
             codex: true,
             antigravity: false,
@@ -560,6 +685,7 @@ impl Config {
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
+            steam: section(&t, "steam"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
@@ -569,7 +695,7 @@ impl Config {
     }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
-        self.home.notifications || self.alerts.in_pill || self.alerts.codes
+        self.home.notifications || self.alerts.in_pill || self.alerts.island || self.alerts.codes
     }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -583,19 +709,23 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        // The pill is where the news and most panels appear.
+        let mut seen = std::collections::HashSet::from([Island::Pill]);
+        self.bar.main_only.retain(|i| seen.insert(*i));
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 34.0 };
         self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
         self.look.blur = self.look.blur.min(24);
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
-        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 68.0);
-        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 38.0);
-        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 48.0);
+        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 70.0);
+        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 23.0);
+        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 24.0);
         self.look.glass_frost = clamp(self.look.glass_frost, 0.0, 24.0, 0.0);
-        self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -45.0);
-        self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 54.0);
-        self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 76.0);
-        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 0.0);
+        self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -180.0);
+        self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 0.0);
+        self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 40.0);
+        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 9.0);
+        self.home.lyrics_width = clamp(self.home.lyrics_width, Home::LYRICS_MIN, Home::LYRICS_MAX, 210.0).round();
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         self.bar.maximized_shade = clamp(self.bar.maximized_shade, 0.0, 1.0, 0.0);
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -666,6 +796,14 @@ mod tests {
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
     #[test]
+    fn steam_is_off_until_asked_for() {
+        let mut c = Config::default();
+        assert!(!c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
+        c.bar.order.push(Island::Steam);
+        c.steam = SteamCfg { favourites_only: true, only_downloads: true, recent: false, status: false, order: vec!["620".into(), "10".into()], hidden: vec!["7".into()] };
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
     fn languages_round_trip() {
         for lang in ["auto", "en", "pl", "ru"] {
             let c = Config::parse(&format!("[general]\nlanguage = \"{lang}\"\n"));
@@ -673,6 +811,16 @@ mod tests {
             assert_eq!(c.general.language, lang);
         }
         assert_eq!(Config::parse("[general]\nlanguage = \"unknown\"\n").general.language, "auto");
+    }
+    #[test]
+    fn liquid_glass_brings_its_tint_unless_one_was_chosen() {
+        let mut l = Look::default();
+        assert_eq!((l.material, l.tint), (Material::Blur, 0.62));
+        l.enable_liquid();
+        assert_eq!((l.material, l.tint), (Material::Glass, 0.66));
+        let mut l = Look { tint: 0.4, ..Default::default() };
+        l.enable_liquid();
+        assert_eq!(l.tint, 0.4);
     }
     #[test]
     fn one_bad_value_costs_one_value() {
@@ -703,5 +851,22 @@ mod tests {
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.bar.maximized_shade, c.alerts.seconds), (0.95, "", 1.0, 2));
         assert_eq!(Config::parse("[bar]\nmaximized_shade = -0.5\n").bar.maximized_shade, 0.0);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn notification_island_config_round_trip() {
+        let mut c = Config::default();
+        assert!(!c.alerts.island);
+        assert_eq!(c.alerts.island_size, IslandSize::Auto);
+        assert_eq!(c.alerts.island_screen, IslandScreen::Main);
+        assert_eq!(c.alerts.island_speed, IslandSpeed::Smooth);
+        c.alerts.island = true;
+        c.alerts.island_size = IslandSize::Large;
+        c.alerts.island_screen = IslandScreen::Cursor;
+        c.alerts.island_speed = IslandSpeed::UltraSmooth;
+        c.home.notifications = false;
+        c.alerts.in_pill = false;
+        c.alerts.codes = false;
+        assert!(c.reads_notifications());
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 }

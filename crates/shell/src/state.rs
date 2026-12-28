@@ -1,6 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, ChatMessage, Phase, Project, ProviderOption};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
@@ -19,6 +19,43 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AiTab {
+    Chat,
+    #[default]
+    Limits,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct T3ChatState {
+    pub tab: AiTab,
+    /// Somebody chose that, so it stays.
+    pub picked: bool,
+    pub threads: Vec<Agent>,
+    pub projects: Vec<Project>,
+    pub providers: Vec<ProviderOption>,
+    pub active_thread: Option<String>,
+    pub composing_new: bool,
+    pub new_project: Option<String>,
+    pub new_provider: Option<String>,
+    pub messages: Vec<ChatMessage>,
+    pub sending: bool,
+    pub error: Option<String>,
+    pub attached_shot: Option<String>,
+    pub listening: bool,
+    pub partial_speech: String,
+    pub copied: Option<(usize, Instant)>,
+    pub server_online: bool,
+}
+
+/// The panel of the graphics card: who uses it, or how it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuTab {
+    #[default]
+    Programs,
+    Card,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WallTab {
@@ -58,8 +95,15 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    NotifIsland(u64),
     Settings(Page),
     Welcome(u8),
+}
+impl What {
+    /// Whether both belong to the same button: the switches have pages of their own.
+    pub fn same(&self, o: &What) -> bool {
+        self == o || matches!((self, o), (What::Quick(_), What::Quick(_)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +120,10 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// A game in the Steam panel, by its number.
+    Game(String),
+    /// What friends see.
+    Status,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -93,20 +141,45 @@ pub enum Menu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    General,
     Look,
+    Motion,
     Bar,
+    Islands,
+    Icons,
     Home,
     Search,
-    Alerts,
-    Keys,
+    Music,
+    Steam,
+    Devices,
     Ai,
     Feeds,
+    General,
+    Alerts,
+    Keys,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    /// In the order of the menu.
+    pub const ALL: [Page; 17] = [
+        Page::Look,
+        Page::Motion,
+        Page::Bar,
+        Page::Islands,
+        Page::Icons,
+        Page::Home,
+        Page::Search,
+        Page::Music,
+        Page::Steam,
+        Page::Devices,
+        Page::Ai,
+        Page::Feeds,
+        Page::General,
+        Page::Alerts,
+        Page::Keys,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,6 +208,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// Message composer for the attached T3 Code taskbar drawer.
+    T3Chat,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +233,7 @@ pub enum Slide {
     AccentValue,
     IconSize,
     MaximizedShade,
+    LyricsWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,8 +302,20 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    AiTab(AiTab),
+    T3Thread(String),
+    T3New,
+    T3Project(String),
+    T3Provider(Option<String>),
+    T3Capture,
+    T3ClearAttach,
+    T3Dictate,
+    T3Copy(usize, String),
+    T3OpenExternal,
     NoteDismiss(u32),
+    IslandDismiss(u64),
     NotesClear,
+    TestNotification,
     CopyCode,
     Day(Date),
     Month,
@@ -252,11 +340,15 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     WallTab(WallTab),
+    GpuTab(GpuTab),
     WallEngine(WallCmd),
     ScreenDay(i64),
     RunDialog,
     Terminal(bool),
     Url(String),
+    SteamHold(bool),
+    /// Its downloads, in the window it has open if there is one.
+    Downloads,
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -265,6 +357,10 @@ pub enum Act {
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
+    /// Go back to a game that is running.
+    Game(String),
+    /// Change what friends on Steam see.
+    SteamStatus(smooth_core::steam::Status),
     Update,
     ColorPicker,
     /// Confirms enabling Liquid Glass after the resource warning.
@@ -322,6 +418,23 @@ pub struct Toast {
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
+}
+
+#[derive(Clone, Debug)]
+pub struct NotifIsland {
+    pub toast: Toast,
+    pub phase: smooth_core::island::Phase,
+    pub until: Instant,
+    pub hold: Duration,
+    /// `None` shows on every screen (`IslandScreen::All`).
+    pub monitor: Option<isize>,
+    pub seq: u64,
+}
+
+impl NotifIsland {
+    pub fn shows_on(&self, monitor: isize) -> bool {
+        self.monitor.is_none_or(|m| m == monitor)
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -432,6 +545,10 @@ pub struct State {
     pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
     pub mouse: Option<os::mouse::Mouse>,
     pub mouse_stale: bool,
+    pub download: Option<smooth_core::download::Progress>,
+    pub download_picture: Option<(Arc<Pixels>, Rc<Bitmap>)>,
+    /// How fast it has been, a look every two seconds.
+    pub download_speeds: VecDeque<f32>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -439,6 +556,7 @@ pub struct State {
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
+    pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
     pub net_apps: Vec<os::stats::NetApp>,
@@ -446,8 +564,13 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub notif_islands: Vec<NotifIsland>,
+    pub notif_seq: u64,
+    /// Those that wait for a picture of what is behind them, and for how long each is shown.
+    pub notif_waiting: Vec<(Toast, Duration)>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
+    pub t3_chat: T3ChatState,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -473,8 +596,18 @@ pub struct State {
     pub wall_engine_running: bool,
     pub wall_paused: bool,
     pub wall_tab: WallTab,
+    pub gpu_tab: GpuTab,
+    /// What the driver told last.
+    pub card: Option<os::gpu::Card>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub steam: smooth_core::steam::Library,
+    /// The games that are being played.
+    pub playing: Vec<String>,
+    /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
+    pub steam_status: Option<(smooth_core::steam::Status, Option<smooth_core::steam::Status>, Instant)>,
+    /// The game that is being moved to another place, and where in the panel it was picked up.
+    pub lifted: Option<(String, f32, f32)>,
 
     // The interface itself.
     pub tab: Tab,
@@ -526,6 +659,7 @@ impl State {
             active: 0,
             attention: Default::default(),
             agents: None,
+            t3_chat: T3ChatState::default(),
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -545,18 +679,25 @@ impl State {
             peripheral_batteries: None,
             mouse: None,
             mouse_stale: false,
+            download: None,
+            download_picture: None,
+            download_speeds: Default::default(),
             screens: vec![],
             mode: None,
             plans: vec![],
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
+            gpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
             net_apps: vec![],
             notes: vec![],
             notes_denied: false,
             toast: None,
+            notif_islands: vec![],
+            notif_seq: 0,
+            notif_waiting: vec![],
             code: None,
             shot: None,
             volume_until: None,
@@ -581,8 +722,14 @@ impl State {
             wall_engine_running: false,
             wall_paused: false,
             wall_tab: WallTab::All,
+            gpu_tab: GpuTab::Programs,
+            card: None,
             recent: vec![],
             timer: None,
+            steam: Default::default(),
+            steam_status: None,
+            playing: vec![],
+            lifted: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -732,6 +879,10 @@ impl State {
         let b = &self.cfg.bar;
         b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
     }
+    /// Whether the bar of a screen has an island, if there is room for it.
+    pub fn on_screen(&self, i: Island, monitor: isize) -> bool {
+        monitor == self.main || !self.cfg.bar.main_only.contains(&i)
+    }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
         if !self.own_only(monitor) {
@@ -749,9 +900,10 @@ impl State {
             own
         }
     }
-    pub fn pill(&self) -> Pill {
-        let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
+    /// What the pill of one screen is about. Notifications, and the codes in them, are for the main one.
+    pub fn pill(&self, monitor: isize) -> Pill {
+        let (now, main) = (Instant::now(), monitor == self.main);
+        let toast = (main && !self.cfg.alerts.island).then(|| self.toast.as_ref().map(|t| t.until).filter(|t| *t > now)).flatten();
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
@@ -760,7 +912,7 @@ impl State {
             Pill::Shot
         } else if toast.is_some() {
             Pill::Toast
-        } else if self.code.as_ref().is_some_and(|c| c.until > now) {
+        } else if main && self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
@@ -857,15 +1009,29 @@ mod tests {
         assert!(st.agenda(d.add(2)).is_empty());
     }
     #[test]
+    fn only_the_main_screen_shows_notifications() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        (st.main, st.monitor) = (1, 2);
+        let until = Instant::now() + Duration::from_secs(60);
+        st.code = Some(Code { digits: "482913".into(), from: "Bank".into(), copied: false, until });
+        assert_eq!((st.pill(1), st.pill(2)), (Pill::Code, Pill::Idle));
+        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hello".into(), body: String::new(), at: 0, face: None, link: None };
+        st.toast = Some(Toast { note, until, to: To::Sender });
+        assert_eq!((st.pill(1), st.pill(2)), (Pill::Toast, Pill::Idle));
+        // The volume is no notification.
+        st.volume_until = Some(until);
+        assert_eq!((st.pill(1), st.pill(2)), (Pill::Volume, Pill::Volume));
+    }
+    #[test]
     fn the_pill_shows_events_of_your_own() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let d = Date::new(2026, 12, 24);
         let own = |title: &str, start| OwnEvent { title: title.into(), start };
         st.now = d.at(14 * 60 + 30);
         st.own = vec![own("Later", d.at(16 * 60)), own("Dentist", d.at(15 * 60))];
-        assert_eq!(st.pill(), Pill::Next(d.at(15 * 60), "Dentist".into()));
+        assert_eq!(st.pill(st.main), Pill::Next(d.at(15 * 60), "Dentist".into()));
         st.events = vec![Event { title: "Call".into(), place: String::new(), start: d.at(14 * 60 + 45), end: d.at(15 * 60), all_day: false }];
-        assert_eq!(st.pill(), Pill::Next(d.at(14 * 60 + 45), "Call".into()));
+        assert_eq!(st.pill(st.main), Pill::Next(d.at(14 * 60 + 45), "Call".into()));
         // One without a time is kept at midnight, and does not start then.
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];

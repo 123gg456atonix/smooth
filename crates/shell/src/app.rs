@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Beside, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -43,6 +43,12 @@ pub enum Tick {
     Stats,
     /// Something the pill shows has run out.
     Pill,
+    /// Top notification island phase transition.
+    NotifIsland,
+    /// Is the glass of the bar ready to come back?
+    BarReady,
+    /// Is the glass of a notification ready?
+    NotifReady,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -75,7 +81,9 @@ pub enum Tick {
     Limits,
     Widgets,
     Mouse,
+    Download,
     Agents,
+    Steam,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -83,11 +91,11 @@ pub enum Tick {
     Save,
     Restyle,
     Wallpaper,
-    /// Is the glass of the bar ready to come back?
-    BarReady,
     Glass,
     Display,
     Trim,
+    /// The wheel has stopped on the bar of a song.
+    Seek,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
@@ -143,6 +151,7 @@ pub struct Services {
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
     pub loader: Loader,
+    pub frames: jobs::Frames,
 }
 impl Services {
     pub fn notes(&self, c: notify::Cmd) {
@@ -185,6 +194,7 @@ pub struct App {
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
     batteries_due: Instant,
+    pub dictation: Option<os::speech::Dictation>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
@@ -195,6 +205,8 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    /// The wheel is moving through the song, which has not been told yet.
+    pub seeking: bool,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -217,6 +229,10 @@ pub struct App {
     maximized: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    /// When a panel with live glass was last open, or about to be.
+    glass_used: Option<Instant>,
+    /// When the computer was last measured.
+    stats_at: Option<Instant>,
     pub game: bool,
     visible: bool,
     /// The player whose sound moves the bars.
@@ -244,9 +260,13 @@ pub struct App {
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
+    /// Since when a notification waits for its picture.
+    notif_since: Instant,
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
+    /// Whether somebody listens to the changes of Steam already.
+    steam_watched: bool,
     /// About updates, from one run to the next.
     memory: Memory,
     /// The pins the order of the apps was made for.
@@ -296,6 +316,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
+            frames: jobs::Frames::new(&link),
         };
         let mut a = App {
             gfx,
@@ -317,12 +338,14 @@ impl App {
             used_up: HashMap::new(),
             agents_at: None,
             batteries_due: Instant::now(),
+            dictation: None,
             hover: None,
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
             key_used: false,
             turned: 0,
+            seeking: false,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -337,6 +360,8 @@ impl App {
             reached: vec![],
             maximized: vec![],
             revealed: None,
+            glass_used: None,
+            stats_at: None,
             game: false,
             visible: true,
             listening: None,
@@ -354,8 +379,10 @@ impl App {
             sketch: None,
             taking: None,
             reveal: false,
+            notif_since: Instant::now(),
             apps_at: None,
             apps_again: vec![],
+            steam_watched: false,
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             explorer_pins: None,
@@ -382,13 +409,14 @@ impl App {
         os::wallpaper_engine::watch(a.link.post(|()| Msg::WallpaperChanged));
         let _ = a.to.media.send(media::Cmd::PreferSpotify(a.st.cfg.home.prefer_spotify));
         a.refresh_apps();
+        a.follow_steam();
         a.wallpaper();
         if a.effective_material() == smooth_core::config::Material::Glass && a.st.cfg.look.glass != Glass::Solid {
             a.after(Tick::Glass, 16);
         }
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Download, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -417,6 +445,10 @@ impl App {
     }
     pub fn cancel(&mut self, t: Tick) {
         self.timers.retain(|x| x.0 != t);
+    }
+    /// Whether an open panel tells how far the song is.
+    fn shows_song_time(&self) -> bool {
+        self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home || p.what == What::Quick(Quick::Main) && self.st.cfg.home.in_quick)
     }
     pub fn waiting(&self, t: Tick) -> bool {
         self.timers.iter().any(|x| x.0 == t)
@@ -471,6 +503,9 @@ impl App {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
+            if dirty & topic::APPS != 0 {
+                self.seats();
+            }
         }
         let now = Instant::now();
         if self.live_glass() {
@@ -490,10 +525,39 @@ impl App {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
             failed.extend(s.failed_thumbs().iter().copied());
+            let owed = s.owed();
+            if owed != 0 {
+                self.dirty |= owed;
+                next = Some(now);
+            }
         }
         if *self.st.thumb_failed.borrow() != failed {
             *self.st.thumb_failed.borrow_mut() = failed;
             self.dirty |= topic::VIEW;
+        }
+        if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live {
+            let areas: Vec<_> = self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, now))).collect();
+            if areas.iter().any(|a| a.1[1].is_some()) {
+                self.glass_used = Some(now);
+                if self.visible && !self.game && !jobs::glass_running() {
+                    // Opened while the bar was hidden. It must not start with what was there the last time.
+                    self.watch_glass();
+                }
+            }
+            let opened = jobs::set_glass_areas(areas);
+            if opened {
+                // Nothing of it is on the screen before the next message, so it can start with the right picture.
+                jobs::await_glass();
+                while let Ok(m) = self.rx.try_recv() {
+                    self.message(m);
+                }
+                if self.dirty != 0 {
+                    next = Some(now);
+                }
+            }
+        }
+        if next.is_some_and(|t| t > now && t <= now + Duration::from_millis(8)) {
+            self.to.frames.next();
         }
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
@@ -553,20 +617,13 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
-            // Real numbers as soon as possible: the processor's load needs two looks.
-            self.after(
-                Tick::Stats,
-                if self.st.cpu.len() < 2 {
-                    250
-                } else if widget.is_some() {
-                    1000
-                } else {
-                    2000
-                },
-            );
+            // At once if the bar was away, so that the numbers and lists are there before anyone looks for them.
+            let every = Duration::from_millis(if widget.is_some() { 1000 } else { 2000 });
+            let wait = self.stats_at.map_or(Duration::ZERO, |t| every.saturating_sub(t.elapsed()));
+            self.after(Tick::Stats, wait.as_millis() as u64);
         } else if !stats {
             self.cancel(Tick::Stats);
         }
@@ -576,7 +633,7 @@ impl App {
             self.cancel(Tick::PeripheralBatteries);
         }
         // The second hand: a running timer, seconds on the clock, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let watched = self.shows_song_time();
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         let show_secs = self.st.cfg.general.clock_seconds && self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
@@ -586,7 +643,7 @@ impl App {
         } else if show_secs {
             let ms = 1000 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis() as u64 + 10;
             self.after(Tick::Second, ms);
-        } else if home && playing {
+        } else if (watched || bar && self.st.cfg.home.beside == Beside::Playback && self.st.pill(self.st.main) == Pill::Media) && playing {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -642,7 +699,7 @@ impl App {
                 if lyrics_tick {
                     self.after(Tick::Second, 500);
                 }
-                self.dirty |= topic::TIMER | if lyrics_tick || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                self.dirty |= topic::TIMER | if lyrics_tick || self.shows_song_time() || self.st.cfg.home.beside == Beside::Playback { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -651,14 +708,14 @@ impl App {
                 };
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
+                let shows = |i: Island| widget == Some(i) || bar && self.st.cfg.bar.order.contains(&i);
+                self.stats_at = Some(Instant::now());
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
-                    top: match widget {
-                        Some(Island::Memory) => Some(true),
-                        Some(Island::Cpu) => Some(false),
-                        _ => None,
-                    },
+                    gpu: shows(Island::Gpu),
+                    card: widget == Some(Island::Gpu) && self.st.gpu_tab == GpuTab::Card,
+                    top: [Island::Memory, Island::Cpu, Island::Gpu].into_iter().any(shows),
                     net_apps: widget == Some(Island::Network),
                 };
                 let _ = self.to.stats.send(ask);
@@ -677,12 +734,46 @@ impl App {
                 self.shot_expires();
                 self.dirty |= topic::PILL | topic::NOTES;
             }
+            Tick::BarReady => self.aside(),
+            Tick::NotifReady => {
+                if jobs::top_ready() || self.notif_since.elapsed() > Duration::from_millis(300) {
+                    for (toast, hold) in std::mem::take(&mut self.st.notif_waiting) {
+                        self.drop_island(toast, hold);
+                    }
+                } else {
+                    self.after(Tick::NotifReady, 12);
+                }
+            }
+            Tick::NotifIsland => {
+                let now = Instant::now();
+                let speed = self.st.cfg.alerts.island_speed;
+                self.st.notif_islands.retain_mut(|ni| {
+                    if ni.until <= now {
+                        if let Some((next, dur)) = ni.phase.next(ni.hold, speed) {
+                            ni.phase = next;
+                            ni.until = now + dur;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                });
+                if let Some(at) = self.st.notif_islands.iter().map(|i| i.until).min() {
+                    self.at(Tick::NotifIsland, at);
+                } else {
+                    self.look_around();
+                }
+                self.dirty |= topic::NOTES;
+            }
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
             Tick::Windows => {
                 self.windows();
                 self.look_around();
+                self.seats();
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -717,6 +808,11 @@ impl App {
                 self.refresh_apps();
                 if let Some(ms) = self.apps_again.pop() {
                     self.after(Tick::Apps, ms);
+                }
+            }
+            Tick::Steam => {
+                if self.st.cfg.bar.order.contains(&Island::Steam) {
+                    jobs::steam(&self.link);
                 }
             }
             Tick::Files => {
@@ -790,17 +886,33 @@ impl App {
                     self.st.mouse_stale = false;
                 }
             }
-            Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
-                let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
-                if now != self.agents_at {
-                    self.agents_at = now;
-                    jobs::agents(&self.link);
-                }
-                self.after(Tick::Agents, 2000);
-            }
+            // The answer asks for the next look.
+            Tick::Download if self.st.cfg.bar.order.contains(&Island::Steam) => jobs::download(&self.link),
+            Tick::Download => (self.st.download, self.st.download_picture) = (None, None),
             Tick::Agents => {
-                (self.agents_at, self.st.agents) = (None, None);
-                self.dirty |= topic::APPS | topic::PILL;
+                if self.st.t3_chat.copied.is_some_and(|(_, until)| Instant::now() >= until) {
+                    self.st.t3_chat.copied = None;
+                    self.dirty |= topic::T3CHAT;
+                }
+                let chat_open = self.panel() == Some(&What::Widget(Island::Ai)) && self.st.t3_chat.tab == AiTab::Chat;
+                let chat_active = chat_open || self.st.t3_chat.sending;
+                if self.st.cfg.alerts.agents != Agents::Off || chat_active {
+                    let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
+                    if now != self.agents_at {
+                        self.agents_at = now;
+                        if self.st.cfg.alerts.agents != Agents::Off {
+                            jobs::agents(&self.link);
+                        }
+                        if chat_active {
+                            let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                            jobs::t3_load(&self.link, target);
+                        }
+                    }
+                    self.after(Tick::Agents, if chat_active { 450 } else { 2000 });
+                } else {
+                    (self.agents_at, self.st.agents) = (None, None);
+                    self.dirty |= topic::APPS | topic::PILL | topic::T3CHAT;
+                }
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
@@ -813,28 +925,9 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Wallpaper => self.wallpaper(),
-            Tick::BarReady => self.aside(),
-            Tick::Glass => {
-                if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
-                    let live = self.visible && !self.game;
-                    let live_apps = self.st.cfg.look.glass == Glass::Live;
-                    let coords: Vec<_> = {
-                        let any = self.screens.iter().any(|s| s.side != Side::Gone || s.awaited.is_some());
-                        if any {
-                            self.screens.iter().filter(|s| s.side != Side::Gone || s.awaited.is_some()).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect()
-                        } else {
-                            vec![]
-                        }
-                    };
-                    let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
-                    jobs::set_glass_areas(self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, Instant::now()))).collect());
-                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude);
-                    self.after(Tick::Glass, 500);
-                } else {
-                    jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
-                }
-            }
+            Tick::Glass => self.watch_glass(),
             Tick::Display => self.rebuild(),
+            Tick::Seek => self.seek(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -868,7 +961,7 @@ impl App {
                     } else {
                         self.after(Tick::PillHover, 16);
                     }
-                    if self.st.pill() == Pill::Media {
+                    if self.st.pill(self.st.main) == Pill::Media {
                         self.dirty |= topic::PILL;
                     }
                 }
@@ -1035,6 +1128,15 @@ impl App {
             let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
     }
+    /// Tell Windows where the icon of each window is, unless its own taskbar is there to say so.
+    fn seats(&self) {
+        if self.run.trial || !self.st.cfg.general.replace_taskbar {
+            return win::seats(vec![]);
+        }
+        let on = |w: &wins::Win| self.screens.iter().find(|s| s.m.id == w.monitor).or(self.screens.first());
+        let of = |w: &wins::Win| on(w).map(|s| (w.hwnd, s.seat(&self.st, self.st.owner.get(&w.hwnd).map_or("", |o| o))));
+        win::seats(self.st.wins.iter().filter_map(of).collect());
+    }
     /// The icon hops until the app has a new window, or it takes too long.
     pub fn starts(&mut self, id: &str) {
         let had = self.open_windows(id);
@@ -1101,7 +1203,17 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                // The player goes on telling where it is while somebody chooses another place.
+                let moving = self.seeking || matches!(self.grab, crate::input::Grab::Slide(Slide::Seek, ..));
+                let held = st.track.as_ref().filter(|_| moving).map(|o| (o.title.clone(), o.position, o.at));
                 st.track = t;
+                if let (Some(t), Some((title, position, at))) = (&mut st.track, held) {
+                    if t.title == title {
+                        (t.position, t.at) = (position, at);
+                    } else {
+                        self.seeking = false;
+                    }
+                }
                 if let Some(t) = &st.track {
                     if st.cfg.home.lyrics && !t.title.is_empty() {
                         let key = smooth_core::lyrics::key(&t.artist, &t.title);
@@ -1196,17 +1308,26 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top, net_apps) => {
+            Msg::Stats(s, top, card, net_apps) => {
+                if card.is_some() {
+                    st.card = card;
+                }
                 st.cpu.push_back(s.cpu);
+                st.gpu.push_back(s.gpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
+                }
+                while st.gpu.len() > 60 {
+                    st.gpu.pop_front();
                 }
                 while st.traffic.len() > 60 {
                     st.traffic.pop_front();
                 }
                 st.stats = s;
                 if let Some(t) = top {
+                    // Their pictures are loaded before the list is opened.
+                    t.iter().for_each(|p| drop(st.icon(&p.exe)));
                     st.top = t;
                 }
                 if let Some(n) = net_apps {
@@ -1251,6 +1372,19 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+            }
+            Msg::Steam(l) => {
+                if st.steam != l {
+                    st.steam = l;
+                    self.dirty |= topic::STEAM;
+                    self.see_games();
+                }
+            }
+            // During a download there are many of these, and one look a second is enough.
+            Msg::SteamChanged => {
+                if st.cfg.bar.order.contains(&Island::Steam) && !self.waiting(Tick::Steam) {
+                    self.after(Tick::Steam, 1000);
+                }
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
@@ -1405,6 +1539,27 @@ impl App {
                 st.readings = v;
                 self.dirty |= topic::ALL;
             }
+            Msg::Download(p, picture) => {
+                match picture {
+                    Some(p) if st.download_picture.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) => {}
+                    p => st.download_picture = p.map(|p| (p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()))),
+                }
+                if st.download.as_ref().map(|s| s.app) != p.as_ref().map(|s| s.app) {
+                    st.download_speeds.clear();
+                }
+                if let Some(p) = p.as_ref().filter(|p| p.speed > 0.0) {
+                    st.download_speeds.push_back(p.speed as f32);
+                    if st.download_speeds.len() > 90 {
+                        st.download_speeds.pop_front();
+                    }
+                }
+                if st.download != p || p.is_some() {
+                    st.download = p;
+                    self.dirty |= topic::STEAM;
+                }
+                let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                self.after(Tick::Download, if self.st.download.is_some() && seen { 2000 } else { 6000 });
+            }
             Msg::Mouse(m) => {
                 match m {
                     Some(m) => {
@@ -1453,13 +1608,98 @@ impl App {
             Msg::Agents(now) => {
                 if now != st.agents {
                     self.agents(now);
+                    self.dirty |= topic::T3CHAT;
                 }
+            }
+            Msg::T3Snapshot { threads, projects, providers, thread_id, messages, server_online } => {
+                st.t3_chat.threads = threads;
+                st.t3_chat.projects = projects;
+                st.t3_chat.providers = providers;
+                st.t3_chat.server_online = server_online;
+                if st.t3_chat.new_project.is_none() {
+                    st.t3_chat.new_project = st.t3_chat.projects.first().map(|p| p.id.clone());
+                }
+                if !st.t3_chat.composing_new {
+                    let changed_thread = st.t3_chat.active_thread != thread_id;
+                    st.t3_chat.active_thread = thread_id;
+                    if !st.t3_chat.sending || changed_thread || messages.len() >= st.t3_chat.messages.len() {
+                        st.t3_chat.messages = messages;
+                    }
+                }
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Msg::T3Sent(res) => {
+                st.t3_chat.sending = false;
+                match res {
+                    Ok(Some(new_id)) => {
+                        st.t3_chat.composing_new = false;
+                        st.t3_chat.active_thread = Some(new_id.clone());
+                        st.t3_chat.error = None;
+                        self.agents_at = None;
+                        jobs::t3_load(&self.link, Some(new_id));
+                        self.after(Tick::Agents, 350);
+                    }
+                    Ok(None) => {
+                        st.t3_chat.error = None;
+                        self.agents_at = None;
+                        jobs::t3_load(&self.link, st.t3_chat.active_thread.clone());
+                        self.after(Tick::Agents, 350);
+                    }
+                    Err(e) => {
+                        st.t3_chat.error = Some(e);
+                    }
+                }
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Msg::T3Captured(path) => {
+                if let Some(p) = path {
+                    st.t3_chat.attached_shot = Some(p);
+                    st.t3_chat.error = None;
+                } else {
+                    st.t3_chat.error = Some("The screen could not be captured".into());
+                }
+                self.dirty |= topic::T3CHAT;
+            }
+            Msg::T3Speech(ev) => {
+                use os::speech::Event as SE;
+                match ev {
+                    SE::Started => {
+                        st.t3_chat.listening = true;
+                        st.t3_chat.error = None;
+                    }
+                    SE::Partial(partial) => {
+                        st.t3_chat.partial_speech = partial;
+                    }
+                    SE::Final(phrase) => {
+                        let clean = phrase.trim();
+                        if !clean.is_empty() {
+                            let tb = st.drafts.entry(Field::T3Chat).or_default();
+                            if !tb.text.is_empty() && !tb.text.ends_with(' ') {
+                                tb.insert(" ");
+                            }
+                            tb.insert(clean);
+                            self.dirty |= topic::EDIT;
+                        }
+                        st.t3_chat.partial_speech.clear();
+                    }
+                    SE::Stopped => {
+                        st.t3_chat.listening = false;
+                        st.t3_chat.partial_speech.clear();
+                        self.dictation = None;
+                    }
+                    SE::Error(err) => {
+                        st.t3_chat.listening = false;
+                        st.t3_chat.partial_speech.clear();
+                        st.t3_chat.error = Some(err);
+                        self.dictation = None;
+                    }
+                }
+                self.dirty |= topic::T3CHAT;
             }
             Msg::Wallpaper(small, accent, blurred, raw) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
-                // Pieces must not be put into these pictures: the next look has to bring whole screens again.
                 jobs::glass_from_scratch();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
                 let glass = !self.walls.is_empty() || !self.raw_walls.is_empty();
@@ -1475,8 +1715,7 @@ impl App {
                 if self.effective_material() != smooth_core::config::Material::Glass || self.st.cfg.look.glass == Glass::Solid {
                     return;
                 }
-                for piece in pieces {
-                    let (id, at, p) = (piece.screen, piece.at, piece.p);
+                for jobs::GlassPiece { screen: id, at, p } in pieces {
                     let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) else { continue };
                     let Some(at) = at else {
                         let bmp = Bitmap::new(p.w, p.h, p.bgra);
@@ -1585,19 +1824,6 @@ impl App {
         self.thin_out();
         self.gfx.trim();
         util::give_back();
-    }
-    fn live_glass(&self) -> bool {
-        self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live
-    }
-    /// The bar is about to come back. Nobody has looked behind it since it left, so have that done now.
-    pub fn expect_bar(&mut self, monitor: isize) {
-        if !self.live_glass() {
-            return;
-        }
-        if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == monitor && s.awaited.is_none()) {
-            s.awaited = Some((Instant::now(), false));
-            self.after(Tick::Glass, 0);
-        }
     }
     fn sync_fullscreen_material(&mut self) {
         let want = self.st.cfg.games.blur_in_fullscreen && self.st.cfg.look.material == smooth_core::config::Material::Glass && (self.game || !self.covered.is_empty());
@@ -1772,6 +1998,16 @@ impl App {
         }
     }
 
+    /// Read the library of Steam and hear of its changes, once somebody wants to see it.
+    fn follow_steam(&mut self) {
+        if !self.st.cfg.bar.order.contains(&Island::Steam) {
+            return;
+        }
+        if !std::mem::replace(&mut self.steam_watched, true) {
+            os::steam::watch(self.link.post(|()| Msg::SteamChanged));
+        }
+        self.after(Tick::Steam, 0);
+    }
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
@@ -1805,6 +2041,16 @@ impl App {
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+    }
+
+    /// Which games are being played now.
+    fn see_games(&mut self) {
+        let exes: Vec<&str> = self.st.wins.iter().map(|w| w.exe.as_str()).collect();
+        let playing = self.st.steam.playing(&exes);
+        if playing != self.st.playing {
+            self.st.playing = playing;
+            self.dirty |= topic::STEAM;
+        }
     }
 
     /// Read the list of windows and match them with apps.
@@ -1851,6 +2097,7 @@ impl App {
         st.attention.retain(|h| owner.contains_key(h));
         self.mru.retain(|h| list.iter().any(|w| w.hwnd == *h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.see_games();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1950,12 +2197,13 @@ impl App {
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
+            let island = self.st.notif_islands.iter().any(|i| !full && i.shows_on(id));
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                middle: panel == Some(true) || cargo || island || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                news: pointed || shot || self.news(full, id == self.st.main),
             });
             if s.side != side {
                 let back = matches!((s.side, side), (Side::Gone | Side::Panel, Side::Here | Side::Pill) | (Side::Pill, Side::Here)) && self.live_glass();
@@ -1969,12 +2217,12 @@ impl App {
                     }
                 }
                 self.screens[n].awaited = None;
+                let from = self.along(&self.screens[n]);
+                self.screens[n].step_aside(&self.st, self.motion, side, from);
                 if let Some(wall) = self.raw_walls.get(&id).filter(|_| back).cloned() {
                     // What is on its glass is from before it left.
                     self.screens[n].update_glass(&wall, None);
                 }
-                let from = self.along(&self.screens[n]);
-                self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
             }
             if pointed {
@@ -1991,13 +2239,14 @@ impl App {
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
-    fn news(&self, full: bool) -> bool {
+    fn news(&self, full: bool, main: bool) -> bool {
         let (st, now) = (&self.st, Instant::now());
         let secs = Duration::from_secs(st.cfg.alerts.seconds as u64);
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        let toast = !st.cfg.alerts.island && st.toast.as_ref().is_some_and(|t| t.until > now);
+        st.volume_until.is_some_and(|t| t > now) || !full && (shot || main && (toast || code))
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -2072,6 +2321,12 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        // What is open already stays where it is.
+        let at = self.shown.panel.as_ref().filter(|p| p.what == what && monitor.is_none_or(|m| m == p.monitor)).and_then(|p| p.at);
+        self.open_in(what, monitor, from, at)
+    }
+    /// `at`: the island it opens in, if not the usual one.
+    pub fn open_in(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>, at: Option<Island>) {
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
@@ -2081,6 +2336,7 @@ impl App {
             None => self.here(),
         });
         let island = match &what {
+            _ if at.is_some() => at.unwrap(),
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
             What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
@@ -2105,7 +2361,7 @@ impl App {
         }
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
-        self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
+        self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)), at });
         self.passing = None;
         self.shown.tip = None;
         self.st.monitor = monitor;
@@ -2138,7 +2394,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
-        self.shown.panel = Some(Panel { what, monitor, from });
+        self.shown.panel = Some(Panel { what, monitor, from, at: None });
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
@@ -2179,13 +2435,31 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ai) => {
+                self.after(Tick::Limits, 0);
+                let here = self.st.cfg.ai.chat && smooth_platform::agents::installed();
+                if !here {
+                    self.st.t3_chat.tab = AiTab::Limits;
+                } else if !self.st.t3_chat.picked {
+                    self.st.t3_chat.tab = AiTab::Chat;
+                }
+                if self.st.t3_chat.tab == AiTab::Chat {
+                    let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                    jobs::t3_load(&self.link, target);
+                    self.after(Tick::Agents, 450);
+                    self.set_field(Some(Field::T3Chat));
+                }
+            }
+            What::Widget(Island::Steam) => {
+                // Steam may have fetched a cover since it was looked for.
+                self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !crate::icons::of_game(k));
+                self.after(Tick::Steam, 0);
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
-                self.st.top.clear();
+            What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
                 self.st.net_apps.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -2202,8 +2476,19 @@ impl App {
             _ => {}
         }
     }
+    pub fn stop_dictation(&mut self) {
+        if let Some(d) = self.dictation.take() {
+            d.stop();
+        }
+        if self.st.t3_chat.listening || !self.st.t3_chat.partial_speech.is_empty() {
+            self.st.t3_chat.listening = false;
+            self.st.t3_chat.partial_speech.clear();
+            self.dirty |= topic::T3CHAT;
+        }
+    }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.stop_dictation();
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
@@ -2253,7 +2538,7 @@ impl App {
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
-        self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
+        self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0), at: None });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
@@ -2266,7 +2551,7 @@ impl App {
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
-        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
+        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && p.what.same(w))
     }
 
     // Things that happen to the user.
@@ -2281,6 +2566,7 @@ impl App {
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
                 self.st.notes = v;
+                self.hush_shots();
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
@@ -2322,6 +2608,10 @@ impl App {
                 return;
             }
         }
+        if self.st.cfg.alerts.island && !self.quiet() {
+            self.show_island(Toast { note: n, until: Instant::now() + secs, to: To::Sender }, secs);
+            return;
+        }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
@@ -2329,28 +2619,159 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
+        let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
+        if self.st.cfg.alerts.island {
+            self.show_island(Toast { note: n, until: Instant::now() + secs, to: To::Sender }, secs);
+        } else {
+            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+            self.dirty |= topic::NOTES;
+        }
+    }
+    /// Live glass needs a picture of what is behind it first, or it would start with an old one.
+    pub fn show_island(&mut self, toast: Toast, hold: Duration) {
+        let live = self.live_glass();
+        if !live || self.st.notif_waiting.is_empty() && !self.st.notif_islands.is_empty() {
+            return self.drop_island(toast, hold);
+        }
+        if self.st.notif_waiting.is_empty() {
+            self.notif_since = Instant::now();
+            self.after(Tick::NotifReady, 12);
+            self.after(Tick::Glass, 0);
+        }
+        self.st.notif_waiting.push((toast, hold));
+    }
+    fn live_glass(&self) -> bool {
+        self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live
+    }
+    /// Have what is behind the glass looked at for as long as there is any to be seen, and look into that again soon.
+    fn watch_glass(&mut self) {
+        if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
+            let live = self.visible && !self.game;
+            let live_apps = self.st.cfg.look.glass == Glass::Live;
+            let coords: Vec<_> = {
+                for s in &mut self.screens {
+                    // The pointer touched the edge and went away again.
+                    s.awaited = s.awaited.filter(|a| a.0.elapsed() < Duration::from_millis(1500));
+                }
+                let told = !self.st.notif_waiting.is_empty();
+                let soon = self.glass_used.is_some_and(|t| t.elapsed() < jobs::PANEL_LINGER);
+                self.screens.iter().filter(|s| s.side != Side::Gone || s.awaited.is_some() || told || soon).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect()
+            };
+            let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
+            jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude);
+            self.after(Tick::Glass, 500);
+        } else {
+            jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
+        }
+    }
+    /// A panel is about to open. With the bar hidden nobody looks behind the glass, and it takes a moment to begin.
+    pub fn expect_panel(&mut self) {
+        if self.live_glass() {
+            self.glass_used = Some(Instant::now());
+            jobs::glass_soon();
+            self.watch_glass();
+        }
+    }
+    /// The bar is about to come back. Nobody has looked behind it since it left, so have that done now.
+    pub fn expect_bar(&mut self, monitor: isize) {
+        if !self.live_glass() {
+            return;
+        }
+        if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == monitor && s.side != Side::Here && s.awaited.is_none()) {
+            s.awaited = Some((Instant::now(), false));
+            self.after(Tick::Glass, 0);
+        }
+    }
+    fn drop_island(&mut self, toast: Toast, hold: Duration) {
+        use smooth_core::config::IslandScreen;
+        use smooth_core::island::{Phase, SpeedProfile, MAX_STACK};
+        let monitor = match self.st.cfg.alerts.island_screen {
+            IslandScreen::Main => Some(self.st.main),
+            IslandScreen::Cursor => {
+                let (x, y) = self.pointer();
+                Some(util::monitor_at(x, y))
+            }
+            IslandScreen::All => None,
+        };
+        let now = Instant::now();
+        let profile = SpeedProfile::of(self.st.cfg.alerts.island_speed);
+        // Any currently dropping island smoothly expands as it shifts down into the stack.
+        for existing in &mut self.st.notif_islands {
+            if existing.phase == Phase::DropIn {
+                existing.phase = Phase::Expanded;
+                existing.until = now + existing.hold;
+            }
+        }
+        self.st.notif_seq += 1;
+        let seq = self.st.notif_seq;
+        let (phase, until) = if self.motion.reduced { (Phase::Expanded, now + hold) } else { (Phase::DropIn, now + profile.drop_in) };
+        self.st.notif_islands.insert(0, NotifIsland { toast, phase, until, hold, monitor, seq });
+        // Collapse anything pushed past the max stack height.
+        let mut live = 0usize;
+        for ni in &mut self.st.notif_islands {
+            if matches!(ni.phase, Phase::DropIn | Phase::Expanded) {
+                live += 1;
+                if live > MAX_STACK {
+                    ni.phase = Phase::Collapse;
+                    ni.until = now + profile.collapse;
+                }
+            }
+        }
+        self.schedule_island_tick();
+        self.look_around();
         self.dirty |= topic::NOTES;
     }
     /// Smoothly fade the pill's hover-only music controls in or out.
     pub fn set_pill_hover(&mut self, on: bool) {
+        // With buttons that are always there, none have to come.
+        let on = on && self.st.cfg.home.beside == Beside::Wave;
         if on == self.st.pill_hover {
             return;
         }
         self.st.pill_hover = on;
         let to = if on { 1.0 } else { 0.0 };
-        if self.motion.reduced || self.st.pill() != Pill::Media {
+        if self.motion.reduced || self.st.pill(self.st.main) != Pill::Media {
             self.pill_anim = None;
             self.st.pill_btn_alpha = to;
-            if self.st.pill() == Pill::Media {
+            if self.st.pill(self.st.main) == Pill::Media {
                 self.dirty |= topic::PILL;
             }
             return;
         }
         self.pill_anim = Some((Instant::now(), self.st.pill_btn_alpha, to));
         self.after(Tick::PillHover, 16);
+    }
+    fn schedule_island_tick(&mut self) {
+        self.cancel(Tick::NotifIsland);
+        if let Some(at) = self.st.notif_islands.iter().map(|i| i.until).min() {
+            self.at(Tick::NotifIsland, at);
+        }
+    }
+    pub fn dismiss_island_seq(&mut self, seq: u64) {
+        use smooth_core::island::{Phase, SpeedProfile};
+        let profile = SpeedProfile::of(self.st.cfg.alerts.island_speed);
+        if self.motion.reduced {
+            self.st.notif_islands.retain(|i| i.seq != seq);
+            self.schedule_island_tick();
+            if self.st.notif_islands.is_empty() {
+                self.look_around();
+            }
+        } else if let Some(ni) = self.st.notif_islands.iter_mut().find(|i| i.seq == seq) {
+            if matches!(ni.phase, Phase::DropIn | Phase::Expanded) {
+                ni.phase = Phase::Collapse;
+                ni.until = Instant::now() + profile.collapse;
+                self.schedule_island_tick();
+            }
+        }
+        self.dirty |= topic::NOTES;
+    }
+    pub fn dismiss_all_islands(&mut self) {
+        let seqs: Vec<u64> = self.st.notif_islands.iter().map(|i| i.seq).collect();
+        for seq in seqs {
+            self.dismiss_island_seq(seq);
+        }
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
     fn tray_in_panel(&self) -> bool {
@@ -2689,6 +3110,7 @@ impl App {
             self.later(Tick::Calendars, 0);
         }
         if now.reads_notifications() != self.to.notes.is_some() {
+            self.to.notes(notify::Cmd::Stop);
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
             self.st.notes_denied = false;
@@ -2696,11 +3118,22 @@ impl App {
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
+        if now.alerts.island && !was.alerts.island {
+            self.say(tr("Notification island"), tr("Notifications now appear here"));
+        } else if !now.alerts.island && was.alerts.island {
+            self.st.notif_islands.clear();
+            self.st.notif_waiting.clear();
+            self.cancel(Tick::NotifIsland);
+            self.look_around();
+        }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
         if was.widgets != now.widgets || (was.bar.order != now.bar.order && now.bar.order.contains(&Island::Custom)) {
             self.after(Tick::Widgets, 0);
+        }
+        if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Steam) != was.bar.order.contains(&Island::Steam) {
+            self.after(Tick::Download, 0);
         }
         if was.bar.mouse_battery != now.bar.mouse_battery {
             self.after(Tick::Mouse, 0);
@@ -2738,7 +3171,10 @@ impl App {
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size || was.look.logo != now.look.logo {
+        if was.bar.order != now.bar.order && !was.bar.order.contains(&Island::Steam) {
+            self.follow_steam();
+        }
+        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.swell != now.bar.swell || was.bar.icon_size != now.bar.icon_size || was.look.logo != now.look.logo {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;

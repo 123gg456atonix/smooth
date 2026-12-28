@@ -15,7 +15,7 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 ## What it does
 
-**The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
+**The bar** has one island per thing: apps, date and weather, memory, processor, graphics card, disks, network, AI plan limits, GitHub
 activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
 screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
@@ -23,12 +23,12 @@ while a window reaches it: touch the edge of the screen and it comes out from un
 sides.
 
 Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
-player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
+player offers to Windows when it can match the app to a single media session. Turn off *Settings → Music*
 to hide these controls.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
-light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
-three speeds.
+light up from the point of the click, islands rise to meet the pointer. The springs can be switched off, and there
+are three speeds.
 
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
 notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
@@ -49,7 +49,7 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
-**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close. Previews stay available for
+**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete or the button on a window to close it. Previews stay available for
 minimized windows (including after <kbd>Win</kbd>+<kbd>D</kbd>) in both the bar hover popover and Alt+Tab, open
 immediately on frame 0 with a dark backing tile, show the app icon in the top-left corner of bar previews, cross-fade
 and track the moving glass as you switch between apps, and fall back to the app icon (or album art for minimized media
@@ -98,12 +98,20 @@ If the bar is at the top, panels open below it. Turn the switch off to let the i
 To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
 whether each shows all open apps or only those with a window on that screen.
 
-Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
+Turn on *Settings → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
 To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
+
+Turn on *Settings → Steam and network → Steam* for your installed games as covers. Click a cover to play, and drag it to put the games in your own order;
+until then the favourites come first. A game being downloaded shows how far it is, on its cover and on the bar.
+What you played in the last two months has a row of its own below them. Right-click a game for its store page, files and properties, to hide it or to uninstall it.
+On the same page you can switch that row off, bring hidden games back, choose to see only your favourites, and whether your own Steam status is shown.
+The buttons at the top of the panel open Steam's downloads, Big Picture and the library.
+Programs you have added to Steam yourself are there too. Click your status to change it. The game that is running is marked, and a click goes back to it; pointing at a game tells how long you have played it.
+Smooth reads all of this from Steam's own files on this computer. It does not sign in, and Steam decides how often it writes them.
 
 ## Your taskbar always comes back
 
@@ -117,7 +125,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+`smooth.exe` comes with each release of this edition. It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -133,36 +141,18 @@ Visual Studio C++ build tools, and run `cargo build --release`; the program is t
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+**Updates** do not come from inside. The updater is switched off, because it would put the official Smooth in the place of this one.
 
-## What it costs
-
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
-
-| | |
-|---|---|
-| Program file | 4.2 MB, nothing beside it |
-| From starting it to seeing the bar | 120–150 ms |
-| Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
-| Private memory, three screens | 37 MB |
-| Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
-| The guard process | under 1 MB |
-
-The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
-time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
+It uses the same settings and the same place in Windows as the official Smooth, so only one of them runs at a time.
 
 ## Privacy
 
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
-else talks to the network only once you switch it on:
+There is no telemetry and no account. Nothing talks to the network until you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
+| Lyrics | the title, artist and length of the song, to [LRCLIB](https://lrclib.net) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, and `agy usage --json` if you switch Antigravity on |
@@ -227,7 +217,7 @@ The film and the banner above are code too: see [`film`](film).
 |---|---|---|
 | ![Settings Appearance with Liquid Glass options expanded](docs/images/liquid-glass-settings.jpg) | ![Home panel with Spotify playback, Shuffle and Repeat controls](docs/images/spotify-player.jpg) | ![Wallpaper Engine panel with Active and Recent badges and CLI controls](docs/images/wallpaper-engine.jpg) |
 
-*(In the current build the Wallpaper Engine panel uses a 2-button Pause/Play + Wallpaper Engine footer without the Next button, and can be toggled under Settings → Bar → Islands.)*
+*(In the current build the Wallpaper Engine panel uses a 2-button Pause/Play + Wallpaper Engine footer without the Next button, and can be toggled under Settings → Islands.)*
 
 #### Device Batteries & System Tools Menu (`Win+X`)
 
@@ -247,8 +237,8 @@ The film and the banner above are code too: see [`film`](film).
 | **Shadow & branding** | Fixed shadow, built-in 4-drop mark | Toggle backdrop shadow, adjust **Shadow radius** (`0–64`) and **Shadow opacity** (`0.0–1.0`); upload a **Custom Smooth logo** (`look.logo`) for Start, Welcome, and Settings |
 | **App press animations** | Single default animation | Choose **Bubbly**, **macOS**, or **Windows** press animation style (`look.press`) |
 | **Local Spotify integration** | Generic SMTC controls | Spotify detection, **Prefer Spotify** toggle (`home.prefer_spotify`), Spotify green fallback accent, **Shuffle** & **Repeat** (`Off` / `All` / `One`), synced LRCLIB lyrics (`home.lyrics`, off by default) |
-| **Wallpaper Engine** | Windows wallpapers only | `All` / `Wallpaper Engine` / `Windows` tabs (engine-only when running), Active/Recent badges from `config.json` (assets filtered out), CLI switching, **Pause/Play** + **Open Wallpaper Engine** footer, toggle under *Settings → Bar → Islands* (`bar.wallpaper_engine`) |
-| **Device batteries** | — | Dedicated toggleable **Device batteries** island (`Island::Batteries`) & popover panel (**PR #808**): BatteryHub snapshot/CLI support, identity-matched Windows Bluetooth readings, 30 s refresh, read-only accessibility spots, symmetrically centered icon/label alignment, single toggle under *Settings → Bar → Islands* |
+| **Wallpaper Engine** | Windows wallpapers only | `All` / `Wallpaper Engine` / `Windows` tabs (engine-only when running), Active/Recent badges from `config.json` (assets filtered out), CLI switching, **Pause/Play** + **Open Wallpaper Engine** footer, toggle under *Settings → Islands* (`bar.wallpaper_engine`) |
+| **Device batteries** | — | Dedicated toggleable **Device batteries** island (`Island::Batteries`) & popover panel (**PR #808**): BatteryHub snapshot/CLI support, identity-matched Windows Bluetooth readings, 30 s refresh, read-only accessibility spots, symmetrically centered icon/label alignment, single toggle under *Settings → Islands* |
 | **System tools (`Win+X`)** | Power menu only | **`Win+X`** (press again to dismiss) and right-click Start open Smooth's system tools menu (**PR #1091**): Installed apps, Power settings, Event Viewer, System, Device Manager, Network settings, Disk/Computer Management, Terminal / Terminal (Admin) with PowerShell fallback, Task Manager, Windows settings, File Explorer, Search, Run, Power, and Show desktop; adaptive row height for small screens |
 | **Bar animations & tooltips** | Widget islands pop open above bar | All widget islands (`Memory`, `CPU`, `Disk`, `Network`, `AI limits`, `GitHub`, `Screen time`, `Wallpaper`, `Custom widgets`, `Device batteries`) and **Weather** morph smoothly open/closed out of their own pills (while keeping *Floating panels* support). Pinned app tooltips respect `bar.labels`, scale clearance with icon size, glide smoothly between apps, and fix stale wallpaper behind tooltips in live Liquid Glass mode |
 | **Previews & Alt+Tab** | Static swap, `1..9` badges, skips minimized bar previews | Live cached DWM previews for minimized / `Win+D` windows in both bar hover popover and Alt+Tab, top-left app icon on bar previews, animated glass tracking & smooth cross-fade (`IDCompositionVisual3::SetOpacity2`), frame-0 Alt+Tab reveal with dark backing tile (no leftover border rectangle around loaded previews), fallback icon/album art only on DWM failure, removed `1..9` Alt+Tab badges, and fixed `Alt+Tab` after `Win+D`/minimize to select the top recent window instead of skipping to the second app |
@@ -257,6 +247,25 @@ The film and the banner above are code too: see [`film`](film).
 | **Accent colour wheel** | 8 fixed preset swatches + Auto + Windows | Clean **Automatic** (`A`), **As in Windows** (`W`), and expandable **interactive HSV colour wheel** with **Brightness** slider, live swatch preview, and editable **`#RRGGBB` hex field**; updates Smooth's palette live via an accent-only fast path without rebuilding glass layers |
 | **Explorer pinning** | Manual pinning inside Smooth only | Elevated-safe **`WM_DROPFILES` drag-and-drop pinning** (works across UIPI from Explorer to taskbar apps or Start button/panel, resolving `.lnk` shortcuts cleanly), live **Explorer right-click *Pin to taskbar* sync** (`Taskband\Favorites` with `REG_NOTIFY_CHANGE_LAST_SET` + `User Pinned\TaskBar`), and live **Windows 11 right-click *Pin to Start* sync** (`start2.bin` watcher + `Export-StartLayout`) |
 | **Glass flicker fixes** | Cross-magnifier callback, torn tiles & resize flashes | Guards `mag_scaling_cb` with `MAG_ACTIVE` and exact `(width, height)` so stale or cross-slot magnifier callbacks never drop live app captures or overwrite another slot; adds a 1-frame `DwmFlush` anti-tear confirmation guard for `69 px` Magnification API horizontal tiles on still menus; keeps `MagCapture` `DOUBT = 4`; avoids full `restyle()` when changing only the accent colour |
+
+### What came with Smooth Light
+
+The changes of [Smooth Light](https://github.com/RuslanAdyghe/smooth-liquid-glass) by **[RuslanAdyghe](https://github.com/RuslanAdyghe)** are part of this build:
+
+- **Glass** that is drawn once for every frame of the monitor while it moves, also behind notifications at the top of the screen.
+- **Steam on the bar**: installed games as covers, what was played last, the own status, and downloads with speed, graph and pause.
+- **The graphics card**: how busy it is and which programs use it, and its memory, temperatures, clocks and power as the driver of AMD or NVIDIA tells them.
+- **Notifications at the top of the screen**, with a countdown ring and stacking.
+- **New animations** for islands and panels, the search at the bottom of Start, and a choice of islands for each screen.
+- **T3 Code chat** in the panel of the AI limits, with dictation and pictures of the screen.
+- **Music**: a choice of what stands beside the song, a playback bar that can be dragged, a player in quick settings, and lyrics in a pill of one width.
+- **Settings in groups**, speeds in MB/s or Mbps, and a button to close windows in Alt+Tab.
+
+![Settings in groups, the graphics card on the bar and its panel, closing windows from Alt+Tab, the T3 Code chat](docs/images/light-3.webp)
+
+![Steam downloads, notifications at the top, the player in quick settings and three kinds of music pill](docs/images/light-features.webp)
+
+*Drawn by Smooth itself with sample content.*
 
 ### Features merged from upstream PRs
 
@@ -271,7 +280,7 @@ The film and the banner above are code too: see [`film`](film).
 
 **Smooth** was originally created by **[fursonek](https://github.com/fursonek/smooth)** and Smooth contributors. This build is based on `v0.6.0` (`f8599a8`, current fork release `v0.6.0-fork.3.3`) and adds the features and PR integrations listed above under the GNU General Public License v3.0.
 
-The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
+[CREDITS.md](CREDITS.md) says who made what. The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Liquid Glass refraction and dispersion shader model adapted from **[SaMaili/liquid-glass-renderer](https://github.com/SaMaili/liquid-glass-renderer)**.
 Live Liquid Glass performance improvements (region-based capture, dirty-rect GPU patching, adaptive pacing, and magnifier reuse) adapted from **[smooth-light](https://github.com/RuslanAdyghe/smooth-light)** by **[RuslanAdyghe](https://github.com/RuslanAdyghe)**.
 Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0. Synced lyrics (when enabled) by [LRCLIB](https://lrclib.net).

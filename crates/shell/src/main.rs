@@ -110,7 +110,12 @@ fn run(trial: bool) {
         before(p);
     }));
     match std::panic::catch_unwind(|| app::start(how)) {
-        Ok(Ok(())) => {}
+        // All is saved and given back. Pictures that threads still keep would only now let go of the graphics card,
+        // when Windows is already taking the program apart, and bring it down. The watcher would then start it again.
+        Ok(Ok(())) => unsafe {
+            use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            let _ = TerminateProcess(GetCurrentProcess(), 0);
+        },
         Ok(Err(e)) => {
             taskbar::give_back(PATIENCE);
             install::failed(&e);

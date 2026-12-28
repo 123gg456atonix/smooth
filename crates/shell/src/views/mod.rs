@@ -2,10 +2,12 @@
 pub mod bar;
 pub mod clips;
 pub mod home;
+pub mod island;
 pub mod menu;
 pub mod quick;
 pub mod settings;
 pub mod start;
+pub mod steam;
 pub mod switcher;
 pub mod update;
 pub mod welcome;
@@ -14,6 +16,7 @@ pub mod widgets;
 use crate::state::*;
 use crate::ui::{Ctx, Ui};
 use smooth_compose::painter::Shared;
+use smooth_core::config::Island;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
 pub mod topic {
@@ -42,7 +45,9 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
-    pub const PERIPHERALS: u32 = 1 << 25;
+    pub const STEAM: u32 = 1 << 25;
+    pub const T3CHAT: u32 = 1 << 26;
+    pub const PERIPHERALS: u32 = 1 << 27;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -66,6 +71,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
+        What::NotifIsland(_) => tr("Notifications").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -79,13 +85,16 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
-        What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
-        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+        What::Island(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS,
+        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Island(I::Ai) => LIMITS | CLOCK | T3CHAT,
+        What::Widget(I::Ai) => LIMITS | CLOCK | T3CHAT | EDIT | VIEW,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Batteries) | What::Widget(I::Batteries) => PERIPHERALS,
+        What::Island(I::Steam) => STEAM | ICONS,
+        What::Widget(I::Steam) => STEAM | ICONS | VIEW,
         What::Island(I::Custom) | What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
@@ -94,12 +103,13 @@ pub fn topics(w: &What) -> u32 {
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
-        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | PERIPHERALS,
+        What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA | PERIPHERALS,
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        What::NotifIsland(_) => NOTES | ICONS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -109,6 +119,8 @@ pub fn topics(w: &What) -> u32 {
 pub struct Key {
     shell: String,
     content: String,
+    /// Where it lies among the pages of the same panel, from left to right. They slide past each other.
+    pub at: i32,
 }
 
 /// How much of a surface a change replaces.
@@ -132,11 +144,11 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
-pub fn key(st: &State, w: &What) -> Key {
+pub fn key(st: &State, monitor: isize, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
         What::Island(I::Pill) => (
-            match st.pill() {
+            match st.pill(monitor) {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
@@ -148,12 +160,27 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        What::Start => (format!("start{}", start::searching(st)), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::NotifIsland(seq) => (format!("ni:{seq}"), String::new()),
+        What::Widget(I::Ai) => (
+            "ai".into(),
+            format!(
+                "{:?}:{}:{}:{}",
+                st.t3_chat.tab,
+                if st.t3_chat.composing_new { "new" } else { st.t3_chat.active_thread.as_deref().unwrap_or("") },
+                st.t3_chat.new_project.as_deref().unwrap_or(""),
+                st.t3_chat.new_provider.as_deref().unwrap_or("")
+            ),
+        ),
         w => (format!("{w:?}"), String::new()),
     };
-    Key { shell, content }
+    let at = match w {
+        What::Start => start::searching(st) as i32,
+        _ => 0,
+    };
+    Key { shell, content, at }
 }
 
 /// Size in units of the interface, before scaling.
@@ -171,7 +198,12 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
+        What::Tip(t) if t.contains('\n') => {
+            let wide = t.lines().enumerate().map(|(n, l)| sh.measure(l, 12.5, if n == 0 { 600 } else { 400 }, None).0).fold(0.0, f32::max);
+            (wide.min(420.0).ceil() + 26.0, 14.0 + 18.0 * t.lines().count() as f32)
+        }
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::NotifIsland(seq) => island::size(st, sh, ctx, *seq),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
@@ -182,7 +214,7 @@ pub fn flows(a: &What, b: &What) -> bool {
     matches!((a, b), (What::Tip(a), What::Tip(b)) if swatch(a).is_some() && swatch(b).is_some())
 }
 /// A tip that names a colour shows it too.
-fn swatch(t: &str) -> Option<smooth_core::color::Color> {
+pub fn swatch(t: &str) -> Option<smooth_core::color::Color> {
     t.starts_with('#').then(|| smooth_core::color::Color::parse(t)).flatten()
 }
 
@@ -193,13 +225,17 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
+        // Stay 1px under h/2 so CompositionRoundedRectangleGeometry never hits a zero-edge seam artifact.
+        What::NotifIsland(_) => (h / 2.0 - 1.0).max(0.0),
+        What::Widget(smooth_core::config::Island::Apps) | What::Windows(_) => 24.0,
         _ => 28.0,
     }
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
+        // All of it stays when a panel opens: see `still`.
+        What::Island(Island::Status) => {}
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
         What::Start => start::draw(ui),
@@ -211,6 +247,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
+        // A name, and more about it below.
+        What::Tip(t) if t.contains('\n') => {
+            let mut a = ui.p.area().inset(12.0, 7.0);
+            for (n, l) in t.lines().enumerate() {
+                let (weight, color) = if n == 0 { (600, ui.c.text) } else { (400, ui.c.dim) };
+                ui.text(l, a.cut_top(18.0), 12.5, weight, color);
+            }
+        }
         What::Tip(t) => {
             let mut a = ui.p.area();
             if let Some(c) = swatch(t) {
@@ -219,9 +263,55 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
         }
+        What::NotifIsland(seq) => island::draw(ui, *seq),
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
     }
+}
+
+/// What stays in its place while pages slide past each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Still {
+    /// The search. `draw` leaves room for it.
+    Field,
+    /// One of the buttons of an island, also while that is a panel. It gets the room beside them.
+    Button(usize),
+}
+/// `row`: whether the panel has the buttons of its island.
+pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Still> {
+    match w {
+        _ if row || *w == What::Island(Island::Status) => (0..bar::buttons(st, sh, ctx).len()).map(Still::Button).collect(),
+        What::Start => vec![Still::Field],
+        _ => vec![],
+    }
+}
+pub fn draw_still(ui: &mut Ui, s: Still, w: &What) {
+    match s {
+        Still::Field => start::field(ui),
+        Still::Button(i) => bar::button(ui, w, i),
+    }
+}
+/// All of it in one picture.
+pub fn draw_all(ui: &mut Ui, w: &What) {
+    match w {
+        What::Island(i) => bar::draw(ui, *i),
+        _ => draw(ui, w),
+    }
+    if *w == What::Start {
+        start::field(ui);
+    }
+}
+/// Whether an island keeps its buttons in sight when it turns into a panel.
+pub fn keeps_row(i: Island) -> bool {
+    i == Island::Status
+}
+/// How large an island gets when it turns into a panel.
+pub fn grown(st: &State, sh: &Shared, ctx: Ctx, i: Island, w: &What) -> (f32, f32) {
+    if !keeps_row(i) {
+        return size(st, sh, ctx, w);
+    }
+    let (s, row) = (size(st, sh, Ctx { h: ctx.h - bar::H, ..ctx }, w), bar::size(st, sh, ctx, i));
+    (s.0.max(row.0), s.1 + row.1)
 }
 
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
@@ -245,18 +335,33 @@ mod tests {
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        let home = key(&st, &What::Home);
+        let home = key(&st, 0, &What::Home);
         st.tab = Tab::Todo;
-        let todo = key(&st, &What::Home);
+        let todo = key(&st, 0, &What::Home);
         assert_eq!(change(&home, &todo), Change::Content);
         st.month = true;
-        assert_eq!(change(&todo, &key(&st, &What::Home)), Change::InPlace);
-        assert_eq!(change(&key(&st, &What::Settings(Page::General)), &key(&st, &What::Settings(Page::Look))), Change::Content);
-        let clips = key(&st, &What::Clips);
+        assert_eq!(change(&todo, &key(&st, 0, &What::Home)), Change::InPlace);
+        assert_eq!(change(&key(&st, 0, &What::Settings(Page::General)), &key(&st, 0, &What::Settings(Page::Look))), Change::Content);
+        let clips = key(&st, 0, &What::Clips);
         st.sort = smooth_core::stash::Sort::Pictures;
-        assert_eq!(change(&clips, &key(&st, &What::Clips)), Change::Content);
-        assert_eq!(change(&key(&st, &What::Quick(Quick::Main)), &key(&st, &What::Quick(Quick::Wifi))), Change::Page);
-        assert_eq!(change(&key(&st, &What::Welcome(0)), &key(&st, &What::Welcome(1))), Change::Page);
-        assert_eq!(change(&home, &key(&st, &What::Settings(Page::General))), Change::Page);
+        assert_eq!(change(&clips, &key(&st, 0, &What::Clips)), Change::Content);
+        assert_eq!(change(&key(&st, 0, &What::Quick(Quick::Main)), &key(&st, 0, &What::Quick(Quick::Wifi))), Change::Page);
+        assert_eq!(change(&key(&st, 0, &What::Welcome(0)), &key(&st, 0, &What::Welcome(1))), Change::Page);
+        assert_eq!(change(&home, &key(&st, 0, &What::Settings(Page::General))), Change::Page);
+    }
+    #[test]
+    fn the_search_lies_right_of_the_start_menu_and_is_as_wide() {
+        use crate::state::Field;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let (start, wide) = (key(&st, 0, &What::Start), start::size(&st, ctx).0);
+        // Only spaces are not a search yet.
+        for (text, at) in [(" ", 0), ("a", 1), ("ab", 1)] {
+            st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new(text));
+            let now = key(&st, 0, &What::Start);
+            assert_eq!((now.at, change(&start, &now) == Change::Page), (at, at == 1));
+            assert_eq!(start::size(&st, ctx).0, wide);
+        }
     }
 }

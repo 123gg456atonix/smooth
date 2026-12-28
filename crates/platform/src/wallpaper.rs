@@ -297,7 +297,6 @@ impl MagCapture {
         self.seen.set(seen);
         true
     }
-
     /// The last picture was not believed, and the next may be good.
     pub fn in_doubt(&self) -> bool {
         self.doubt.get() > 0
@@ -329,7 +328,6 @@ impl MagCapture {
         let mut m = MSG::default();
         unsafe {
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
         }

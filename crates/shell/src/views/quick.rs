@@ -10,6 +10,12 @@ use std::rc::Rc;
 const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
+const PLAYER: f32 = 72.0;
+
+/// What the player at the top shows, if there is one.
+fn playing(st: &State) -> Option<&smooth_platform::media::Track> {
+    st.track.as_ref().filter(|_| st.cfg.home.in_quick)
+}
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
@@ -55,7 +61,8 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            let player = if playing(st).is_some() { PLAYER + 12.0 } else { 0.0 };
+            PAD * 2.0 + player + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
@@ -145,6 +152,10 @@ pub fn mode_name(m: Mode) -> &'static str {
 
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    if let Some(t) = playing(st) {
+        player(ui, a.cut_top(PLAYER), t);
+        a.cut_top(12.0);
+    }
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
     let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
@@ -242,6 +253,69 @@ fn main(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+/// The song and the buttons. The icon on the cover tells which program they reach, because a video in a browser is a player
+/// to Windows like any other.
+fn player(ui: &mut Ui, r: Rect, t: &smooth_platform::media::Track) {
+    use smooth_platform::media::Cmd;
+    let (st, c) = (ui.st, ui.c);
+    let tint = super::bar::music_color(st);
+    let open = super::home::player_target(st, &t.app);
+    ui.p.fill_gradient(r, 17.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
+    let mut a = r.inset(10.0, 10.0);
+    let cover = a.cut_left(52.0);
+    match &st.cover {
+        Some(k) => {
+            ui.p.image(&k.1, cover, 11.0, 1.0);
+            let badge = rect(cover.right() - 17.0, cover.bottom() - 17.0, 22.0, 22.0);
+            ui.p.fill(badge, 7.0, if c.dark { smooth_core::color::rgb(0x1c1c22) } else { smooth_core::color::Color::WHITE });
+            ui.picture(&IconRef::App(t.app.clone()), badge.center(16.0, 16.0));
+        }
+        None => {
+            ui.p.fill(cover, 11.0, c.track);
+            ui.picture(&IconRef::App(t.app.clone()), cover.center(28.0, 28.0));
+        }
+    }
+    a.cut_left(11.0);
+    // How far the song is, below the words and the buttons.
+    let line = (t.duration > 0.0).then(|| a.cut_bottom(12.0));
+    let toggle = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+    // From the right.
+    let keys = [
+        (t.sources > 1, g::CAST, tr("Another player"), Cmd::Other),
+        (t.can_next, g::NEXT, tr("Next"), Cmd::Next),
+        (true, toggle.0, toggle.1, Cmd::Toggle),
+        (t.can_prev, g::PREV, tr("Previous"), Cmd::Prev),
+    ];
+    for (_, glyph, label, cmd) in keys.into_iter().filter(|k| k.0) {
+        let s = ui.icon_button(a.cut_right(32.0).center(32.0, 32.0), glyph, label, Act::Media(cmd));
+        if cmd == Cmd::Other {
+            s.tip = Some(label.into());
+        }
+    }
+    a.cut_right(8.0);
+    let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
+    ui.text(&t.title, rect(a.x, a.cy() - 20.0, a.w, 20.0), 13.5, 600, c.text);
+    ui.text(artist, rect(a.x, a.cy(), a.w, 18.0), 12.0, 400, c.dim);
+    if let Some(act) = open {
+        let s = ui.spot(rect(cover.x, cover.y, a.right() - cover.x, cover.h), tr("Open"), 11.0, act);
+        s.detail = t.title.clone();
+        s.glow = None;
+    }
+    if let Some(line) = line {
+        let v = (t.now() / t.duration) as f32;
+        let bar = rect(line.x, line.bottom() - 5.0, line.w - 4.0, 3.0);
+        ui.p.fill(bar, 1.5, c.track);
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(3.0), bar.h), 1.5, tint);
+        if t.can_seek {
+            ui.p.circle(bar.x + bar.w * v, bar.cy(), 4.5, tint.mix(c.text, 0.3));
+            // Taller than it looks, or it is hard to hit.
+            let s = ui.spot(rect(bar.x, line.y, bar.w, r.bottom() - line.y), tr("Position"), 0.0, Act::Slide(Slide::Seek));
+            s.role = Role::Slider;
+            s.glow = None;
+            s.value = v;
+        }
+    }
+}
 fn shortcuts(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
@@ -476,6 +550,37 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_player_is_there_only_when_asked_for_and_with_a_song() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let without = size(&st, ctx, Quick::Main).1;
+        st.cfg.home.in_quick = true;
+        assert_eq!(size(&st, ctx, Quick::Main).1, without, "nothing to play");
+        st.track = Some(smooth_platform::media::Track {
+            app: "Player".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            at: std::time::Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: false,
+            shuffle: false,
+            repeat: smooth_platform::media::Repeat::Off,
+            can_shuffle: false,
+            can_repeat: false,
+            sources: 1,
+        });
+        assert_eq!(size(&st, ctx, Quick::Main).1, without + PLAYER + 12.0);
+        st.cfg.home.in_quick = false;
+        assert_eq!(size(&st, ctx, Quick::Main).1, without);
+    }
 
     #[test]
     fn mixer_keeps_volume_and_tray_in_place() {

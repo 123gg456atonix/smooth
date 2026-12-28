@@ -41,6 +41,21 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if let Some(p) = st.download.as_mut().filter(|_| has("paused")) {
+            (p.paused, p.speed) = (true, 0.0);
+        }
+        if has("idle") {
+            st.download = None;
+        }
+        if has("bits") {
+            st.cfg.bar.rate = smooth_core::config::Rate::Bits;
+        }
+        match val("beside") {
+            Some("buttons") => st.cfg.home.beside = smooth_core::config::Beside::Buttons,
+            Some("playback") => st.cfg.home.beside = smooth_core::config::Beside::Playback,
+            Some("hover") => (st.pill_hover, st.pill_btn_alpha) = (true, 1.0),
+            _ => {}
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -147,6 +162,36 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
+        "t3-chat" | "t3-new" | "t3-none" => {
+            use smooth_core::agents::{Agent, ChatMessage, ChatRole, Phase, Project, ProviderOption};
+            let chat = &mut st.t3_chat;
+            chat.tab = AiTab::Chat;
+            if name != "t3-none" {
+                let thread = |id: &str, title: &str, phase| Agent { id: id.into(), title: title.into(), project: "smooth".into(), run: String::new(), phase };
+                let says = |id: &str, role, text: &str| ChatMessage { id: id.into(), role, text: text.into(), streaming: false };
+                chat.server_online = true;
+                chat.threads = vec![thread("a", "Fix the clock", Phase::Working), thread("b", "Write tests", Phase::Done)];
+                chat.projects = vec![Project { id: "p".into(), title: "smooth".into(), root: String::new() }];
+                chat.new_project = Some("p".into());
+                chat.providers = vec![
+                    ProviderOption { id: "codex".into(), label: "Codex".into(), model: "gpt".into() },
+                    ProviderOption { id: "claudeAgent".into(), label: "Claude".into(), model: "claude".into() },
+                ];
+                chat.active_thread = Some("a".into());
+                chat.composing_new = name == "t3-new";
+                if name == "t3-chat" {
+                    chat.messages = vec![
+                        says("1", ChatRole::User, "Why is the clock an hour off?"),
+                        says(
+                            "2",
+                            ChatRole::Assistant,
+                            "It keeps the offset from when it started.\n\n- Ask Windows again when the time zone changes\n- Then draw it once\n\n```rust\nlet zone = local_zone();\n```",
+                        ),
+                    ];
+                }
+            }
+            What::Widget(Island::Ai)
+        }
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
@@ -157,6 +202,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "quick-player" => {
+            st.cfg.home.in_quick = true;
+            if let Some(t) = &mut st.track {
+                t.sources = 2;
+            }
+            What::Quick(Quick::Main)
+        }
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),
@@ -204,12 +256,81 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "gpu-card" => {
+            st.gpu_tab = GpuTab::Card;
+            What::Widget(Island::Gpu)
+        }
+        "gpu-nvidia" => {
+            st.gpu_tab = GpuTab::Card;
+            st.card = Some(os::gpu::Card {
+                name: "NVIDIA GeForce RTX 4060".into(),
+                used: 5_200_000_000,
+                total: 8 << 30,
+                heat: Some(64),
+                clock: Some(2610),
+                memory_clock: Some(8501),
+                power: Some(98),
+                power_limit: Some(115),
+                fan_part: Some(43),
+                ..Default::default()
+            });
+            What::Widget(Island::Gpu)
+        }
+        "steam" | "steam-bar" | "steam-few" | "steam-none" => {
+            games(st);
+            match name {
+                "steam-few" => st.steam.games.truncate(2),
+                "steam-none" => st.steam = Default::default(),
+                "steam-bar" => {
+                    st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai | Island::Steam));
+                    st.cfg.bar.order.insert(0, Island::Steam);
+                    return Some(vec![]);
+                }
+                _ => {}
+            }
+            What::Widget(Island::Steam)
+        }
+        "menu-steam-status" => {
+            games(st);
+            What::Menu(Menu::Status)
+        }
+        "menu-game" => {
+            games(st);
+            What::Menu(Menu::Game("1".into()))
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-system" => What::Menu(Menu::System),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "tip-game" => What::Tip(
+            [
+                String::from("Lantern Road"),
+                tr("Playtime: {}").replace("{}", &smooth_core::i18n::hours(7420)),
+                tr("Last played: {}").replace("{}", &smooth_core::i18n::long_date(smooth_core::date::Date::of(st.now))),
+            ]
+            .join("\n"),
+        ),
         "tip" => What::Tip("Visual Studio Code".into()),
+        "settings-island" => {
+            st.cfg.alerts.island = true;
+            What::Settings(Page::Alerts)
+        }
+        "notif-island" => {
+            st.cfg.alerts.island = true;
+            if let Some(n) = st.notes.first().cloned() {
+                let soon = Instant::now() + Duration::from_secs(6);
+                st.notif_islands = vec![NotifIsland {
+                    toast: Toast { note: n, until: soon, to: To::Sender },
+                    phase: smooth_core::island::Phase::Expanded,
+                    until: soon,
+                    hold: Duration::from_secs(6),
+                    monitor: None,
+                    seq: 1,
+                }];
+            }
+            What::NotifIsland(1)
+        }
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
@@ -242,6 +363,48 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// A library of games nobody has made; their covers are pictures Windows comes with.
+fn games(st: &mut State) {
+    use smooth_core::steam::{Game, Library, Load, Status, Step};
+    let list = [
+        ("Lantern Road", "Wallpaper\\ThemeC\\img28", None),
+        ("Tidewalkers", "Wallpaper\\ThemeB\\img25", Some(Load { part: 0.42, step: Step::Download })),
+        ("Nine Moons", "Wallpaper\\ThemeC\\img30", None),
+        ("Paper Falcon", "Screen\\img104", None),
+        ("The Long Orchard", "Wallpaper\\ThemeD\\img33", None),
+        ("Glasshouse", "Wallpaper\\ThemeA\\img21", None),
+        ("Hollow Meridian", "", None),
+        ("Slow Rivers", "Wallpaper\\Windows\\img19", Some(Load { part: 0.8, step: Step::Paused })),
+        ("Ember & Ash", "Screen\\img100", None),
+    ];
+    // Its own icon, where it is installed.
+    let exe = Some(os::steam::library().exe).filter(|e| !e.is_empty()).unwrap_or(r"C:\Windows\explorer.exe".into());
+    st.steam = Library { exe, status: Some(Status::Online), ..Default::default() };
+    st.playing = vec!["4".into()];
+    for (i, (name, picture, load)) in list.into_iter().enumerate() {
+        let id = (i + 1).to_string();
+        if let Some(p) = Some(picture).filter(|p| !p.is_empty()).and_then(|p| os::image::load(&format!(r"C:\Windows\Web\{p}.jpg"), 900).ok()) {
+            let b = Bitmap::new(p.w, p.h, p.bgra);
+            for kind in [crate::icons::COVER, crate::icons::BANNER] {
+                st.icons.borrow_mut().insert(format!("{kind}{id}"), Some(b.clone()));
+            }
+        }
+        st.cfg.steam.order.push(id.clone());
+        st.steam.games.push(Game {
+            id,
+            name: name.into(),
+            installed: load.is_none_or(|l| l.step == Step::Paused),
+            favourite: i < 3,
+            load,
+            played: st.now - [40, 90, 3, 0, 70, 12, 1, 80, 99][i] * 86400,
+            dir: r"C:\Windows".into(),
+            added: (i == 6).then(|| r"C:\Windows\System32\mspaint.exe".into()),
+            minutes: [7420, 0, 2750, 640, 95, 8, 300, 0, 4000][i],
+            ..Default::default()
+        });
+    }
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -335,8 +498,8 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 let (w, h) = ((r.w * scale).ceil() as u32, (r.h * scale).ceil() as u32);
                 let bgra = gfx.offscreen(w, h, scale, |p| {
                     p.inner(rect(0.0, 0.0, r.w, r.h), |p| {
-                        let mut ui = Ui::new(p, &st, ctx);
-                        views::draw(&mut ui, &what);
+                        let mut ui = Ui { flat: true, ..Ui::new(p, &st, ctx) };
+                        views::draw_all(&mut ui, &what);
                         out = ui.out;
                     });
                     if let Some((a, h)) = out.body {
@@ -408,8 +571,8 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
 pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
-        let mut ui = Ui::new(p, st, ctx);
-        views::draw(&mut ui, w);
+        let mut ui = Ui { flat: true, ..Ui::new(p, st, ctx) };
+        views::draw_all(&mut ui, w);
         out = ui.out;
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
@@ -490,7 +653,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.bar.order =
+        vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Gpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Steam, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -556,6 +720,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.active = 21;
+    st.download = Some(smooth_core::download::Progress { app: 2, name: "Tidewalkers".into(), done: 6_800_000_000, total: 15_800_000_000, paused: false, speed: 28_600_000.0 });
+    st.download_picture = wall.and_then(|f| os::image::load(f, 460).ok()).map(|p| (Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra)));
+    st.download_speeds = (0..70).map(|i| 24e6 + 6e6 * (i as f32 * 0.35).sin() + i as f32 * 8e4).collect();
     st.attention.insert(61);
     st.switch = st.wins.iter().map(|w| w.hwnd).collect();
     st.selected = 1;
@@ -613,17 +780,35 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     };
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
+    st.main = 1;
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.mode = Some(os::power::Mode::Balanced);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats =
+        os::stats::Stats { cpu: 0.41, gpu: 0.33, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
+    st.card = Some(os::gpu::Card {
+        name: "AMD Radeon RX 9060 XT".into(),
+        used: 6_900_000_000,
+        total: 16_978_280_448,
+        heat: Some(58),
+        hottest: Some(74),
+        memory_heat: Some(82),
+        clock: Some(3130),
+        memory_clock: Some(2518),
+        power: Some(142),
+        power_limit: None,
+        fan: Some(1240),
+        fan_part: Some(36),
+        volts: Some(1040),
+    });
+    st.gpu = (0..60).map(|i| 0.2 + 0.15 * (i as f32 * 0.2).cos().abs()).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
         .iter()
-        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
+        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, gpu: p.1 * 2.0, memory: p.2 << 20 })
         .collect();
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
