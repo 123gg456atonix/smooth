@@ -79,7 +79,7 @@ pub enum Event {
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Request {
     what: u32,
     hwnd: isize,
@@ -109,7 +109,8 @@ fn parse(b: &[u8]) -> Option<Request> {
         uid: u(N + 8)?,
         flags: u(N + 12)?,
         callback: u(N + 16)?,
-        hicon: u(N + 20)? as i32 as isize,
+        // Avoid sign-extending high-bit 32-bit HICON handles on 64-bit Windows.
+        hicon: u(N + 20)? as usize as isize,
         tip: s(N + 24, 128),
         state: u(N + 280).unwrap_or(0),
         mask: u(N + 284).unwrap_or(0),
@@ -258,6 +259,13 @@ impl Restart {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    Skip,
+    Now,
+    AlreadyAsked,
+}
+
 /// Throttles targeted `TaskbarCreated` nudges for icons that already live in Explorer
 /// (e.g. `HWND_MESSAGE` windows that never receive `HWND_BROADCAST`) when they send `NIM_MODIFY`.
 #[derive(Default)]
@@ -266,15 +274,15 @@ struct Reask {
 }
 impl Reask {
     const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
-    fn should_ask(&mut self, owner: isize, guid: u128, pid: u32, now: std::time::Instant) -> bool {
+    fn check(&mut self, owner: isize, guid: u128, pid: u32, now: std::time::Instant) -> Ask {
         if owner == 0 || is_windows_guid(guid) || pid == 0 || pid == std::process::id() {
-            return false;
+            return Ask::Skip;
         }
         if self.asked.get(&owner).is_some_and(|t| now.saturating_duration_since(*t) < Self::COOLDOWN) {
-            return false;
+            return Ask::AlreadyAsked;
         }
         self.asked.insert(owner, now);
-        true
+        Ask::Now
     }
     fn prune(&mut self, alive: impl Fn(isize) -> bool) {
         self.asked.retain(|&h, _| alive(h));
@@ -466,9 +474,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                             ok = LRESULT(0);
                             // If Explorer accepted this MODIFY for an icon we never saw (for example
                             // an app using an HWND_MESSAGE window or registered before we started),
-                            // ask that owner directly to re-send its full NIM_ADD.
-                            if r.what == MODIFY && through.0 != 0 && host.reask.should_ask(r.hwnd, r.guid, window_pid(r.hwnd), std::time::Instant::now()) {
-                                reask_target = Some((r.hwnd, host.taskbar_created));
+                            // ask that owner directly to re-send its full NIM_ADD. If the packet has
+                            // a full icon+callback (or the owner keeps updating its icon after our
+                            // nudge), adopt it so it still shows up instead of staying invisible.
+                            if r.what == MODIFY && through.0 != 0 {
+                                let status = host.reask.check(r.hwnd, r.guid, window_pid(r.hwnd), std::time::Instant::now());
+                                if status == Ask::Now {
+                                    reask_target = Some((r.hwnd, host.taskbar_created));
+                                }
+                                let has_icon = r.flags & NIF_ICON.0 != 0 && r.hicon != 0;
+                                let has_msg = r.flags & NIF_MESSAGE.0 != 0;
+                                if has_icon && (has_msg || status == Ask::AlreadyAsked) {
+                                    let mut adopt = r.clone();
+                                    adopt.what = ADD;
+                                    if let Some(true) = apply(&mut host.icons, &adopt, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)) {
+                                        events.push((host.post.clone(), Event::Icons(host.icons.clone())));
+                                        ok = LRESULT(1);
+                                    }
+                                }
                             }
                         }
                     }
@@ -796,15 +819,15 @@ mod tests {
     fn reask_throttles_per_owner_and_skips_system_icons() {
         let mut r = Reask::default();
         let t0 = std::time::Instant::now();
-        assert!(!r.should_ask(0, 0, 42, t0));
-        assert!(!r.should_ask(10, 0x7820_AE73, 42, t0), "Windows system icon GUID");
-        assert!(!r.should_ask(10, 0, std::process::id(), t0), "own process");
-        assert!(!r.should_ask(10, 0, 0, t0), "unknown pid");
-        assert!(r.should_ask(10, 0, 42, t0));
-        assert!(!r.should_ask(10, 0, 42, t0 + std::time::Duration::from_secs(5)));
-        assert!(r.should_ask(10, 0, 42, t0 + std::time::Duration::from_secs(31)));
-        assert!(r.should_ask(11, 0, 42, t0 + std::time::Duration::from_secs(5)));
+        assert_eq!(r.check(0, 0, 42, t0), Ask::Skip);
+        assert_eq!(r.check(10, 0x7820_AE73, 42, t0), Ask::Skip, "Windows system icon GUID");
+        assert_eq!(r.check(10, 0, std::process::id(), t0), Ask::Skip, "own process");
+        assert_eq!(r.check(10, 0, 0, t0), Ask::Skip, "unknown pid");
+        assert_eq!(r.check(10, 0, 42, t0), Ask::Now);
+        assert_eq!(r.check(10, 0, 42, t0 + std::time::Duration::from_secs(5)), Ask::AlreadyAsked);
+        assert_eq!(r.check(10, 0, 42, t0 + std::time::Duration::from_secs(31)), Ask::Now);
+        assert_eq!(r.check(11, 0, 42, t0 + std::time::Duration::from_secs(5)), Ask::Now);
         r.prune(|h| h == 11);
-        assert!(r.should_ask(10, 0, 42, t0 + std::time::Duration::from_secs(6)));
+        assert_eq!(r.check(10, 0, 42, t0 + std::time::Duration::from_secs(6)), Ask::Now);
     }
 }

@@ -175,10 +175,61 @@ fn premultiply(p: &mut Pixels) {
         }
     }
 }
+fn draw_hicon(icon: HICON) -> Option<Pixels> {
+    unsafe {
+        let w = GetSystemMetrics(SM_CXSMICON).max(16);
+        let h = GetSystemMetrics(SM_CYSMICON).max(16);
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(bmp) = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old = SelectObject(dc, bmp.into());
+        let ok = DrawIconEx(dc, 0, 0, icon, w, h, 0, None, DI_NORMAL).is_ok();
+        let out = if ok && !bits.is_null() {
+            let mut p = Pixels { w: w as u32, h: h as u32, bgra: std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec() };
+            if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
+                if p.bgra.as_chunks::<4>().0.iter().any(|q| q[0] != 0 || q[1] != 0 || q[2] != 0) {
+                    for q in p.bgra.as_chunks_mut::<4>().0 {
+                        if q[0] != 0 || q[1] != 0 || q[2] != 0 {
+                            q[3] = 255;
+                        }
+                    }
+                } else {
+                    SelectObject(dc, old);
+                    let _ = DeleteObject(bmp.into());
+                    let _ = DeleteDC(dc);
+                    return None;
+                }
+            }
+            premultiply(&mut p);
+            Some(p)
+        } else {
+            None
+        };
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        out
+    }
+}
 pub fn from_hicon(icon: HICON) -> Option<Pixels> {
+    if icon.is_invalid() {
+        return None;
+    }
     unsafe {
         let mut i = ICONINFO::default();
-        GetIconInfo(icon, &mut i).ok()?;
+        if GetIconInfo(icon, &mut i).is_err() {
+            return draw_hicon(icon);
+        }
         let color = (!i.hbmColor.is_invalid()).then(|| from_hbitmap(i.hbmColor)).flatten();
         let mask = from_hbitmap(i.hbmMask);
         let _ = DeleteObject(i.hbmColor.into());
@@ -187,10 +238,12 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
             Some(c) => c,
             None => {
                 // Monochrome mask-only icon: top half is AND mask, bottom half is XOR mask.
-                let m = mask.as_ref()?;
+                let Some(m) = mask.as_ref() else {
+                    return draw_hicon(icon);
+                };
                 let h = m.h / 2;
                 if h == 0 || m.w == 0 {
-                    return None;
+                    return draw_hicon(icon);
                 }
                 let row = m.w as usize * 4;
                 let mut bgra = vec![0u8; row * h as usize];
@@ -213,7 +266,9 @@ pub fn from_hicon(icon: HICON) -> Option<Pixels> {
         };
         if p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0) {
             // An old icon without alpha: the mask says what is transparent.
-            let m = mask?;
+            let Some(m) = mask else {
+                return draw_hicon(icon);
+            };
             for (q, m) in p.bgra.as_chunks_mut::<4>().0.iter_mut().zip(m.bgra.as_chunks::<4>().0) {
                 q[3] = if m[0] == 0 { 255 } else { 0 };
             }
