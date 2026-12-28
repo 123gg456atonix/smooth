@@ -571,13 +571,17 @@ impl App {
         } else {
             self.cancel(Tick::PeripheralBatteries);
         }
-        // The second hand: a running timer, or a song that is being looked at.
+        // The second hand: a running timer, seconds on the clock, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        let show_secs = self.st.cfg.general.clock_seconds && self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
+        } else if show_secs {
+            let ms = 1000 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis() as u64 + 10;
+            self.after(Tick::Second, ms);
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
@@ -622,6 +626,13 @@ impl App {
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
+                }
+                if self.st.cfg.general.clock_seconds {
+                    let now = util::local_now();
+                    if now != self.st.now {
+                        self.st.now = now;
+                        self.dirty |= topic::CLOCK;
+                    }
                 }
                 let lyrics_tick = self.st.cfg.home.lyrics && self.st.track.as_ref().is_some_and(|t| t.playing) && self.st.lyrics.is_some();
                 if lyrics_tick {
@@ -2575,6 +2586,13 @@ impl App {
         }
         if was.games.blur_in_fullscreen != now.games.blur_in_fullscreen {
             self.sync_fullscreen_material();
+        }
+        if was.general.clock_seconds != now.general.clock_seconds {
+            self.st.now = util::local_now();
+            self.dirty |= topic::CLOCK;
+            if now.general.clock_seconds {
+                self.after(Tick::Second, 0);
+            }
         }
         if (was.bar.maximized_shade - now.bar.maximized_shade).abs() > f32::EPSILON {
             self.sync_maximized_shade(true);
