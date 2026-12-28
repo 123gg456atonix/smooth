@@ -777,8 +777,25 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
+            if st.pill_hover {
+                use smooth_platform::media::Cmd;
+                let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                f.add(26.0, |ui, r| {
+                    ui.icon_button(r.center(26.0, 26.0), g::PREV, tr("Previous"), Act::Media(Cmd::Prev));
+                });
+                f.gap(2.0);
+                f.add(26.0, |ui, r| {
+                    ui.icon_button(r.center(26.0, 26.0), gl, l, Act::Media(Cmd::Toggle));
+                });
+                f.gap(2.0);
+                f.add(26.0, |ui, r| {
+                    ui.icon_button(r.center(26.0, 26.0), g::NEXT, tr("Next"), Act::Media(Cmd::Next));
+                });
+                f.gap(10.0);
+            } else {
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+                f.gap(16.0);
+            }
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

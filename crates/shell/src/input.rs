@@ -106,6 +106,12 @@ impl App {
         if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet, _))) {
             // Re-evaluate hover if a synthetic move already cached the spot under the still cursor.
             self.hover = None;
+            if self.st.pill_hover {
+                self.st.pill_hover = false;
+                if self.st.pill() == Pill::Media {
+                    self.dirty |= topic::PILL;
+                }
+            }
         }
         if matches!(self.grab, Grab::Window) {
             return self.haul();
@@ -240,6 +246,13 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        let on_pill = matches!(hit, Some((_, Slot::Bar(Island::Pill), _)));
+        if on_pill != self.st.pill_hover {
+            self.st.pill_hover = on_pill;
+            if self.st.pill() == Pill::Media {
+                self.dirty |= topic::PILL;
+            }
+        }
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
@@ -670,6 +683,12 @@ impl App {
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
         });
         self.hover = None;
+        if self.st.pill_hover {
+            self.st.pill_hover = false;
+            if self.st.pill() == Pill::Media {
+                self.dirty |= topic::PILL;
+            }
+        }
         self.point(n, Some((x, y)));
         self.point_clip();
     }
@@ -1039,6 +1058,12 @@ impl App {
         }
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
+            if self.st.pill_hover {
+                self.st.pill_hover = false;
+                if self.st.pill() == Pill::Media {
+                    self.dirty |= topic::PILL;
+                }
+            }
         }
         if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {

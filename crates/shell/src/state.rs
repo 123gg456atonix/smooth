@@ -492,6 +492,8 @@ pub struct State {
     pub autostart: bool,
     pub glass_open: bool,
     pub accent_open: bool,
+    /// True while the pointer is hovering over the center pill.
+    pub pill_hover: bool,
     /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
     pub force_blur: bool,
 }
@@ -588,6 +590,7 @@ impl State {
             autostart: false,
             glass_open: false,
             accent_open: false,
+            pill_hover: false,
             force_blur: false,
         }
     }
