@@ -121,6 +121,7 @@ thread_local! {
     static MAG_INIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MAG_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     static MAG_WANT: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+    static MAG_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static MAG_GOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -135,11 +136,12 @@ unsafe extern "system" fn mag_scaling_cb(
     _dirty: windows::Win32::Graphics::Gdi::HRGN,
 ) -> windows::core::BOOL {
     use windows::core::BOOL;
-    if srcdata.is_null() || srcheader.width == 0 || srcheader.height == 0 {
+    // Ignore stale callbacks fired outside an active capture, or mismatched sizes from another slot.
+    if !MAG_ACTIVE.get() || srcdata.is_null() || srcheader.width == 0 || srcheader.height == 0 {
         return BOOL(1);
     }
     let (ww, wh) = MAG_WANT.get();
-    if ww <= 0 || wh <= 0 {
+    if ww <= 0 || wh <= 0 || (srcheader.width as i32) != ww || (srcheader.height as i32) != wh {
         return BOOL(1);
     }
     let row_bytes = (srcheader.width as usize) * 4;
@@ -272,12 +274,14 @@ impl MagCapture {
         // straight into it with zero heap allocation and zero redundant memset(0).
         MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
         MAG_WANT.set((self.w, self.h));
+        MAG_ACTIVE.set(true);
         MAG_GOT.set(false);
         if self.place.replace((x, y)) != (x, y) {
             self.doubt.set(DOUBT);
         }
         let src = RECT { left: x, top: y, right: x + self.w, bottom: y + self.h };
         let ok = unsafe { MagSetWindowSource(self.mag, src).as_bool() } && MAG_GOT.get();
+        MAG_ACTIVE.set(false);
         MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
         if !ok {
             return false;
