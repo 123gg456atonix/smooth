@@ -275,6 +275,8 @@ pub enum Act {
     ToggleAccentWheel,
     /// Pressed on the inline Accent HSV colour wheel.
     AccentWheel,
+    /// Runs Free up RAM + Clear Standby RAM.
+    CleanMemory,
     Quit,
     RestartExplorer,
 }
@@ -495,6 +497,8 @@ pub struct State {
     pub accent_open: bool,
     /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
     pub force_blur: bool,
+    /// True while a background RAM + standby cleanup pass is running.
+    pub cleaning_memory: bool,
 }
 
 impl State {
@@ -590,6 +594,7 @@ impl State {
             glass_open: false,
             accent_open: false,
             force_blur: false,
+            cleaning_memory: false,
         }
     }
     pub fn device_batteries(&self) -> &[smooth_core::battery::Peripheral] {
