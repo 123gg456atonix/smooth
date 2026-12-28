@@ -50,6 +50,9 @@ pub enum Msg {
     Apps(Vec<os::apps::App>),
     /// Installed apps changed on this computer.
     AppsChanged,
+    Steam(smooth_core::steam::Library),
+    /// Steam has written something down.
+    SteamChanged,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
@@ -358,6 +361,10 @@ pub fn uninstall(link: &Link, a: os::apps::App) {
         };
         link.send(Msg::Uninstalled(a.id, a.name, done));
     });
+}
+pub fn steam(link: &Link) {
+    let link = link.clone();
+    thread("steam", move || link.send(Msg::Steam(os::steam::library())));
 }
 pub fn describe(link: &Link, exe: String) {
     let link = link.clone();

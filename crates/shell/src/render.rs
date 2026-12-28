@@ -44,6 +44,9 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some(p) = st.download.as_mut().filter(|_| has("paused")) {
             (p.paused, p.speed) = (true, 0.0);
         }
+        if has("idle") {
+            st.download = None;
+        }
         if has("bits") {
             st.cfg.bar.rate = smooth_core::config::Rate::Bits;
         }
@@ -252,10 +255,40 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "steam" | "steam-bar" | "steam-few" | "steam-none" => {
+            games(st);
+            match name {
+                "steam-few" => st.steam.games.truncate(2),
+                "steam-none" => st.steam = Default::default(),
+                "steam-bar" => {
+                    st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai | Island::Steam));
+                    st.cfg.bar.order.insert(0, Island::Steam);
+                    return Some(vec![]);
+                }
+                _ => {}
+            }
+            What::Widget(Island::Steam)
+        }
+        "menu-steam-status" => {
+            games(st);
+            What::Menu(Menu::Status)
+        }
+        "menu-game" => {
+            games(st);
+            What::Menu(Menu::Game("1".into()))
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "tip-game" => What::Tip(
+            [
+                String::from("Lantern Road"),
+                tr("Playtime: {}").replace("{}", &smooth_core::i18n::hours(7420)),
+                tr("Last played: {}").replace("{}", &smooth_core::i18n::long_date(smooth_core::date::Date::of(st.now))),
+            ]
+            .join("\n"),
+        ),
         "tip" => What::Tip("Visual Studio Code".into()),
         "settings-island" => {
             st.cfg.alerts.island = true;
@@ -308,6 +341,48 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// A library of games nobody has made; their covers are pictures Windows comes with.
+fn games(st: &mut State) {
+    use smooth_core::steam::{Game, Library, Load, Status, Step};
+    let list = [
+        ("Lantern Road", "Wallpaper\\ThemeC\\img28", None),
+        ("Tidewalkers", "Wallpaper\\ThemeB\\img25", Some(Load { part: 0.42, step: Step::Download })),
+        ("Nine Moons", "Wallpaper\\ThemeC\\img30", None),
+        ("Paper Falcon", "Screen\\img104", None),
+        ("The Long Orchard", "Wallpaper\\ThemeD\\img33", None),
+        ("Glasshouse", "Wallpaper\\ThemeA\\img21", None),
+        ("Hollow Meridian", "", None),
+        ("Slow Rivers", "Wallpaper\\Windows\\img19", Some(Load { part: 0.8, step: Step::Paused })),
+        ("Ember & Ash", "Screen\\img100", None),
+    ];
+    // Its own icon, where it is installed.
+    let exe = Some(os::steam::library().exe).filter(|e| !e.is_empty()).unwrap_or(r"C:\Windows\explorer.exe".into());
+    st.steam = Library { exe, status: Some(Status::Online), ..Default::default() };
+    st.playing = vec!["4".into()];
+    for (i, (name, picture, load)) in list.into_iter().enumerate() {
+        let id = (i + 1).to_string();
+        if let Some(p) = Some(picture).filter(|p| !p.is_empty()).and_then(|p| os::image::load(&format!(r"C:\Windows\Web\{p}.jpg"), 900).ok()) {
+            let b = Bitmap::new(p.w, p.h, p.bgra);
+            for kind in [crate::icons::COVER, crate::icons::BANNER] {
+                st.icons.borrow_mut().insert(format!("{kind}{id}"), Some(b.clone()));
+            }
+        }
+        st.cfg.steam.order.push(id.clone());
+        st.steam.games.push(Game {
+            id,
+            name: name.into(),
+            installed: load.is_none_or(|l| l.step == Step::Paused),
+            favourite: i < 3,
+            load,
+            played: st.now - [40, 90, 3, 0, 70, 12, 1, 80, 99][i] * 86400,
+            dir: r"C:\Windows".into(),
+            added: (i == 6).then(|| r"C:\Windows\System32\mspaint.exe".into()),
+            minutes: [7420, 0, 2750, 640, 95, 8, 300, 0, 4000][i],
+            ..Default::default()
+        });
+    }
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -623,7 +698,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.active = 21;
-    st.download = Some(smooth_core::download::Progress { app: 1, name: "Super Space Garden".into(), done: 6_800_000_000, total: 15_800_000_000, paused: false, speed: 28_600_000.0 });
+    st.download = Some(smooth_core::download::Progress { app: 2, name: "Tidewalkers".into(), done: 6_800_000_000, total: 15_800_000_000, paused: false, speed: 28_600_000.0 });
     st.download_picture = wall.and_then(|f| os::image::load(f, 460).ok()).map(|p| (Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra)));
     st.download_speeds = (0..70).map(|i| 24e6 + 6e6 * (i as f32 * 0.35).sin() + i as f32 * 8e4).collect();
     st.attention.insert(61);

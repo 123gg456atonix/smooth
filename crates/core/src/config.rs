@@ -150,7 +150,7 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Custom,
-    /// There only while Steam downloads something.
+    /// The games, and what Steam downloads.
     Steam,
 }
 
@@ -190,6 +190,7 @@ pub struct Config {
     pub search: SearchCfg,
     pub alerts: Alerts,
     pub games: Games,
+    pub steam: SteamCfg,
     pub feeds: Feeds,
     pub ai: Ai,
     /// User-defined JSON metric widgets; empty means no fetching at all.
@@ -391,6 +392,23 @@ pub struct Games {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SteamCfg {
+    pub favourites_only: bool,
+    /// The island is there only while Steam downloads something.
+    pub only_downloads: bool,
+    /// A row of the games played last, below the others.
+    pub recent: bool,
+    /// The user's own status, next to the name.
+    pub status: bool,
+    /// The order given to the games by dragging, by their numbers. Those that are gone keep their place; whoever is
+    /// not in here comes last.
+    pub order: Vec<String>,
+    /// Games that are not shown, by their numbers.
+    pub hidden: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
@@ -583,6 +601,11 @@ impl Default for Games {
         Self { step_aside: true, blur_in_fullscreen: false, exes: vec![] }
     }
 }
+impl Default for SteamCfg {
+    fn default() -> Self {
+        Self { favourites_only: false, only_downloads: false, recent: true, status: true, order: vec![], hidden: vec![] }
+    }
+}
 impl Default for Feeds {
     fn default() -> Self {
         Self { github: String::new(), calendars: vec![], clipboard: true }
@@ -648,6 +671,7 @@ impl Config {
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
+            steam: section(&t, "steam"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
@@ -755,6 +779,14 @@ mod tests {
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+    }
+    #[test]
+    fn steam_is_off_until_asked_for() {
+        let mut c = Config::default();
+        assert!(!c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
+        c.bar.order.push(Island::Steam);
+        c.steam = SteamCfg { favourites_only: true, only_downloads: true, recent: false, status: false, order: vec!["620".into(), "10".into()], hidden: vec!["7".into()] };
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
     fn languages_round_trip() {

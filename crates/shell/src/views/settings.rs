@@ -224,7 +224,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
         Island::Custom => "Custom widgets",
-        Island::Steam => "Steam downloads",
+        Island::Steam => "Steam",
     }
 }
 
@@ -340,12 +340,7 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(
-                    island_name(i),
-                    if i == Island::Steam { "Only there while there is a download" } else { "" },
-                    on,
-                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })),
-                );
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
@@ -434,10 +429,21 @@ fn rows(l: &mut List, p: Page) {
             let on = cfg.bar.order.contains(&Island::Steam);
             l.switch(
                 island_name(Island::Steam),
-                "On the bar, only while there is a download",
+                "Your games and downloads on the bar",
                 on,
                 Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Steam) } else { c.bar.order.push(Island::Steam) })),
             );
+            if on {
+                l.pick("Show it", "", picks!(cfg.steam.only_downloads, steam.only_downloads; tr("Always") => false, "While downloading" => true));
+                l.toggle(tr("Only favourites"), tr("Only the games you marked as favourites in Steam"), cfg.steam.favourites_only, |c| c.steam.favourites_only ^= true);
+                l.toggle(tr("Recently played"), tr("A row below the other games"), cfg.steam.recent, |c| c.steam.recent ^= true);
+                l.toggle(tr("Show my status"), "", cfg.steam.status, |c| c.steam.status ^= true);
+                for g in l.ui.st.steam.games.iter().filter(|g| cfg.steam.hidden.contains(&g.id)) {
+                    let k = g.id.clone();
+                    l.button(&g.name, tr("Hidden from the Steam panel"), tr("Show again"), Act::Set(Rc::new(move |c| c.steam.hidden.retain(|x| *x != k))));
+                }
+            }
+            l.section(tr("Network"));
             let on = cfg.bar.order.contains(&Island::Network);
             l.switch(
                 island_name(Island::Network),

@@ -112,6 +112,10 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// A game in the Steam panel, by its number.
+    Game(String),
+    /// What friends see.
+    Status,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -338,6 +342,10 @@ pub enum Act {
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
+    /// Go back to a game that is running.
+    Game(String),
+    /// Change what friends on Steam see.
+    SteamStatus(smooth_core::steam::Status),
     Update,
     ColorPicker,
     /// Confirms enabling Liquid Glass after the resource warning.
@@ -565,6 +573,13 @@ pub struct State {
     pub wall_tab: WallTab,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub steam: smooth_core::steam::Library,
+    /// The games that are being played.
+    pub playing: Vec<String>,
+    /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
+    pub steam_status: Option<(smooth_core::steam::Status, Option<smooth_core::steam::Status>, Instant)>,
+    /// The game that is being moved to another place, and where in the panel it was picked up.
+    pub lifted: Option<(String, f32, f32)>,
 
     // The interface itself.
     pub tab: Tab,
@@ -672,6 +687,10 @@ impl State {
             wall_tab: WallTab::All,
             recent: vec![],
             timer: None,
+            steam: Default::default(),
+            steam_status: None,
+            playing: vec![],
+            lifted: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,

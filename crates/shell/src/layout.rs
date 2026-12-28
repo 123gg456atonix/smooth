@@ -22,7 +22,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let here = |i: &&Island| st.on_screen(**i, ctx.monitor) || grown.is_some_and(|g| g.0 == **i);
     let mut items: Vec<_> = order.iter().filter(here).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
-    items.retain(|i| !matches!(i.kind, Island::Tray | Island::Steam) || i.w > 0.0);
+    items.retain(|i| !matches!(i.kind, Island::Tray | Island::Steam) || i.w > 0.0 || grown.is_some_and(|g| g.0 == i.kind));
     // The apps take what the others leave.
     let apps = items.iter().any(|i| i.kind == Island::Apps);
     let n = if apps { st.tasks_on(ctx.monitor).len() } else { 0 };

@@ -137,7 +137,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
                 Some(s.detail.clone())
             }
             Island::ShowDesktop => Some(s.label.clone()),
-            Island::Steam => Some(s.detail.clone()),
+            Island::Steam => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             _ => None,
         };
     }
@@ -187,18 +187,8 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
-        Island::Steam => st.download.as_ref().map_or(String::new(), |p| {
-            let mut v = vec![format!("{} / {}", bytes(p.done), bytes(p.total))];
-            if p.paused {
-                v.push(tr("Paused").into());
-            }
-            if p.speed > 0.0 {
-                v.push(speed(st, p.speed));
-            }
-            v.extend(p.left().map(|s| tr("{} left").replace("{}", &span(s.max(1)))));
-            v.join(", ")
-        }),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Steam => super::steam::detail(st),
         _ => String::new(),
     }
 }
@@ -237,7 +227,7 @@ fn whole(st: &State, monitor: isize, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Steam => Some((super::settings::island_name(i).into(), Act::Toggle(What::Widget(i)))),
+        Island::Steam => w("Steam"),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
@@ -389,7 +379,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st, ctx.monitor),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::Steam if st.download.is_none() => return,
+        Island::Steam if st.cfg.steam.only_downloads && st.download.is_none() => return,
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(EDGE);
@@ -651,19 +641,45 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
         Island::Steam => {
-            let Some(p) = &st.download else { return };
-            f.icon(if p.paused { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
+            // What Steam downloads right now is told in full; other work of its own is a ring.
+            let game = super::steam::playing(st).filter(|_| !st.cfg.steam.only_downloads);
+            let load = st.download.as_ref().filter(|p| !p.paused || game.is_none());
+            // One name at a time, or the number would seem to belong to the other game.
+            let game = game.filter(|_| load.is_none());
+            if st.cfg.steam.only_downloads {
+                f.icon(if load.is_some_and(|p| p.paused) { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
+            } else {
+                f.add(22.0, super::steam::mark);
+            }
             f.gap(8.0);
-            let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
-            f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
-            f.gap(9.0);
-            f.add(64.0, |ui, r| {
-                let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
-                ui.p.fill(b, 2.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
-            });
-            f.gap(9.0);
-            f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+            if let Some(g) = game {
+                // Some names are as long as the bar.
+                let w = (f.sh.measure(&g.name, 13.0, 600, None).0.ceil() + 1.0).min(150.0);
+                f.add(w, |ui, r| ui.text(&g.name, r, 13.0, 600, c.text));
+            }
+            if let Some(p) = load {
+                let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
+                f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
+                f.gap(9.0);
+                f.add(64.0, |ui, r| {
+                    let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+                    ui.p.fill(b, 2.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
+                });
+                f.gap(9.0);
+                f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+            }
+            match smooth_core::steam::current(&st.steam.games).filter(|_| game.is_none()) {
+                _ if load.is_some() => {}
+                Some((_, l)) => {
+                    let col = if l.step == smooth_core::steam::Step::Paused { c.dim } else { c.accent };
+                    f.add(18.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 7.5, 2.6, l.part, col, c.track));
+                    f.gap(6.0);
+                    f.sized(&percent(l.part), "88%", 13.0, 600, c.text);
+                }
+                None if game.is_none() => f.text("Steam", 13.0, 600, c.text),
+                None => {}
+            }
         }
         Island::Custom => {
             f.icon(g::BOLT, 14.0, c.dim);

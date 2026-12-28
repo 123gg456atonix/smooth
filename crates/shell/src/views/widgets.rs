@@ -13,8 +13,6 @@ use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
-/// The picture of a game, 460 to 215.
-const BANNER: f32 = 142.0;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -43,7 +41,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
-            Island::Steam => (340.0, (PAD * 2.0 + 30.0 + 72.0 + 116.0 + 66.0 + 46.0 + if st.download_picture.is_some() { BANNER + 14.0 } else { 0.0 }).min(max)),
+            Island::Steam => super::steam::size(st, ctx),
             Island::Custom => (380.0, (PAD * 2.0 + 34.0 + st.cfg.widgets.len().max(1) as f32 * 58.0).min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -61,63 +59,6 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     let w = ui.p.measure(right, 12.5, 400) + 4.0;
     ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
     ui.text(s, h, 15.0, 600, ui.c.text);
-}
-
-fn steam(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let mut keys = a.cut_bottom(34.0);
-    if let Some(p) = &st.download {
-        let (glyph, label) = if p.paused { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-        ui.button(keys.cut_left((keys.w - 10.0) / 2.0), Some(glyph), label, if p.paused { Kind::Primary } else { Kind::Normal }, Act::SteamHold(!p.paused));
-        keys.cut_left(10.0);
-    }
-    ui.button(keys, None, "Open Steam", Kind::Normal, Act::Downloads);
-    a.cut_bottom(12.0);
-    let Some(p) = &st.download else {
-        title(ui, &mut a, "Steam", "");
-        ui.center("Nothing is downloading", a, 13.0, 400, c.dim);
-        return;
-    };
-    if let Some((_, b)) = &st.download_picture {
-        ui.p.image(b, a.cut_top(BANNER), 14.0, 1.0);
-        a.cut_top(14.0);
-    }
-    title(ui, &mut a, &p.name, "Steam");
-    let mut r = a.cut_top(60.0);
-    a.cut_top(12.0);
-    ui.text(&percent(p.part()), r.cut_left(86.0), 26.0, 600, c.text);
-    let mut q = r.inset(0.0, 11.0);
-    ui.right(&format!("{} / {}", bytes(p.done), bytes(p.total)), q.cut_top(20.0), 12.5, 400, c.dim);
-    let b = rect(q.x, q.bottom() - 9.0, q.w, 7.0);
-    ui.p.fill(b, 3.5, c.track);
-    ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(7.0), b.h), 3.5, if p.paused { c.faint } else { c.accent });
-    let r = a.cut_top(104.0);
-    a.cut_top(12.0);
-    ui.card(r);
-    let peak = st.download_speeds.iter().copied().fold(64.0 * 1024.0, f32::max);
-    let mut h: Vec<f32> = st.download_speeds.iter().map(|v| v / peak).collect();
-    while h.len() < 60 {
-        h.insert(0, 0.0);
-    }
-    ui.p.chart(rect(r.x + 12.0, r.y + 22.0, r.w - 24.0, r.h - 32.0), &h, 2.0, c.accent, true);
-    ui.right(&speed(st, peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-    let now = if p.paused {
-        tr("Paused").into()
-    } else if p.speed > 0.0 {
-        speed(st, p.speed)
-    } else {
-        "–".into()
-    };
-    let left = p.left().map_or("–".into(), |s| span(s.max(1)));
-    for (r, (l, v)) in a.columns(2, 10.0).into_iter().zip([("Speed", now), ("Time left", left)]) {
-        ui.card(r);
-        ui.text(l, rect(r.x + 14.0, r.y + 8.0, r.w - 20.0, 18.0), 12.0, 400, c.dim);
-        ui.text(&v, rect(r.x + 14.0, r.y + 27.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
-        if l == "Speed" {
-            let other = if st.cfg.bar.rate == Rate::Bits { Rate::Bytes } else { Rate::Bits };
-            ui.spot(r, "Switch between MB/s and Mbps", 14.0, Act::Set(std::rc::Rc::new(move |c| c.bar.rate = other))).tip = Some("MB/s or Mbps".into());
-        }
-    }
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
@@ -204,7 +145,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Custom => custom(ui, a),
-        Island::Steam => steam(ui, a),
+        Island::Steam => super::steam::draw(ui),
         Island::Wallpaper => {
             title(ui, &mut a, tr("Wallpaper"), if st.wall_engine_running { "Wallpaper Engine" } else { "" });
             let has_engine = st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p));
@@ -1122,6 +1063,9 @@ pub fn body(ui: &mut Ui, w: &What) {
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
         }
         return;
+    }
+    if *w == What::Widget(Island::Steam) {
+        return super::steam::body(ui);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;
