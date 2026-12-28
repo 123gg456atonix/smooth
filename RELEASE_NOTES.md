@@ -1,4 +1,4 @@
-# Smooth Light 0.6.0-light.3 (beta)
+# Smooth Light 0.6.0-light.4 (beta)
 
 An unofficial edition of [Smooth](https://github.com/fursonek/smooth), the taskbar and Start replacement for Windows 11. It is built on
 [123gg456atonix's Liquid Glass fork](https://github.com/123gg456atonix/smooth/releases/tag/v0.6.0-fork.2) and keeps the glass live,
@@ -17,6 +17,11 @@ at much less cost.
 
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
 
+## Fixed since 0.6.0-light.3
+
+- A wireless mouse that answers late could, in rare cases, have brought Smooth down while it read the battery. This only concerns you
+  if *Mouse battery* is on.
+
 To update, quit Smooth, put the new `smooth.exe` in place of the old one and start it. Your settings stay.
 If you used `--install`, run `smooth.exe --install` again with the new file.
 
@@ -24,7 +29,7 @@ If you used `--install`, run `smooth.exe --install` again with the new file.
 
 *Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
 
-## New since 0.6.0-light.2
+## New in 0.6.0-light.3
 
 - **How busy the graphics card is**, on the bar and with the programs that use it most. Off at first: *Islands* → *GPU*.
 - **Settings in four groups**, with pages of their own for music, Steam, devices and the AI.
@@ -38,7 +43,7 @@ If you used `--install`, run `smooth.exe --install` again with the new file.
 
 ## Everything this edition adds to the fork
 
-Compared with 123gg456atonix's v0.6.0-fork.2. New in this version: ★
+Compared with 123gg456atonix's v0.6.0-fork.2. New since 0.6.0-light.3: ★
 
 **Glass and motion**
 - Live Liquid Glass that costs much less. It only looks at what is behind the glass, slows down when nothing moves, and stops when a
@@ -124,7 +129,7 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
 ## Good to know
 
 - Needs Windows 11 on x64. Tried on build 26300 only, with one AMD graphics card and one screen.
-- Memory still grows over hours of use: the version before this one reached about 600 MB after three hours. Restarting Smooth brings it
+- Memory still grows over hours of use: 0.6.0-light.2 reached about 600 MB after three hours. Restarting Smooth brings it
   back down.
 - The T3 Code chat was tried with sample data only, not with a real conversation.
 - It does not update itself. The updater is off, because it would install the official Smooth over this one.
