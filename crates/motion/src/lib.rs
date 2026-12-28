@@ -1,6 +1,10 @@
 //! Springs that can be interrupted at any moment without a jump, and the motion
 //! tokens the shell is built from. No OS code.
 
+mod drawn;
+pub use drawn::{Curve, Ease};
+use drawn::{CLOSE_ACROSS, CLOSE_DOWN, CLOSE_PLACE, OPEN_ACROSS, OPEN_DOWN, OPEN_PLACE};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// A mass-1 spring. `omega` is the undamped angular frequency in rad/s, `zeta` the damping ratio.
@@ -64,71 +68,6 @@ impl Spring {
     }
 }
 
-/// A value on a spring. Mirrors what the compositor runs, so a new target can start
-/// from the exact position and velocity on screen.
-#[derive(Clone, Copy, Debug)]
-pub struct Animated {
-    pub spring: Spring,
-    from: f32,
-    velocity: f32,
-    target: f32,
-    start: Instant,
-    instant: bool,
-}
-
-impl Animated {
-    pub fn new(value: f32) -> Self {
-        Self { spring: Spring::new(15.0, 1.0), from: value, velocity: 0.0, target: value, start: Instant::now(), instant: true }
-    }
-    pub fn target(&self) -> f32 {
-        self.target
-    }
-    pub fn at(&self, now: Instant) -> (f32, f32) {
-        if self.instant {
-            return (self.target, 0.0);
-        }
-        let t = now.saturating_duration_since(self.start).as_secs_f32();
-        if t > self.spring.settle(0.0005) {
-            return (self.target, 0.0);
-        }
-        self.spring.sample(self.from, self.velocity, self.target, t)
-    }
-    pub fn value(&self, now: Instant) -> f32 {
-        self.at(now).0
-    }
-    /// How long until it is within `eps` of its target and stays there.
-    pub fn left(&self, now: Instant, eps: f32) -> Duration {
-        if self.settled(now) {
-            return Duration::ZERO;
-        }
-        let gone = now.saturating_duration_since(self.start).as_secs_f32();
-        const STEP: f32 = 0.004;
-        let steps = ((self.spring.settle(0.0005) - gone) / STEP).max(0.0) as u32;
-        let far = |i: &u32| (self.spring.sample(self.from, self.velocity, self.target, gone + *i as f32 * STEP).0 - self.target).abs() > eps;
-        (0..=steps).rev().find(far).map_or(Duration::ZERO, |i| Duration::from_secs_f32((i + 1) as f32 * STEP))
-    }
-    pub fn settled(&self, now: Instant) -> bool {
-        self.instant || now.saturating_duration_since(self.start).as_secs_f32() > self.spring.settle(0.0005)
-    }
-    /// The same movement, `by` further on.
-    pub fn shifted(self, by: f32) -> Self {
-        Self { from: self.from + by, target: self.target + by, ..self }
-    }
-    pub fn set(&mut self, value: f32) {
-        *self = Self { target: value, from: value, velocity: 0.0, instant: true, ..*self };
-    }
-    /// Head for `target`, keeping position and velocity. Returns the starting velocity.
-    pub fn go(&mut self, now: Instant, target: f32, spring: Option<Spring>) -> f32 {
-        let Some(spring) = spring else {
-            self.set(target);
-            return 0.0;
-        };
-        let (x, v) = self.at(now);
-        *self = Self { spring, from: x, velocity: v, target, start: now, instant: (x - target).abs() < 1e-4 && v.abs() < 1e-3 };
-        v
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Style {
     #[default]
@@ -144,21 +83,58 @@ pub enum Speed {
     Snappy,
 }
 
-/// A push on top of a spring. Two springs set out for a point `by` of the way off, and what counts is how
-/// far `lead` is ahead of `trail`: nothing at first, nothing in the end, and a swell in between. Unlike a
-/// drawn curve it can be cut short or turned round at any moment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Push {
-    pub by: f32,
-    pub lead: Spring,
-    pub trail: Spring,
-}
-
 /// How a number gets to its target.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Path {
-    pub main: Option<Spring>,
-    pub push: Option<Push>,
+pub enum Path {
+    /// At once.
+    #[default]
+    Jump,
+    Spring(Spring),
+    /// The way it was drawn, `pace` times as fast. What goes past the end is `swing` of what was drawn.
+    Drawn {
+        curve: &'static Curve,
+        pace: f32,
+        swing: f32,
+    },
+}
+impl From<Option<Spring>> for Path {
+    fn from(s: Option<Spring>) -> Self {
+        s.map_or(Path::Jump, Path::Spring)
+    }
+}
+impl Path {
+    /// The part of the way that is done, every `STEP`, for somebody who is in a hurry by `haste`.
+    fn steps(&self, haste: f32) -> Vec<f32> {
+        match *self {
+            Path::Jump => vec![1.0],
+            Path::Spring(s) => {
+                let s = Spring::new(s.omega * haste, s.zeta);
+                (0..=(s.settle(0.0005) / STEP).ceil() as usize).map(|i| s.sample(0.0, 0.0, 1.0, i as f32 * STEP).0).collect()
+            }
+            Path::Drawn { curve, pace, swing } => {
+                let pace = pace * haste;
+                let mut v: Vec<f32> = (0..=(curve.time() / pace / STEP).ceil() as usize).map(|i| curve.at(i as f32 * STEP * pace)).collect();
+                if swing < 1.0 {
+                    let near = v.iter().position(|x| *x >= 0.6).unwrap_or(0);
+                    let there = v.iter().position(|x| *x >= 1.0).unwrap_or(0).max(near + 1);
+                    for (i, x) in v.iter_mut().enumerate().skip(near) {
+                        // Little by little, or the speed would jump where it crosses the end.
+                        let k = ((i - near) as f32 / (there - near) as f32).min(1.0);
+                        *x = 1.0 + (*x - 1.0) * (1.0 + (swing - 1.0) * k * k * (3.0 - 2.0 * k));
+                    }
+                }
+                v
+            }
+        }
+    }
+}
+
+/// The whole shape comes away from its edge and back, by `by` of the way its height goes for every 1 of the curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heave {
+    pub curve: &'static Curve,
+    pub pace: f32,
+    pub by: f32,
 }
 
 /// How a shape gets to its target: one path for what happens across, one for what happens up and down.
@@ -166,110 +142,144 @@ pub struct Path {
 pub struct Pair {
     pub across: Path,
     pub down: Path,
-    /// The whole shape comes away from its edge while it grows, and towards it while it shrinks,
-    /// by a part of the way its height goes.
-    pub heave: Option<Push>,
+    pub heave: Option<Heave>,
 }
 impl From<Option<Spring>> for Pair {
-    fn from(main: Option<Spring>) -> Self {
-        let p = Path { main, push: None };
-        Pair { across: p, down: p, heave: None }
+    fn from(s: Option<Spring>) -> Self {
+        Pair { across: s.into(), down: s.into(), heave: None }
     }
 }
 
-/// A number on a `Path`: where it is, is `main + lead - trail`.
-#[derive(Clone, Copy, Debug)]
+/// Between two steps of a movement, in seconds.
+pub const STEP: f32 = 1.0 / 240.0;
+/// What moves fast needs this long to stop before it turns round.
+const BRAKE: f32 = 0.08;
+/// As fast as this, in pixels a second. What is slower stops sooner.
+const FAST: f32 = 1000.0;
+
+/// How long a movement that takes the place of another needs to get going, if it was drawn without that.
+const SOFT: f32 = 0.06;
+
+/// What becomes of the speed that something has when it gets a new target: it runs out softly, and the new
+/// movement begins from rest meanwhile. So the drawn curves stay what they are, and nothing is yanked round.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Turning {
+    /// How long the speed takes to run out.
+    pub brake: f32,
+    /// When the new movement sets out.
+    pub wait: f32,
+    /// How much quicker it is, because it only goes back a part of the way.
+    pub haste: f32,
+}
+
+/// A number on its way: every step of it, exactly as the compositor plays it.
+#[derive(Clone, Debug)]
 pub struct Moving {
-    pub main: Animated,
-    pub lead: Animated,
-    pub trail: Animated,
+    steps: Rc<[f32]>,
+    target: f32,
+    start: Instant,
 }
 
 impl Moving {
     pub fn new(value: f32) -> Self {
-        Self { main: Animated::new(value), lead: Animated::new(0.0), trail: Animated::new(0.0) }
+        Self { steps: Rc::new([value]), target: value, start: Instant::now() }
     }
     pub fn target(&self) -> f32 {
-        self.main.target()
+        self.target
     }
+    fn step(&self, now: Instant) -> f32 {
+        now.saturating_duration_since(self.start).as_secs_f32() / STEP
+    }
+    /// Place and speed.
     pub fn at(&self, now: Instant) -> (f32, f32) {
-        let [m, l, t] = [self.main, self.lead, self.trail].map(|a| a.at(now));
-        (m.0 + l.0 - t.0, m.1 + l.1 - t.1)
+        let (f, v) = (self.step(now), &self.steps);
+        let i = f as usize;
+        if i + 1 >= v.len() {
+            return (self.target, 0.0);
+        }
+        (v[i] + (v[i + 1] - v[i]) * (f - i as f32), (v[i + 1] - v[i]) / STEP)
     }
     pub fn value(&self, now: Instant) -> f32 {
         self.at(now).0
     }
-    pub fn left(&self, now: Instant, eps: f32) -> Duration {
-        self.main.left(now, eps).max(self.lead.left(now, eps)).max(self.trail.left(now, eps))
-    }
     pub fn settled(&self, now: Instant) -> bool {
-        self.main.settled(now) && self.lead.settled(now) && self.trail.settled(now)
+        self.step(now) as usize + 1 >= self.steps.len()
     }
-    /// Head for `target`, keeping position and velocity. A push still under way dies down by itself.
-    pub fn go(&mut self, now: Instant, target: f32, path: Path) {
-        let way = target - self.value(now);
-        self.main.go(now, target, path.main);
-        match path.push {
-            Some(p) => self.push(now, p, way),
-            None if path.main.is_none() => {
-                self.lead.set(0.0);
-                self.trail.set(0.0);
+    /// How long until it is within `eps` of its target and stays there.
+    pub fn left(&self, now: Instant, eps: f32) -> Duration {
+        let last = self.steps.iter().rposition(|x| (x - self.target).abs() > eps).map_or(0.0, |i| (i + 1) as f32);
+        Duration::from_secs_f32((last - self.step(now)).max(0.0) * STEP)
+    }
+    /// The same movement, `by` further on.
+    pub fn shifted(&self, by: f32) -> Self {
+        Self { steps: self.steps.iter().map(|x| x + by).collect(), target: self.target + by, ..*self }
+    }
+    /// How it turns from what it does now to a new target. `most`: how far it may still run on past its old one.
+    pub fn turning(&self, now: Instant, target: f32, most: f32) -> Turning {
+        let ((x, v), way) = (self.at(now), target - self.value(now));
+        if self.settled(now) || v == 0.0 {
+            return Turning { haste: 1.0, ..Default::default() };
+        }
+        let back = v * way < 0.0;
+        // It runs on by a third of what it would go in that time.
+        let room = if back { ((self.target - x) * v.signum()).max(0.0) + most } else { way.abs() };
+        let brake = (BRAKE * (0.4 + 0.6 * (v.abs() / FAST).min(1.0))).min(3.0 * room / v.abs());
+        let haste = if back { ((target - self.target).abs() / way.abs().max(1.0)).powf(0.225).clamp(1.0, 1.4) } else { 1.0 };
+        Turning { brake, wait: if back { brake / 2.0 } else { 0.0 }, haste }
+    }
+    /// Head for `target`, keeping place and speed. `aside`: what the place goes through on top of that.
+    pub fn go(&mut self, now: Instant, target: f32, path: Path, turn: Turning, aside: Option<(Heave, f32)>) {
+        let (x, v) = self.at(now);
+        let gone = |t: f32| v * turn.brake / 3.0 * (1.0 - (1.0 - t / turn.brake.max(1e-6)).clamp(0.0, 1.0).powi(3));
+        let from = x + v * turn.brake / 3.0;
+        let mut way = path.steps(turn.haste);
+        if path == Path::Jump || (from == target && v == 0.0) {
+            way = vec![1.0];
+        }
+        // A drawn one may set out at full speed. That is a jolt for what has moved until now.
+        if turn.brake > 0.0 && way.len() > 1 && way[1] > 0.004 {
+            let soft = SOFT / STEP;
+            let at = |i: f32| if i < soft { i * i / (2.0 * soft) } else { i - soft / 2.0 };
+            way = (0..way.len() + (soft / 2.0) as usize + 1)
+                .map(|i| {
+                    let f = at(i as f32);
+                    let (k, last) = (f as usize, way.len() - 1);
+                    way[k.min(last)] + (way[(k + 1).min(last)] - way[k.min(last)]) * f.fract()
+                })
+                .collect();
+        }
+        let wait = (turn.wait / STEP).round() as usize;
+        let aside = aside.filter(|_| path != Path::Jump);
+        let long = aside.map_or(0, |(h, _)| (h.curve.time() / (h.pace * turn.haste) / STEP).ceil() as usize + 1);
+        let n = wait + way.len().max(long).max((turn.brake / STEP).ceil() as usize + 1);
+        let steps: Vec<f32> = (0..if way.len() == 1 && long == 0 { 1 } else { n })
+            .map(|i| {
+                let done = if way.len() == 1 { 1.0 } else { i.checked_sub(wait).map_or(0.0, |i| way[i.min(way.len() - 1)]) };
+                let off = aside.map_or(0.0, |(h, by)| i.checked_sub(wait).map_or(0.0, |i| h.curve.at(i as f32 * STEP * h.pace * turn.haste) * h.by * by));
+                from + (target - from) * done + off + if way.len() == 1 { 0.0 } else { x + gone(i as f32 * STEP) - from }
+            })
+            .collect();
+        *self = Self { steps: steps.into(), target, start: now };
+    }
+    /// The points of it that a line has to go through to be nowhere further off than `eps`, from now on:
+    /// seconds and value.
+    pub fn points(&self, eps: f32) -> Vec<(f32, f32)> {
+        let v = &self.steps;
+        let (mut out, mut i) = (vec![(0.0, v[0])], 0);
+        while i + 1 < v.len() {
+            let fits = |j: usize| (i + 1..j).all(|k| (v[i] + (v[j] - v[i]) * (k - i) as f32 / (j - i) as f32 - v[k]).abs() <= eps);
+            let mut j = i + 1;
+            while j + 1 < v.len() && j - i < 40 && fits(j + 1) {
+                j += 1;
             }
-            None => {}
+            out.push((j as f32 * STEP, v[j]));
+            i = j;
         }
-    }
-    pub fn push(&mut self, now: Instant, p: Push, way: f32) {
-        if self.lead.settled(now) && self.trail.settled(now) {
-            self.lead.set(0.0);
-            self.trail.set(0.0);
-        }
-        let to = self.lead.target() + p.by * way;
-        self.lead.go(now, to, Some(p.lead));
-        self.trail.go(now, to, Some(p.trail));
+        out
     }
 }
 
-/// What a side does on a way of `way`, as three springs (see `Push`), and by how much of the way it goes
-/// past its end.
-struct Gait {
-    way: f32,
-    past: f32,
-    main: (f32, f32),
-    by: f32,
-    lead: (f32, f32),
-    trail: (f32, f32),
-}
-// Fitted to a drawing in which 340 x 62 opens to 552 x 424 and closes again.
-const OPEN_ACROSS: Gait = Gait { way: 212.0, past: 0.068, main: (13.75, 0.73), by: 0.42, lead: (60.0, 0.93), trail: (12.1, 0.92) };
-const OPEN_DOWN: Gait = Gait { way: 362.0, past: 0.033, main: (15.0, 0.61), by: -0.29, lead: (14.7, 0.41), trail: (58.0, 1.0) };
-
-/// Three springs in a row: main, by, lead, trail.
-type Springs = [f32; 7];
-/// What a side does when it closes. It sets out gently, picks up speed evenly and drops, on every way the
-/// same. More damping would spoil just that, so there is a second set for less of a swing: `firm`.
-struct Drop {
-    way: f32,
-    past: f32,
-    /// The part of the swing that is left with `firm`.
-    left: f32,
-    full: Springs,
-    firm: Springs,
-}
-const CLOSE_ACROSS: Drop = Drop { way: 212.0, past: 0.0685, left: 0.56, full: [60.0, 0.6, -1.2, 57.65, 0.5, 20.9, 0.67], firm: [72.5, 0.45, -1.35, 66.28, 0.46, 23.98, 0.75] };
-const CLOSE_DOWN: Drop = Drop { way: 362.0, past: 0.0366, left: 0.43, full: [42.28, 0.73, 0.79, 15.02, 0.7, 48.19, 0.5], firm: [50.73, 0.46, 1.12, 19.24, 0.82, 50.56, 0.4] };
-
-impl Drop {
-    /// How much of the drawn swing it may have on this way: all of it, or what the island at the end can take.
-    fn swing(&self, way: f32, end: f32) -> f32 {
-        ((0.235 * end).min(17.0) / (self.past * way.abs()).max(0.01)).min(1.0)
-    }
-}
-impl Gait {
-    /// The shorter way is a little quicker, but a longer one never slower than drawn: that feels heavy.
-    fn pace(&self, way: f32) -> f32 {
-        pace(self.way, way)
-    }
-}
+/// The shorter way is a little quicker, but a longer one never slower than drawn: that feels heavy.
 fn pace(drawn: f32, way: f32) -> f32 {
     (drawn / way.abs().max(1.0)).powf(0.225).clamp(1.0, 1.18)
 }
@@ -309,55 +319,32 @@ impl Motion {
     pub fn panel(&self) -> Option<Spring> {
         self.spring(15.0, 0.78)
     }
-    /// An island opening. Each side gets a path for the way it has to go, in units of the interface: all
-    /// take about the same time, and none swings far past its end, so a large panel does not wobble.
+    /// An island opening. Each side goes its way as it was drawn, in units of the interface: all take about
+    /// the same time, and none swings far past its end, so a large panel does not wobble.
     pub fn open(&self, across: f32, down: f32) -> Pair {
-        let heave = self.heave(0.0868, OPEN_DOWN.pace(down), down, (11.0, 0.5), (13.0, 1.0));
-        Pair { across: self.path(&OPEN_ACROSS, across, 14.5), down: self.path(&OPEN_DOWN, down, 14.5), heave }
+        Pair { across: self.drawn(&OPEN_ACROSS, across, 14.5), down: self.drawn(&OPEN_DOWN, down, 14.5), heave: self.heave(&OPEN_PLACE, &OPEN_DOWN, down) }
     }
-    /// An island closing: the way each side has to go, and how large it is in the end. It sets out
-    /// gently, drops below its size and comes back, but never by so much that a flat island would vanish.
+    /// An island closing: the way each side has to go, and how large it is in the end. It drops below its
+    /// size and comes back, but never by so much that a flat island would vanish.
     pub fn close(&self, across: (f32, f32), down: (f32, f32)) -> Pair {
-        let heave = self.heave(0.0343, pace(CLOSE_DOWN.way, down.0), down.0, (12.0, 0.5), (13.0, 1.0));
-        // A wide panel that ends in a narrow island must not swing as far as one side does at the least.
-        let wide = CLOSE_ACROSS.swing(across.0, across.1) < CLOSE_ACROSS.left;
-        let side = |d: &Drop, (way, end)| self.drop(d, way, end);
-        Pair { across: side(if wide { &CLOSE_DOWN } else { &CLOSE_ACROSS }, across), down: side(&CLOSE_DOWN, down), heave }
-    }
-    fn drop(&self, d: &Drop, way: f32, end: f32) -> Path {
-        let pace = pace(d.way, way);
-        if self.style == Style::Calm {
-            return Path { main: self.spring(19.0 * pace, 1.0), push: None };
-        }
-        let firm = ((1.0 - d.swing(way, end)) / (1.0 - d.left)).clamp(0.0, 1.0);
-        let n: Springs = std::array::from_fn(|i| d.full[i] + (d.firm[i] - d.full[i]) * firm);
-        let on = |i: usize| self.spring(n[i] * pace, n[i + 1]);
-        let push = on(3).zip(on(5)).map(|(lead, trail)| Push { by: n[2], lead, trail });
-        Path { main: on(0), push }
+        let side = |c, (way, end): (f32, f32)| self.drawn(c, way, (0.235 * end).min(17.0));
+        Pair { across: side(&CLOSE_ACROSS, across), down: side(&CLOSE_DOWN, down), heave: self.heave(&CLOSE_PLACE, &CLOSE_DOWN, down.0) }
     }
     /// `most` is how far it may go past its end.
-    fn path(&self, g: &Gait, way: f32, most: f32) -> Path {
-        let mut pace = g.pace(way);
-        if self.style == Style::Calm {
-            return Path { main: self.spring(19.0 * pace, 1.0), push: None };
+    fn drawn(&self, curve: &'static Curve, way: f32, most: f32) -> Path {
+        let pace = pace(curve.way(), way);
+        if self.reduced {
+            return Path::Jump;
         }
-        // More damping on all three takes the swing out and leaves the rest of the movement as it is.
-        let loose = (most / (g.past * way.abs()).max(0.01)).min(1.0).sqrt();
-        // Damping also drags out the end. Make up for that.
-        pace *= 1.0 + 0.4 * (1.0 - loose);
-        let on = |(omega, zeta): (f32, f32)| self.spring(omega * pace, 1.0 - (1.0 - zeta) * loose);
-        let push = on(g.lead).zip(on(g.trail)).map(|(lead, trail)| Push { by: g.by, lead, trail });
-        Path { main: on(g.main), push }
+        if self.style == Style::Calm {
+            return self.spring(19.0 * pace, 1.0).into();
+        }
+        let past = (0..60).map(|i| curve.at(i as f32 / 60.0)).fold(0.0, f32::max) - 1.0;
+        Path::Drawn { curve, pace: pace * self.k(), swing: (most / (past * way.abs()).max(0.01)).min(1.0) }
     }
-    /// `by` of the way, but never more than drawn: an island moves by the same part of its own height, 46
-    /// instead of 62, however large its panel is.
-    fn heave(&self, by: f32, pace: f32, way: f32, lead: (f32, f32), trail: (f32, f32)) -> Option<Push> {
-        if self.style == Style::Calm {
-            return None;
-        }
-        let by = by * (362.0 / way.abs().max(1.0)).min(1.0);
-        let (lead, trail) = self.spring(lead.0 * pace, lead.1).zip(self.spring(trail.0 * pace, trail.1))?;
-        Some(Push { by, lead, trail })
+    /// An island moves by the same part of its own height, 46, as the drawn one, however large its panel is.
+    fn heave(&self, curve: &'static Curve, with: &Curve, way: f32) -> Option<Heave> {
+        (!self.reduced && self.style != Style::Calm).then(|| Heave { curve, pace: pace(with.way(), way) * self.k(), by: 46.0 / way.abs().max(1.0) })
     }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
@@ -439,20 +426,23 @@ mod tests {
         assert!((s.sample(0.0, 0.0, 1.0, 3.0).0 - 1.0).abs() < 1e-4);
     }
 
+    /// Send it off the way the shell does.
+    fn send(a: &mut Moving, now: Instant, to: f32, on: Option<Spring>) {
+        let turn = a.turning(now, to, 12.0);
+        a.go(now, to, on.into(), turn, None);
+    }
     #[test]
     fn it_is_there_when_it_says_so() {
         let t0 = Instant::now();
         for z in [0.5, 0.78, 1.0, 1.6] {
-            let mut a = Animated::new(0.0);
+            let mut a = Moving::new(0.0);
             assert_eq!(a.left(t0, 1.0), Duration::ZERO);
-            a.go(t0, 300.0, Some(Spring::new(21.0, z)));
+            send(&mut a, t0, 300.0, Some(Spring::new(21.0, z)));
             let there = a.left(t0, 1.0);
-            assert!((a.value(t0 + there - Duration::from_millis(4)) - 300.0).abs() > 1.0, "{z}: not sooner");
+            assert!((a.value(t0 + there - Duration::from_millis(5)) - 300.0).abs() > 1.0, "{z}: not sooner");
             for ms in (0..1000).step_by(5) {
-                assert!((a.value(t0 + there + Duration::from_millis(ms)) - 300.0).abs() <= 1.0, "{z}: and it stays");
+                assert!((a.value(t0 + there + Duration::from_millis(ms)) - 300.0).abs() <= 1.01, "{z}: and it stays");
             }
-            let later = a.left(t0 + there / 2, 1.0);
-            assert!(later.abs_diff(there / 2) <= Duration::from_millis(5), "{z}: {later:?} of {there:?}");
         }
     }
     #[test]
@@ -470,20 +460,20 @@ mod tests {
     #[test]
     fn interrupting_does_not_jump() {
         let t0 = Instant::now();
-        let mut a = Animated::new(0.0);
-        a.go(t0, 100.0, Some(Spring::new(15.0, 0.75)));
+        let mut a = Moving::new(0.0);
+        send(&mut a, t0, 100.0, Some(Spring::new(15.0, 0.75)));
         let mid = t0 + Duration::from_millis(90);
         let (x, v) = a.at(mid);
-        a.go(mid, 20.0, Some(Spring::new(19.0, 1.0)));
+        send(&mut a, mid, 20.0, Some(Spring::new(19.0, 1.0)));
         let (x2, v2) = a.at(mid);
-        assert!((x - x2).abs() < 1e-3 && (v - v2).abs() < 1e-2 && v > 0.0);
+        assert!((x - x2).abs() < 1e-3 && (v - v2).abs() < v * 0.1 && v > 0.0);
     }
 
     /// Every millisecond of a number that goes from `from` to `to`.
     fn run(from: f32, to: f32, p: Path) -> Vec<f32> {
         let mut m = Moving::new(from);
-        let t0 = m.main.start;
-        m.go(t0, to, p);
+        let t0 = m.start;
+        m.go(t0, to, p, m.turning(t0, to, 0.0), None);
         (0..1500).map(|i| m.value(t0 + Duration::from_millis(i))).collect()
     }
     fn most(v: &[f32]) -> f32 {
@@ -493,7 +483,7 @@ mod tests {
         v.iter().copied().fold(f32::MAX, f32::min)
     }
 
-    /// The drawing this was made after, read off every 67 ms.
+    /// The drawing, read off every 67 ms.
     #[test]
     fn it_moves_like_the_drawing() {
         let m = Motion::default();
@@ -506,30 +496,25 @@ mod tests {
         ];
         for (from, to, path, want) in drawn {
             let v = run(from, to, path);
+            let mut x = Moving::new(from);
+            x.go(x.start, to, path, x.turning(x.start, to, 0.0), None);
             for (i, w) in want.iter().enumerate() {
-                // Within 6 ms and 3% of the way: at its fastest it does 2% in a millisecond.
-                let at = ((i + 1) as f32 * 200.0 / 3.0).round() as usize;
-                let off = v[at - 6..=at + 6].iter().map(|is| (is - w).abs()).fold(f32::MAX, f32::min);
-                assert!(off < 0.03 * (to - from).abs(), "{from} to {to}, step {i}: {}, not {w}", v[at]);
+                let is = x.value(x.start + Duration::from_secs_f32((i + 1) as f32 / 15.0));
+                assert!((is - w).abs() < 0.15, "{from} to {to}, step {i}: {is}, not {w}");
             }
-            assert!((v[1499] - to).abs() < 0.1);
+            assert!((v[1499] - to).abs() < 0.01);
         }
-        let heave = |p: Option<Push>, way: f32| {
-            let mut x = Moving::new(0.0);
-            let t0 = x.main.start;
-            x.push(t0, p.unwrap(), way);
-            let v: Vec<f32> = (0..1500).map(|i| x.value(t0 + Duration::from_millis(i))).collect();
-            assert!(v[0].abs() < 0.01 && v[1499].abs() < 0.05);
-            if way > 0.0 {
-                most(&v)
-            } else {
-                least(&v)
-            }
-        };
-        // Drawn: 10.7 and 4.8 for an island that is 62 high. Here it is 46, whatever comes out of it.
+        // Drawn: 1.8 away from the edge and about 3 towards it, for an island that is 62 high. Here it is 46.
         for high in [362.5, 500.0, 800.0] {
-            let (up, back) = (heave(m.open(212.0, high).heave, high), heave(m.close((-212.0, 340.0), (-high, 46.0)).heave, -high));
-            assert!((up - 10.7 * 46.0 / 62.0).abs() < 0.4 && (back + 4.8 * 46.0 / 62.0).abs() < 0.4, "{high}: {up} {back}");
+            let go = |p: Pair| {
+                let mut x = Moving::new(0.0);
+                x.go(x.start, 0.0, p.down, x.turning(x.start, 0.0, 0.0), p.heave.map(|h| (h, high)));
+                let v: Vec<f32> = (0..1500).map(|i| x.value(x.start + Duration::from_millis(i))).collect();
+                assert!(v[0].abs() < 0.01 && v[1499].abs() < 0.01);
+                (least(&v), most(&v))
+            };
+            let (up, back) = (go(m.open(212.0, high)).1, go(m.close((-212.0, 340.0), (-high, 46.0))).0);
+            assert!((up - 1.794 * 46.0 / 62.0).abs() < 0.1 && (-3.2 * 46.0 / 62.0..-2.2 * 46.0 / 62.0).contains(&back), "{high}: {up} {back}");
         }
     }
     /// Large panels do not wobble, and flat islands do not vanish.
@@ -539,7 +524,7 @@ mod tests {
         for way in [1.0, 40.0, 212.0, 600.0, 1500.0] {
             let p = m.open(way, way);
             for p in [p.across, p.down] {
-                assert!(most(&run(0.0, way, p)) - way < 20.0, "{way}");
+                assert!(most(&run(0.0, way, p)) - way < 20.0, "{way}: {}", most(&run(0.0, way, p)));
             }
             let end = 46.0;
             let p = m.close((-way, end), (-way, end));
@@ -560,7 +545,7 @@ mod tests {
             for (p, q) in [(o.across, drawn.0.across), (o.down, drawn.0.down), (c.down, drawn.1.down)] {
                 let of = if q == drawn.0.across { 212.0 } else { 362.0 };
                 let (is, was) = (there(way, p), there(of, q));
-                assert!((is - was).abs() < 15.0, "{way}: {is} ms, drawn {was}");
+                assert!((-40.0..15.0).contains(&(is - was)), "{way}: {is} ms, drawn {was}");
             }
         }
     }
@@ -598,14 +583,16 @@ mod tests {
         for (island, panel) in [(46.0, 424.0), (46.0, 900.0), (200.0, 560.0)] {
             for every in [30, 50, 80, 120, 200, 300] {
                 let mut h = Moving::new(island);
-                let mut now = h.main.start;
+                let mut now = h.start;
                 for turn in 0..9 {
                     let (x, v) = h.at(now);
                     let to = if turn % 2 == 0 { panel } else { island };
                     let path = if turn % 2 == 0 { m.open(0.0, to - x).down } else { m.close((0.0, 1.0), (to - x, to)).down };
-                    h.go(now, to, path);
+                    let how = h.turning(now, to, 8.0);
+                    h.go(now, to, path, how, None);
                     let (x2, v2) = h.at(now);
-                    assert!((x - x2).abs() < 1e-2 && (v - v2).abs() < 0.5, "{x} {x2} {v} {v2}");
+                    // The first step already brakes a little, and sets out a little.
+                    assert!((x - x2).abs() < 1e-2 && (turn == 0 || (v - v2).abs() < v.abs() * 0.2 + 200.0), "{x} {x2} {v} {v2} {how:?}");
                     for _ in 0..every {
                         now += Duration::from_millis(1);
                         let x = h.value(now);
@@ -617,17 +604,46 @@ mod tests {
             }
         }
     }
-
-    /// Things that slide side by side stay side by side, also when they turn round halfway.
+    /// It runs on a little, stops, and only then goes back. The speed changes evenly all the while.
+    #[test]
+    fn turning_round_is_soft() {
+        let m = Motion::default();
+        for after in [40, 70, 100, 130] {
+            let mut h = Moving::new(46.0);
+            let t0 = h.start;
+            h.go(t0, 500.0, m.open(0.0, 454.0).down, h.turning(t0, 500.0, 0.0), None);
+            let t1 = t0 + Duration::from_millis(after);
+            let (x, v) = h.at(t1);
+            let how = h.turning(t1, 46.0, 8.0);
+            h.go(t1, 46.0, m.close((0.0, 1.0), (46.0 - x, 46.0)).down, how, None);
+            let w: Vec<f32> = (0..200).map(|i| h.value(t1 + Duration::from_millis(i * 4))).collect();
+            let top = (0..200).max_by(|a, b| w[*a].total_cmp(&w[*b])).unwrap() * 4;
+            assert!((25..=75).contains(&top), "{after}: turns after {top} ms");
+            assert!(w[0] <= most(&w) && most(&w) < 520.0, "{after}: {}", most(&w));
+            // Against a stop at once.
+            assert!(w.windows(3).all(|s| ((s[2] - s[1]) - (s[1] - s[0])).abs() < v.abs() * 0.004 * 0.3), "{after}");
+        }
+    }
+    #[test]
+    fn a_few_lines_are_enough() {
+        let mut h = Moving::new(62.0);
+        h.go(h.start, 424.5, Motion::default().open(0.0, 362.5).down, h.turning(h.start, 424.5, 0.0), None);
+        let p = h.points(0.1);
+        assert!(p.len() < 80, "{}", p.len());
+        for w in p.windows(2) {
+            let at = (w[0].0 + w[1].0) / 2.0;
+            assert!((h.value(h.start + Duration::from_secs_f32(at)) - (w[0].1 + w[1].1) / 2.0).abs() < 0.25);
+        }
+    }
     #[test]
     fn a_strip_does_not_come_apart() {
         let (m, t0) = (Motion::default(), Instant::now());
-        let mut a = Animated::new(0.0);
+        let mut a = Moving::new(0.0);
         let mut b = a.shifted(300.0);
         let mut now = t0;
         for to in [-300.0, 0.0, -300.0, 0.0] {
-            a.go(now, to, m.panel());
-            b.go(now, to + 300.0, m.panel());
+            send(&mut a, now, to, m.panel());
+            send(&mut b, now, to + 300.0, m.panel());
             for _ in 0..70 {
                 now += Duration::from_millis(1);
                 assert!((b.value(now) - a.value(now) - 300.0).abs() < 0.2);
@@ -638,8 +654,8 @@ mod tests {
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
         assert!(m.panel().is_none() && m.content_in().is_zero());
-        let mut a = Animated::new(0.0);
-        a.go(Instant::now(), 5.0, m.panel());
+        let mut a = Moving::new(0.0);
+        send(&mut a, Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
     }
 

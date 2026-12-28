@@ -1,11 +1,11 @@
 //! A piece of glass: backdrop, tint, rim, shadow and content that all follow one shape.
 //!
-//! The shape is five numbers in one property set. Springs run on those numbers inside the
+//! The shape is five numbers in one property set. Movements run on those numbers inside the
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
 use crate::parts::Lens;
-use smooth_motion::{Animated, Moving, Pair, Spring};
+use smooth_motion::{Moving, Pair, Path, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
@@ -90,24 +90,25 @@ pub struct Shape {
 /// How far content is from its place on the glass, in physical pixels.
 pub struct Slide {
     props: CompositionPropertySet,
-    pub x: Animated,
-    pub y: Animated,
+    pub x: Moving,
+    pub y: Moving,
 }
 impl Slide {
     pub fn new(gfx: &Gfx) -> Result<Slide> {
         let props = gfx.compositor.CreatePropertySet()?;
         props.InsertScalar(h!("x"), 0.0)?;
         props.InsertScalar(h!("y"), 0.0)?;
-        Ok(Slide { props, x: Animated::new(0.0), y: Animated::new(0.0) })
+        Ok(Slide { props, x: Moving::new(0.0), y: Moving::new(0.0) })
     }
     pub fn at(&self, now: Instant) -> (f32, f32) {
         (self.x.value(now), self.y.value(now))
     }
-    /// Go to `to`, from where it is and as fast as it moves.
+    /// Go to `to`, from where it is. What moves runs out softly first.
     pub fn go(&mut self, now: Instant, to: (f32, f32), spring: Option<Spring>) -> Result<()> {
         let c = self.props.Compositor()?;
         for (name, a, to) in [(h!("x"), &mut self.x, to.0), (h!("y"), &mut self.y, to.1)] {
-            a.go(now, to, spring);
+            let turn = a.turning(now, to, RUN_ON);
+            a.go(now, to, spring.into(), turn, None);
             start(&c, &self.props, name, a, now)?;
         }
         Ok(())
@@ -121,7 +122,7 @@ pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
     props: CompositionPropertySet,
-    /// The springs behind the numbers in `props`, three for each.
+    /// The movements behind the numbers in `props`.
     parts: CompositionPropertySet,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
@@ -149,13 +150,13 @@ pub struct Glass {
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
-const LEADS: [&HSTRING; 5] = [h!("pxl"), h!("pyl"), h!("wl"), h!("hl"), h!("rl")];
-const TRAILS: [&HSTRING; 5] = [h!("pxt"), h!("pyt"), h!("wt"), h!("ht"), h!("rt")];
+/// What still moves may go past where it was heading by so many pixels, when it has to turn round.
+const RUN_ON: f32 = 12.0;
 
-/// Number `i` of a shape follows its springs, and is larger by so much while the lens is at work.
+/// Number `i` of a shape follows its movement, and is larger by so much while the lens is at work.
 fn sum(props: &CompositionPropertySet, parts: &CompositionPropertySet, i: usize, more: Option<(&Lens, f32)>) -> Result<()> {
     let extra = more.map_or(String::new(), |m| format!(" + l.k * {}", m.1));
-    let e = props.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("p.{} + p.{} - p.{}{extra}", NAMES[i], LEADS[i], TRAILS[i])))?;
+    let e = props.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("p.{}{extra}", NAMES[i])))?;
     e.SetReferenceParameter(h!("p"), parts)?;
     if let Some((l, _)) = more {
         l.bind(&e)?;
@@ -171,10 +172,8 @@ impl Glass {
             props.InsertScalar(n, 0.0)?;
         }
         let parts = c.CreatePropertySet()?;
-        for i in 0..NAMES.len() {
-            for n in [NAMES[i], LEADS[i], TRAILS[i]] {
-                parts.InsertScalar(n, 0.0)?;
-            }
+        for (i, n) in NAMES.iter().enumerate() {
+            parts.InsertScalar(n, 0.0)?;
             sum(&props, &parts, i, None)?;
         }
         let expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
@@ -249,7 +248,7 @@ impl Glass {
             content,
             above,
             anchor: Cell::new((0.0, 0.0)),
-            values: RefCell::new([Moving::new(0.0); 5]),
+            values: RefCell::new(std::array::from_fn(|_| Moving::new(0.0))),
             visible: Cell::new(false),
             pressed: Cell::new(false),
             lifted: Cell::new(0.0),
@@ -394,28 +393,23 @@ impl Glass {
     }
 
     /// Head for a shape. `None` jumps there.
-    pub fn move_to(&self, s: Shape, springs: impl Into<Pair>) -> Result<()> {
-        let Pair { across, down, heave } = springs.into();
+    pub fn move_to(&self, s: Shape, how: impl Into<Pair>) -> Result<()> {
+        let Pair { across, down, heave } = how.into();
         let now = Instant::now();
         let target = self.numbers(s);
         let mut vals = self.values.borrow_mut();
-        let taller = if vals[3].target() == target[3] { 0.0 } else { target[3] - vals[3].value(now) };
+        let taller = if vals[3].target() == target[3] { 0.0 } else { (target[3] - vals[3].value(now)).abs() };
+        // Away from the edge it rests on.
+        let aside = heave.filter(|_| taller > 0.0).map(|h| (h, taller * (1.0 - 2.0 * self.anchor.get().1)));
+        // The place goes with the size on the same side, or the edges would wobble.
+        let turns = [2, 3].map(|i| vals[i].turning(now, target[i], RUN_ON));
         for (i, a) in vals.iter_mut().enumerate() {
-            // The place goes with the size on the same side, or the edges would wobble.
-            let path = if matches!(i, 1 | 3) { down } else { across };
-            let stays = a.target() == target[i] && (path.main.is_some() || a.settled(now));
-            if !stays {
-                a.go(now, target[i], path);
-                start(&self.gfx.compositor, &self.parts, NAMES[i], &a.main, now)?;
-            }
-            // Away from the edge it rests on.
-            let heave = heave.filter(|_| i == 1 && taller != 0.0);
-            if let Some(p) = heave {
-                a.push(now, p, taller * (1.0 - 2.0 * self.anchor.get().1));
-            }
-            if heave.is_some() || (!stays && (path.push.is_some() || path.main.is_none())) {
-                start(&self.gfx.compositor, &self.parts, LEADS[i], &a.lead, now)?;
-                start(&self.gfx.compositor, &self.parts, TRAILS[i], &a.trail, now)?;
+            let (path, turn) = if matches!(i, 1 | 3) { (down, turns[1]) } else { (across, turns[0]) };
+            let aside = aside.filter(|_| i == 1);
+            let stays = a.target() == target[i] && (path != Path::Jump || a.settled(now));
+            if !stays || aside.is_some() {
+                a.go(now, target[i], path, turn, aside);
+                start(&self.gfx.compositor, &self.parts, NAMES[i], a, now)?;
             }
         }
         Ok(())
@@ -512,24 +506,19 @@ impl Glass {
     }
 }
 
-/// Have the compositor do what `a` does from now on: from where it is and as fast as it moves.
-fn start(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &Animated, now: Instant) -> Result<()> {
-    let ((from, v), target, s) = (a.at(now), a.target(), a.spring);
-    match a.settled(now) {
-        false => {
-            let x = c.CreateSpringScalarAnimation()?;
-            x.SetDampingRatio(s.zeta)?;
-            x.SetPeriod(span(s.period()))?;
-            x.SetInitialValue(&single(from)?)?;
-            x.SetInitialVelocity(v)?;
-            x.SetFinalValue(&single(target)?)?;
-            props.StartAnimation(name, &x)
-        }
-        true => {
-            props.InsertScalar(name, target)?;
-            put(props, name, target)
-        }
+/// Have the compositor do what `a` does from now on. `a` has just set out.
+fn start(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &Moving, now: Instant) -> Result<()> {
+    if a.settled(now) {
+        props.InsertScalar(name, a.target())?;
+        return put(props, name, a.target());
     }
+    let points = a.points(0.1);
+    let (x, line, all) = (c.CreateScalarKeyFrameAnimation()?, c.CreateLinearEasingFunction()?, points[points.len() - 1].0);
+    for (t, v) in &points {
+        x.InsertKeyFrameWithEasingFunction((t / all).min(1.0), *v, &line)?;
+    }
+    x.SetDuration(span(Duration::from_secs_f32(all)))?;
+    props.StartAnimation(name, &x)
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
