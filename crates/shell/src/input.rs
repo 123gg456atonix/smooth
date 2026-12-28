@@ -13,7 +13,7 @@ use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
 use smooth_core::{rect, Rect};
-use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
+use smooth_platform::{apps, audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -788,7 +788,7 @@ impl App {
         match f {
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
-                self.later(Tick::Files, 120);
+                self.later(Tick::Files, 45);
                 self.dirty |= topic::SEARCH;
             }
             Field::Town => self.later(Tick::Towns, 350),
@@ -1284,9 +1284,67 @@ impl App {
             None => self.after(Tick::Unhover, 350),
         }
     }
-    pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
+    pub fn dropped(&mut self, h: isize, at: (i32, i32), files: Vec<String>, text: Option<String>) {
+        enum DropPin {
+            Bar,
+            Start,
+        }
         use smooth_core::stash::StashKind;
         if !files.is_empty() {
+            let target = self.index(h).and_then(|n| {
+                let (x, y) = self.screens[n].desktop_point(at.0, at.1);
+                let (slot, place) = self.screens[n].hit(&self.st, x, y)?;
+                // Dropping on the Start menu panel or Start button pins to Start.
+                let on_start_panel = self.screens[n].surface(slot).is_some_and(|s| s.what == What::Start);
+                let on_start_btn = slot == Slot::Bar(Island::Apps) && place.and_then(|p| self.screens[n].spot(slot, p)).is_some_and(|(s, _)| matches!(s.act, Act::Toggle(What::Start)));
+                if on_start_panel || on_start_btn {
+                    Some(DropPin::Start)
+                } else if slot == Slot::Bar(Island::Apps) {
+                    Some(DropPin::Bar)
+                } else {
+                    None
+                }
+            });
+            if let Some(where_to) = target {
+                let ids: Vec<String> = files.iter().filter_map(|p| apps::resolve_pin(p, &self.st.apps)).collect();
+                if !ids.is_empty() {
+                    match where_to {
+                        DropPin::Bar => {
+                            let mut v = self.st.pins().to_vec();
+                            let mut added = 0usize;
+                            let mut last = String::new();
+                            for id in ids {
+                                if !v.contains(&id) {
+                                    last = self.st.app_name(&id);
+                                    v.push(id);
+                                    added += 1;
+                                }
+                            }
+                            if added > 0 {
+                                self.set(|c| c.bar.pins = Some(v));
+                                self.say(tr("Pin to the bar"), &last);
+                            }
+                        }
+                        DropPin::Start => {
+                            let mut v = crate::views::start::pinned(&self.st);
+                            let mut added = 0usize;
+                            let mut last = String::new();
+                            for id in ids {
+                                if !v.contains(&id) {
+                                    last = self.st.app_name(&id);
+                                    v.push(id);
+                                    added += 1;
+                                }
+                            }
+                            if added > 0 {
+                                self.set(|c| c.bar.start_pins = Some(v));
+                                self.say(tr("Pin to Start"), &last);
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
             self.keep(StashKind::Files(files));
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
             self.keep(StashKind::Text(t));

@@ -931,7 +931,7 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
-            Ev::Drop(h, files, text) => self.dropped(h, files, text),
+            Ev::Drop(h, at, files, text) => self.dropped(h, at, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
@@ -1237,7 +1237,7 @@ impl App {
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
+                    st.results.extend(v.iter().map(|f| crate::search::file_hit_for(&q, f)));
                     crate::search::sort(&mut st.results);
                     self.dirty |= topic::SEARCH;
                 }

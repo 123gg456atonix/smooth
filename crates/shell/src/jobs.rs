@@ -318,21 +318,65 @@ pub fn wallpapers(link: &Link, use_engine: bool) {
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
+static FILES_TX: Mutex<Option<Sender<(u64, String)>>> = Mutex::new(None);
+
 pub fn files(link: &Link, query: String) {
-    let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
+    let mut slot = FILES_TX.lock().unwrap();
+    let sent = slot.as_ref().is_some_and(|tx| tx.send((turn, query.clone())).is_ok());
+    if sent {
+        return;
+    }
+    let (tx, rx) = channel::<(u64, String)>();
+    let _ = tx.send((turn, query));
+    *slot = Some(tx);
+    drop(slot);
+    let link = link.clone();
     thread("files", move || {
+        use std::collections::HashSet;
         const MAX: usize = 8;
-        // Something else may be typed in the meantime.
-        let current = || QUERY.load(SeqCst) == turn;
-        let mut hits = os::files::search(&query, MAX).unwrap_or_default();
-        if current() {
-            link.send(Msg::Files(query.clone(), hits.clone()));
-        }
-        if hits.len() < MAX && current() {
-            let more = os::files::elsewhere(&query, MAX - hits.len());
-            if !more.is_empty() && current() {
-                hits.extend(more);
+        let mut session = os::files::Session::new();
+        while let Ok(mut job) = rx.recv() {
+            // Drain straight to the newest queued query if typing moved ahead.
+            while let Ok(newer) = rx.try_recv() {
+                job = newer;
+            }
+            let (turn, query) = job;
+            let current = || QUERY.load(SeqCst) == turn;
+            if !current() {
+                continue;
+            }
+            let mut hits = session.search(&query, MAX).unwrap_or_default();
+            let mut seen: HashSet<String> = hits.iter().map(|h| h.path.to_ascii_lowercase()).collect();
+            if current() && !hits.is_empty() {
+                link.send(Msg::Files(query.clone(), hits.clone()));
+            }
+            // Second pass: indexed file contents/metadata when name hits did not fill the list.
+            if hits.len() < MAX && current() {
+                let more = session.search_content(&query, MAX - hits.len());
+                let mut added = false;
+                for h in more {
+                    if hits.len() >= MAX {
+                        break;
+                    }
+                    if seen.insert(h.path.to_ascii_lowercase()) {
+                        hits.push(h);
+                        added = true;
+                    }
+                }
+                if added && current() {
+                    link.send(Msg::Files(query.clone(), hits.clone()));
+                }
+            }
+            // Third pass: fast bounded scan of user folders for unindexed profiles or brand-new files.
+            if hits.len() < MAX && current() {
+                let more = os::files::scan_fallback(&query, MAX - hits.len(), &seen, &|| !current());
+                if !more.is_empty() && current() {
+                    hits.extend(more);
+                    link.send(Msg::Files(query.clone(), hits.clone()));
+                }
+            }
+            if hits.is_empty() && current() {
                 link.send(Msg::Files(query, hits));
             }
         }

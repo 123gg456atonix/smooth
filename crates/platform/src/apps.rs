@@ -349,6 +349,37 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+/// File extensions that represent runnable apps or shortcuts suitable for pinning.
+pub fn is_pinnable_file(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    matches!(ext.to_ascii_lowercase().as_str(), "exe" | "lnk" | "url" | "bat" | "cmd" | "appref-ms" | "msc" | "com")
+}
+
+/// Turn a file dropped from File Explorer into a taskbar/Start pin ID.
+/// Matches against installed apps by target path so pinned apps keep their canonical icon,
+/// name, context menu, and running-window grouping; preserves `.lnk` files that carry arguments.
+pub fn resolve_pin(path: &str, apps: &[App]) -> Option<String> {
+    let p = Path::new(path);
+    if !p.exists() || p.is_dir() || !is_pinnable_file(path) {
+        return None;
+    }
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let by_target = |t: &str| apps.iter().find(|a| !a.target.is_empty() && a.target.eq_ignore_ascii_case(t)).map(|a| a.id.clone());
+    if ext == "lnk" {
+        let (target, args) = behind(path);
+        if args.is_empty() && !target.is_empty() {
+            if let Some(id) = by_target(&target) {
+                return Some(id);
+            }
+            if Path::new(&target).exists() && is_pinnable_file(&target) {
+                return Some(target);
+            }
+        }
+        return Some(path.to_string());
+    }
+    Some(by_target(path).unwrap_or_else(|| path.to_string()))
+}
+
 pub fn launch(id: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);
@@ -620,5 +651,14 @@ mod tests {
         let _ = std::fs::remove_file(&at);
         assert_eq!(target.to_lowercase(), format!(r"{windows}\System32\cmd.exe").to_lowercase());
         assert_eq!(args, format!(r#"/k dir "{windows}\Fonts""#));
+    }
+    #[test]
+    fn pinnable_file_extensions_are_filtered_cleanly() {
+        for ok in [r"C:\a\app.exe", r"C:\a\My App.LNK", r"C:\a\site.url", r"C:\a\run.bat", r"C:\a\run.cmd", r"C:\a\foo.msc"] {
+            assert!(is_pinnable_file(ok), "{ok}");
+        }
+        for bad in [r"C:\a\pic.png", r"C:\a\notes.txt", r"C:\a\doc.pdf", r"C:\a\folder"] {
+            assert!(!is_pinnable_file(bad), "{bad}");
+        }
     }
 }
