@@ -75,7 +75,7 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
 
 By [fursonek and the Smooth contributors](https://github.com/fursonek/smooth), [123gg456atonix](https://github.com/123gg456atonix),
 [ChamathSadaru](https://github.com/ChamathSadaru), [avram-florin](https://github.com/avram-florin),
-[Tanuj-Sood](https://github.com/Tanuj-Sood) and [SinghZoren](https://github.com/SinghZoren). `CREDITS.md` in the source says who did what.
+[Darkmuzishn0001](https://github.com/Darkmuzishn0001), adame, [Tanuj-Sood](https://github.com/Tanuj-Sood) and [SinghZoren](https://github.com/SinghZoren). `CREDITS.md` in the source says who did what.
 The changes new in this edition were written with Claude, an AI model by Anthropic.
 
 Free software under the GNU GPL, version 3. The full source is in the zip next to the program.

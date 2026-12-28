@@ -3,6 +3,20 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0-light.3
+
+### New
+
+- **New animations**, by Darkmuzishn0001. Islands open, close and switch along drawn curves, content slides instead of fading, app
+  icons grow together with their island, and windows minimise into their icon. Springs can be switched off.
+- **The search is at the bottom of Start**, and with several screens you choose which islands the others show.
+- **Chat with T3 Code** in the panel of the AI limits, by adame: your threads, new ones, dictation and pictures of the screen. It needs
+  T3 Code on the same PC, and can be switched off under *AI limits*.
+
+### Fixed
+
+- With a hidden bar, Alt+Tab began with an old picture in its glass.
+
 ## 0.6.0-light.2
 
 ### Fixed

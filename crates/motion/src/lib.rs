@@ -181,7 +181,7 @@ const SOFT: f32 = 0.06;
 
 /// What becomes of the speed that something has when it gets a new target: it runs out softly, and the new
 /// movement begins from rest meanwhile. So the drawn curves stay what they are, and nothing is yanked round.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turning {
     /// How long the speed takes to run out.
     pub brake: f32,
@@ -189,6 +189,12 @@ pub struct Turning {
     pub wait: f32,
     /// How much quicker it is, because it only goes back a part of the way.
     pub haste: f32,
+}
+/// At its own speed: with a haste of 0 it would never arrive.
+impl Default for Turning {
+    fn default() -> Self {
+        Self { brake: 0.0, wait: 0.0, haste: 1.0 }
+    }
 }
 
 /// A number on its way: every step of it, exactly as the compositor plays it.
@@ -445,6 +451,15 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn without_a_turn_it_arrives() {
+        let now = Instant::now();
+        for style in [Style::Springy, Style::Calm] {
+            let mut m = Moving::new(0.0);
+            m.go(now, 1.0, Motion { style, ..Default::default() }.follow().into(), Default::default(), None);
+            assert!(m.settled(now + Duration::from_secs(3)) && m.target() == 1.0 && !m.settled(now));
+        }
+    }
 
     #[test]
     fn it_is_where_it_belongs_when_it_has_settled() {
