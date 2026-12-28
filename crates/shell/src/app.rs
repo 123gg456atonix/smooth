@@ -208,9 +208,10 @@ pub struct App {
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
     // The world outside.
-    /// Screens covered by something that is full screen, and those where a window reaches the bar.
+    /// Screens covered by something that is full screen, those where a window reaches the bar, and those with a maximized window.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
+    maximized: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
@@ -330,6 +331,7 @@ impl App {
             tray_menu: None,
             covered: vec![],
             reached: vec![],
+            maximized: vec![],
             revealed: None,
             game: false,
             visible: true,
@@ -1818,6 +1820,7 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
+        let mut maximized: Vec<isize> = vec![];
         let on_desktop = wins::is_desktop(front);
         self.reached.clear();
         for s in &self.screens {
@@ -1832,6 +1835,8 @@ impl App {
             let top_covered = !desk_here && top.is_some_and(|h| !wins::desktop_above(h) && wins::fullscreen(h) == Some(s.m.id));
             if front_covered || top_covered {
                 covered.push(s.m.id);
+            } else if !desk_here && self.st.wins.iter().any(|w| w.monitor == s.m.id && !w.minimized && !wins::desktop_above(w.hwnd) && wins::maximized(w.hwnd, s.m.id)) {
+                maximized.push(s.m.id);
             }
         }
         let front_is_game = !covered.is_empty() && {
@@ -1865,6 +1870,7 @@ impl App {
             }
         }
         self.covered = covered;
+        self.maximized = maximized;
         self.sync_fullscreen_material();
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
@@ -1923,6 +1929,14 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+        }
+        self.sync_maximized_shade(false);
+    }
+    fn sync_maximized_shade(&mut self, instant: bool) {
+        let base = self.st.cfg.bar.maximized_shade.clamp(0.0, 1.0);
+        for s in &mut self.screens {
+            let on = base > 0.001 && s.side == Side::Here && !self.covered.contains(&s.m.id) && self.maximized.contains(&s.m.id);
+            s.set_maximized_shade(if on { base } else { 0.0 }, self.motion, instant);
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
@@ -2559,6 +2573,9 @@ impl App {
         }
         if was.games.blur_in_fullscreen != now.games.blur_in_fullscreen {
             self.sync_fullscreen_material();
+        }
+        if (was.bar.maximized_shade - now.bar.maximized_shade).abs() > f32::EPSILON {
+            self.sync_maximized_shade(true);
         }
         if was.home.prefer_spotify != now.home.prefer_spotify {
             let _ = self.to.media.send(media::Cmd::PreferSpotify(now.home.prefer_spotify));
