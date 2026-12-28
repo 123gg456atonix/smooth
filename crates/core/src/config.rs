@@ -177,6 +177,8 @@ pub struct Look {
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
+    /// Windows go into their icon and come out of it the way everything here moves.
+    pub windows: bool,
     pub album_colour: bool,
 }
 
@@ -337,6 +339,7 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
+            windows: true,
             album_colour: true,
         }
     }

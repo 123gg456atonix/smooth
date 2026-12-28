@@ -747,6 +747,20 @@ impl Overlay {
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &b.1),
         }
     }
+    /// Where the icon of an app is on the desktop, or where it would be: a small place in the middle of its island, or
+    /// of the bar.
+    pub fn seat(&self, st: &State, app: &str) -> Rect {
+        const NONE: f32 = 24.0;
+        let r = match self.surface(Slot::Bar(Island::Apps)) {
+            Some(s) if matches!(s.what, What::Island(_)) => s.page.sprite(app).map(|r| r.offset(s.rect.x, s.rect.y)).unwrap_or_else(|| s.rect.center(NONE, NONE)),
+            _ => {
+                let (w, h) = (self.m.w as f32 / self.scale, self.m.h as f32 / self.scale);
+                let y = if st.cfg.bar.edge == Edge::Bottom { h - NONE - 12.0 } else { 12.0 };
+                rect((w - NONE) / 2.0, y, NONE, NONE)
+            }
+        };
+        px(r, self.scale).offset(self.m.x as f32, self.m.y as f32)
+    }
     /// Do something to a surface that may paint.
     pub fn with<R>(&mut self, st: &State, motion: Motion, s: Slot, f: impl FnOnce(&Cx, &mut Surface) -> R) -> Option<R> {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };

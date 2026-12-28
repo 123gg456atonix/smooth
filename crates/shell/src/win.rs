@@ -123,6 +123,26 @@ pub fn text_cursor(on: bool) {
     }
 }
 
+/// A window over all screens that lets everything through. Not shown yet.
+pub fn sky() -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        let h = CreateWindowExW(style, CLASS, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(hi.into()), None)?;
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        Ok(id(h))
+    }
+}
+/// Have it cover all screens there are now, above everything, and say where it begins.
+pub fn cover_all(h: isize) -> (i32, i32) {
+    unsafe {
+        let [x, y, w, t] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|i| GetSystemMetrics(i));
+        let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), x, y, w, t, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        (x, y)
+    }
+}
+
 fn call_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
 }
@@ -274,6 +294,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             // ABN_FULLSCREENAPP (2) and friends: look at the windows again.
             STRIP if w.0 == 1 => push(Ev::Strip),
             STRIP => push(Ev::Shell(4, 0)),
+            // HSHELL_GETMINRECT: Windows wants to know where a window goes when it is minimised, and where it comes from.
+            _ if m == shell && shell != 0 && w.0 == 5 => return LRESULT(crate::flights::answer(l.0) as isize),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),

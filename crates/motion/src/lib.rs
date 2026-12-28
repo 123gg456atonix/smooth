@@ -171,6 +171,9 @@ const BRAKE: f32 = 0.08;
 /// As fast as this, in pixels a second. What is slower stops sooner.
 const FAST: f32 = 1000.0;
 
+/// So much of the pace of an island is left for a window.
+const FAR: f32 = 0.62;
+
 /// How long a movement that takes the place of another needs to get going, if it was drawn without that.
 const SOFT: f32 = 0.06;
 
@@ -278,19 +281,23 @@ impl Moving {
     /// The points of it that a line has to go through to be nowhere further off than `eps`, from now on:
     /// seconds and value.
     pub fn points(&self, eps: f32) -> Vec<(f32, f32)> {
-        let v = &self.steps;
-        let (mut out, mut i) = (vec![(0.0, v[0])], 0);
-        while i + 1 < v.len() {
-            let fits = |j: usize| (i + 1..j).all(|k| (v[i] + (v[j] - v[i]) * (k - i) as f32 / (j - i) as f32 - v[k]).abs() <= eps);
-            let mut j = i + 1;
-            while j + 1 < v.len() && j - i < 40 && fits(j + 1) {
-                j += 1;
-            }
-            out.push((j as f32 * STEP, v[j]));
-            i = j;
-        }
-        out
+        points(&self.steps, eps)
     }
+}
+
+/// The same for any number of which every `STEP` is known.
+pub fn points(v: &[f32], eps: f32) -> Vec<(f32, f32)> {
+    let (mut out, mut i) = (vec![(0.0, v[0])], 0);
+    while i + 1 < v.len() {
+        let fits = |j: usize| (i + 1..j).all(|k| (v[i] + (v[j] - v[i]) * (k - i) as f32 / (j - i) as f32 - v[k]).abs() <= eps);
+        let mut j = i + 1;
+        while j + 1 < v.len() && j - i < 40 && fits(j + 1) {
+            j += 1;
+        }
+        out.push((j as f32 * STEP, v[j]));
+        i = j;
+    }
+    out
 }
 
 /// The shorter way is a little quicker, but a longer one never slower than drawn: that feels heavy.
@@ -345,6 +352,23 @@ impl Motion {
         let (w, h) = if self.style == Style::Calm { (&PLAIN_CLOSE_ACROSS, &PLAIN_CLOSE_DOWN) } else { (&CLOSE_ACROSS, &CLOSE_DOWN) };
         let side = |c, (way, end): (f32, f32)| self.drawn(c, way, (0.235 * end).min(17.0));
         Pair { across: side(w, across), down: side(h, down), heave: self.heave(&CLOSE_PLACE, h, down.0) }
+    }
+    /// A window growing out of its icon.
+    pub fn grow(&self, across: f32, down: f32) -> Pair {
+        self.far(self.open(across, down))
+    }
+    /// A window going into its icon: the way each side has to go, and how large it is in the end.
+    pub fn shrink(&self, across: (f32, f32), down: (f32, f32)) -> Pair {
+        self.far(self.close(across, down))
+    }
+    /// A window moves like an island. It has the whole screen to cross, so it takes more time, and there is no edge
+    /// it could come away from.
+    fn far(&self, p: Pair) -> Pair {
+        let slower = |p| match p {
+            Path::Drawn { curve, pace, swing } => Path::Drawn { curve, pace: pace * FAR, swing },
+            p => p,
+        };
+        Pair { across: slower(p.across), down: slower(p.down), heave: None }
     }
     /// `most` is how far it may go past its end.
     fn drawn(&self, curve: &'static Curve, way: f32, most: f32) -> Path {

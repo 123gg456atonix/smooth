@@ -130,7 +130,7 @@ impl App {
             }
             Act::Window(h) => {
                 self.close(false);
-                wins::activate(h);
+                self.bring(h);
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
@@ -444,19 +444,20 @@ impl App {
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
                 self.close(false);
-                self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                self.put_away(w[i]);
             }
             Some(_) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                self.bring(*w.last().unwrap());
             }
+            // Clicked again before it was there.
+            None if crate::flights::back(first) => self.close(false),
             None => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                self.bring(first);
             }
         }
     }
@@ -469,7 +470,17 @@ impl App {
         };
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
-        wins::activate(w);
+        self.bring(w);
+    }
+    /// Bring a window to the front, out of its icon if it is in there.
+    pub fn bring(&mut self, h: isize) {
+        if !crate::flights::opens(h) {
+            wins::activate(h);
+        }
+    }
+    fn put_away(&mut self, h: isize) {
+        crate::flights::ready(h);
+        wins::minimize(h);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();

@@ -671,6 +671,10 @@ impl Page {
         }
     }
     /// Let a picture feel what happened to it.
+    /// Where a picture lies while nothing is near it.
+    pub fn sprite(&self, key: &str) -> Option<Rect> {
+        self.sprites.get(key).map(|l| l.sprite.r)
+    }
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
         let up = if cx.st.cfg.bar.edge == Edge::Bottom { cx.scale } else { -cx.scale };

@@ -19,14 +19,14 @@ fn shared() -> Option<Shared> {
     }
 }
 
-struct Tree {
-    dev: IDCompositionDesktopDevice,
-    host: IDCompositionVisual2,
+pub(crate) struct Tree {
+    pub(crate) dev: IDCompositionDesktopDevice,
+    pub(crate) host: IDCompositionVisual2,
     _target: IDCompositionTarget,
 }
 
 impl Tree {
-    fn new(win: HWND) -> Option<Tree> {
+    pub(crate) fn new(win: HWND) -> Option<Tree> {
         unsafe {
             (|| -> Result<Tree> {
                 let dev: IDCompositionDesktopDevice = DCompositionCreateDevice2(None)?;
@@ -38,13 +38,44 @@ impl Tree {
             .ok()
         }
     }
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         unsafe {
             match self.dev.cast::<IDCompositionDevice>() {
                 Ok(d) => d.CheckDeviceState().is_ok_and(|ok| ok.as_bool()),
                 Err(_) => true,
             }
         }
+    }
+}
+
+/// How large the picture of a window is, whether it is open or minimised, and the number of a plain one.
+pub(crate) fn sized(win: HWND, source: HWND) -> Option<(isize, SIZE)> {
+    unsafe {
+        let plain = DwmRegisterThumbnail(win, source).ok()?;
+        let size = DwmQueryThumbnailSourceSize(plain).unwrap_or_default();
+        if size.cx <= 0 || size.cy <= 0 {
+            let _ = DwmUnregisterThumbnail(plain);
+            return None;
+        }
+        Some((plain, size))
+    }
+}
+/// The picture of a window as something that can be cut, moved and scaled, and its number.
+pub(crate) fn live(win: HWND, source: HWND, size: SIZE, t: &Tree) -> Option<(IUnknown, isize)> {
+    const ENABLE_3D: u32 = 0x400_0000;
+    let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
+    let p = DWM_THUMBNAIL_PROPERTIES {
+        dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
+        rcDestination: whole,
+        rcSource: whole,
+        opacity: 255,
+        fVisible: true.into(),
+        ..Default::default()
+    };
+    let (mut v, mut id) = (std::ptr::null_mut(), 0isize);
+    unsafe {
+        let done = shared()?(win, source, 2, &p, t.dev.as_raw(), &mut v, &mut id).is_ok();
+        (done && !v.is_null()).then(|| (IUnknown::from_raw(v), id))
     }
 }
 
@@ -195,31 +226,14 @@ impl Thumbs {
         let win = self.win;
         let source = HWND(src as _);
         unsafe {
-            let plain = DwmRegisterThumbnail(win, source).ok()?;
-            let size = DwmQueryThumbnailSourceSize(plain).unwrap_or_default();
-            if size.cx <= 0 || size.cy <= 0 {
-                let _ = DwmUnregisterThumbnail(plain);
-                return None;
-            }
+            let (plain, size) = sized(win, source)?;
             let (w, h) = (size.cx as f32, size.cy as f32);
             let k = (at.w / w).min(at.h / h).min(1.0);
             let q = at.center((w * k).round(), (h * k).round());
             let q = rect(q.x.round(), q.y.round(), q.w, q.h);
-            let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
             if rounded {
-                if let (Some(f), Some(t)) = (shared(), self.tree()) {
-                    const ENABLE_3D: u32 = 0x400_0000;
-                    let p = DWM_THUMBNAIL_PROPERTIES {
-                        dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,
-                        rcDestination: whole,
-                        rcSource: whole,
-                        opacity: 255,
-                        fVisible: true.into(),
-                        ..Default::default()
-                    };
-                    let (mut v, mut id) = (std::ptr::null_mut(), 0isize);
-                    if f(win, source, 2, &p, t.dev.as_raw(), &mut v, &mut id).is_ok() && !v.is_null() {
-                        let v = IUnknown::from_raw(v);
+                if let Some(t) = self.tree() {
+                    if let Some((v, id)) = live(win, source, size, t) {
                         if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
                             let _ = DwmUnregisterThumbnail(plain);
                             return Some(Pic { source: src, at, fills: q, k, id, page: Some(page) });

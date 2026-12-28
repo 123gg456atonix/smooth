@@ -1,5 +1,6 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::flights;
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
@@ -434,6 +435,9 @@ impl App {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
+            if dirty & topic::APPS != 0 {
+                self.seats();
+            }
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -447,7 +451,14 @@ impl App {
                 next = Some(now);
             }
         }
-        self.timers.iter().map(|t| t.1).chain(next).min()
+        let (did, soon) = flights::tick(now);
+        for d in did {
+            match d {
+                flights::Did::Landed(h) => self.dip(h),
+                flights::Did::Opened(h) => wins::activate(h),
+            }
+        }
+        self.timers.iter().map(|t| t.1).chain(next).chain(soon).min()
     }
 
     fn refresh(&mut self, dirty: u32) {
@@ -601,6 +612,7 @@ impl App {
             Tick::Windows => {
                 self.windows();
                 self.look_around();
+                self.seats();
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -613,6 +625,7 @@ impl App {
             Tick::Haul => self.haul(),
             Tick::Look => {
                 self.look_around();
+                self.seats();
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover_again(),
@@ -774,7 +787,10 @@ impl App {
                 }
                 self.after(Tick::Display, 400);
             }
-            Ev::Display => self.after(Tick::Display, 400),
+            Ev::Display => {
+                flights::forget();
+                self.after(Tick::Display, 400);
+            }
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
@@ -876,6 +892,18 @@ impl App {
         for s in self.screens.iter_mut().filter(|s| s.side == Side::Here) {
             let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
+    }
+    /// The icon of a window gives way as it goes in.
+    fn dip(&mut self, h: isize) {
+        if let Some(id) = self.st.owner.get(&h).cloned() {
+            self.poke(&id, Poke::Dip);
+        }
+    }
+    /// Tell where the icon of each window is.
+    fn seats(&self) {
+        let on = |w: &wins::Win| self.screens.iter().find(|s| s.m.id == w.monitor).or(self.screens.first());
+        let of = |w: &wins::Win| on(w).map(|s| (w.hwnd, s.seat(&self.st, self.st.owner.get(&w.hwnd).map_or("", |o| o)), s.scale));
+        flights::seat(self.st.wins.iter().filter_map(of));
     }
     /// The icon hops until the app has a new window, or it takes too long.
     pub fn starts(&mut self, id: &str) {
@@ -987,6 +1015,13 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Going(h)) => flights::ready(h),
+            Msg::Windows(wins::Change::Gone(h)) => {
+                if !flights::leaves(h) {
+                    self.dip(h);
+                }
+                self.after(Tick::Windows, 40);
+            }
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
                 if self.game {
@@ -1203,6 +1238,9 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        let windows = cfg.look.windows && !self.run.trial;
+        wins::BUTTONS.store(windows && !self.motion.reduced, Relaxed);
+        flights::set(windows.then_some(self.motion));
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -2233,6 +2271,7 @@ impl App {
         audio::stop_listening();
         keys::stop();
         tray::stop();
+        flights::end();
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
