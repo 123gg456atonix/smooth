@@ -52,7 +52,7 @@ blur between backdrop and tint that takes care of those (`Glass::over`).
 
 ## Movement
 
-How an island opens and closes was drawn, and `motion/drawn.rs` has the keys and handles of that drawing. A longer way takes the same
+How an island opens and closes was drawn, and `motion/drawn.rs` has the keys and handles of that drawing, with a spring and without. A longer way takes the same
 time, and what goes past the end is limited (`Motion::open`, `Motion::close`). Everything else runs on springs, described by angular
 frequency and damping.
 

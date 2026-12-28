@@ -87,3 +87,10 @@ pub static CLOSE_PLACE: Curve = Curve {
     keys: &[(0.0, 458.0, Cubic(0.3787, 0.1442, 0.7375, 0.5365)), (8.0, 459.7352, Cubic(0.2126, 2.1767, 0.7276, 2.6768)), (22.0, 460.2238, Elastic(0.92, 0.74))],
     end: (80.0, 458.0),
 };
+
+/// The same without a spring: straight there, and slower and slower at the end. The island stays where it is.
+const OUT: Ease = Cubic(0.0, 0.0, 0.0, 1.0);
+pub static PLAIN_OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0, 340.0, Cubic(0.719, 0.3155, 0.4635, 0.8047)), (8.0, 525.0, OUT)], end: (35.0, 552.0) };
+pub static PLAIN_OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.8139, 0.3069, 0.4891, 0.7575)), (11.0, 380.0, OUT)], end: (35.0, 424.5) };
+pub static PLAIN_CLOSE_ACROSS: Curve = Curve { unit: (552.0, 340.0), keys: &[(0.0, 552.0, Cubic(0.6599, 0.0957, 0.4916, 0.7598)), (7.0, 375.333, OUT)], end: (35.0, 340.0) };
+pub static PLAIN_CLOSE_DOWN: Curve = Curve { unit: (424.5, 62.0), keys: &[(0.0, 424.5, Cubic(0.70707, 0.084, 0.5017, 0.7324)), (10.0, 122.417, OUT)], end: (35.0, 62.0) };

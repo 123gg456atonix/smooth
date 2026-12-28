@@ -2,8 +2,8 @@
 //! tokens the shell is built from. No OS code.
 
 mod drawn;
+use drawn::*;
 pub use drawn::{Curve, Ease};
-use drawn::{CLOSE_ACROSS, CLOSE_DOWN, CLOSE_PLACE, OPEN_ACROSS, OPEN_DOWN, OPEN_PLACE};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -322,22 +322,21 @@ impl Motion {
     /// An island opening. Each side goes its way as it was drawn, in units of the interface: all take about
     /// the same time, and none swings far past its end, so a large panel does not wobble.
     pub fn open(&self, across: f32, down: f32) -> Pair {
-        Pair { across: self.drawn(&OPEN_ACROSS, across, 14.5), down: self.drawn(&OPEN_DOWN, down, 14.5), heave: self.heave(&OPEN_PLACE, &OPEN_DOWN, down) }
+        let (w, h) = if self.style == Style::Calm { (&PLAIN_OPEN_ACROSS, &PLAIN_OPEN_DOWN) } else { (&OPEN_ACROSS, &OPEN_DOWN) };
+        Pair { across: self.drawn(w, across, 14.5), down: self.drawn(h, down, 14.5), heave: self.heave(&OPEN_PLACE, h, down) }
     }
     /// An island closing: the way each side has to go, and how large it is in the end. It drops below its
     /// size and comes back, but never by so much that a flat island would vanish.
     pub fn close(&self, across: (f32, f32), down: (f32, f32)) -> Pair {
+        let (w, h) = if self.style == Style::Calm { (&PLAIN_CLOSE_ACROSS, &PLAIN_CLOSE_DOWN) } else { (&CLOSE_ACROSS, &CLOSE_DOWN) };
         let side = |c, (way, end): (f32, f32)| self.drawn(c, way, (0.235 * end).min(17.0));
-        Pair { across: side(&CLOSE_ACROSS, across), down: side(&CLOSE_DOWN, down), heave: self.heave(&CLOSE_PLACE, &CLOSE_DOWN, down.0) }
+        Pair { across: side(w, across), down: side(h, down), heave: self.heave(&CLOSE_PLACE, h, down.0) }
     }
     /// `most` is how far it may go past its end.
     fn drawn(&self, curve: &'static Curve, way: f32, most: f32) -> Path {
         let pace = pace(curve.way(), way);
         if self.reduced {
             return Path::Jump;
-        }
-        if self.style == Style::Calm {
-            return self.spring(19.0 * pace, 1.0).into();
         }
         let past = (0..60).map(|i| curve.at(i as f32 / 60.0)).fold(0.0, f32::max) - 1.0;
         Path::Drawn { curve, pace: pace * self.k(), swing: (most / (past * way.abs()).max(0.01)).min(1.0) }
@@ -487,12 +486,18 @@ mod tests {
     #[test]
     fn it_moves_like_the_drawing() {
         let m = Motion::default();
-        let (o, c) = (m.open(212.0, 362.5), m.close((-212.0, 340.0), (-362.5, 62.0)));
+        let calm = Motion { style: Style::Calm, ..m };
+        let both = |m: Motion| (m.open(212.0, 362.5), m.close((-212.0, 340.0), (-362.5, 62.0)));
+        let ((o, c), (po, pc)) = (both(m), both(calm));
         let drawn = [
             (340.0, 552.0, o.across, [437.9, 511.5, 549.8, 564.3, 565.1, 560.7]),
             (62.0, 424.5, o.down, [226.6, 376.8, 411.6, 427.0, 431.2, 430.0]),
             (552.0, 340.0, c.across, [501.0, 351.9, 326.1, 326.6, 336.2, 342.3]),
             (424.5, 62.0, c.down, [338.9, 122.4, 72.7, 51.6, 48.2, 52.2]),
+            (340.0, 552.0, po.across, [417.4, 525.0, 539.7, 545.0, 548.2, 550.1]),
+            (62.0, 424.5, po.down, [124.2, 303.8, 392.3, 408.4, 416.0, 420.5]),
+            (552.0, 340.0, pc.across, [468.0, 366.4, 354.3, 348.3, 344.6, 342.2]),
+            (424.5, 62.0, pc.down, [373.7, 171.8, 98.4, 81.4, 72.4, 66.9]),
         ];
         for (from, to, path, want) in drawn {
             let v = run(from, to, path);
@@ -579,8 +584,7 @@ mod tests {
     /// Closed and opened again at any moment: no jump in place or speed, and no wild swings.
     #[test]
     fn opening_can_be_interrupted() {
-        let m = Motion::default();
-        for (island, panel) in [(46.0, 424.0), (46.0, 900.0), (200.0, 560.0)] {
+        for (m, (island, panel)) in [Style::Springy, Style::Calm].iter().flat_map(|s| [(46.0, 424.0), (46.0, 900.0), (200.0, 560.0)].map(|x| (Motion { style: *s, ..Default::default() }, x))) {
             for every in [30, 50, 80, 120, 200, 300] {
                 let mut h = Moving::new(island);
                 let mut now = h.start;
@@ -607,8 +611,7 @@ mod tests {
     /// It runs on a little, stops, and only then goes back. The speed changes evenly all the while.
     #[test]
     fn turning_round_is_soft() {
-        let m = Motion::default();
-        for after in [40, 70, 100, 130] {
+        for (m, after) in [Style::Springy, Style::Calm].iter().flat_map(|s| [40, 70, 100, 130].map(|a| (Motion { style: *s, ..Default::default() }, a))) {
             let mut h = Moving::new(46.0);
             let t0 = h.start;
             h.go(t0, 500.0, m.open(0.0, 454.0).down, h.turning(t0, 500.0, 0.0), None);
