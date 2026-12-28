@@ -462,6 +462,8 @@ pub struct Glass {
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
     liquid_cache: RefCell<Option<LiquidCache>>,
+    baked: Cell<Option<Instant>>,
+    settling: Cell<bool>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -554,6 +556,8 @@ impl Glass {
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             liquid_cache: RefCell::new(None),
+            baked: Cell::new(None),
+            settling: Cell::new(false),
         })
     }
 
@@ -598,13 +602,15 @@ impl Glass {
         if !force && cache.last_key == Some(key) {
             return Ok(());
         }
+        self.baked.set(Some(Instant::now()));
+        let goal = self.target().rect;
         // Prefer hardware D3D11 HLSL shader (< 0.3 ms/frame, full 60 FPS, silky GPU Gaussian frost).
         // Falls back cleanly to CPU rasterization if no hardware GPU is available.
         let mut rendered_gpu = false;
         if let Some(gpu) = crate::liquid_gpu::LiquidGpu::shared() {
             let mut gl_slot = self.gpu_lens.borrow_mut();
             if gl_slot.is_none() {
-                if let Ok(gl) = crate::liquid_gpu::GpuLens::new(&self.gfx.compositor, gpu, shape.rect.w as u32, shape.rect.h as u32) {
+                if let Ok(gl) = crate::liquid_gpu::GpuLens::new(&self.gfx.compositor, gpu, goal.w.round() as u32, goal.h.round() as u32) {
                     let _ = gl.visual.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?);
                     let _ = gl.visual.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?);
                     let _ = self.backdrop.Parent()?.Children()?.InsertAbove(&gl.visual, &self.lens.visual);
@@ -612,7 +618,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
+                if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), self.settled(Instant::now()), &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
                     let _ = gl.visual.SetIsVisible(true);
                     let _ = self.lens.visual.SetIsVisible(false);
                     rendered_gpu = true;
@@ -755,11 +761,14 @@ impl Glass {
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
             // In Liquid Glass mode, menus over panels follow glass_frost instead of look.blur.
+            // Skip stacking the compositor BackdropBrush behind an active raw-wall Liquid Glass lens
+            // so rounded corners, resizes, or initial frames cannot flash a mismatched backdrop.
             let menu_blur = match s.liquid {
                 Some(liq) => (liq.frost * s.scale).max(0.0),
                 None => s.frost_blur,
             };
-            let show = live && menu_blur > 0.25;
+            let lens_active = s.liquid.is_some() && s.raw_wall.is_some();
+            let show = live && !lens_active && menu_blur > 0.25;
             if show {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
@@ -981,9 +990,18 @@ impl Glass {
     /// Finish a `pop_out` and keep Liquid Glass synchronized while a spring transition settles.
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
         if self.visible() && self.liquid_cache.borrow().is_some() && !self.settled(now) {
-            let cur = self.shape(now);
-            let _ = self.bake_liquid(cur, false);
-            return Ok(Some(now + Duration::from_millis(16)));
+            self.settling.set(true);
+            // Pace spring rebakes to ~60 Hz so we do not flood the 2-buffer FLIP_SEQUENTIAL swap chain.
+            const FRAME: Duration = Duration::from_millis(16);
+            if let Some(t) = self.baked.get().map(|t| t + FRAME).filter(|t| now < *t) {
+                return Ok(Some(t));
+            }
+            let _ = self.bake_liquid(self.shape(now), true);
+            return Ok(Some(now + FRAME));
+        }
+        if self.settling.take() && self.visible() {
+            // Once more at the size it has now: anything else is stretched to fit, and looks soft.
+            let _ = self.bake_liquid(self.target(), true);
         }
         match self.fade_until.get() {
             Some(t) if now >= t => self.hide().map(|_| None),

@@ -247,6 +247,9 @@ impl App {
             }
         }
         if let Some((_, slot, place)) = hit {
+            if matches!(slot, Slot::Bar(_)) {
+                crate::jobs::glass_soon();
+            }
             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
                 self.screens[n].lift(&self.st, i, true, self.motion);

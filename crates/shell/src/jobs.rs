@@ -6,6 +6,7 @@ use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
+use smooth_core::live::{self, Area, Pace, Rush};
 use smooth_core::lyrics::{self, Lyrics};
 use smooth_core::removal::Remove;
 use smooth_core::stash::{is_shot, Picture, StashKind};
@@ -74,7 +75,7 @@ pub enum Msg {
     /// A small picture of the desktop, its colour, blurred ones for glass, and sharper unblurred ones for Liquid Glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, Pixels)>),
     /// Live refreshed desktop frame(s) for Liquid Glass refraction without full restyle/repaint.
-    GlassFrame(Vec<(isize, Pixels)>),
+    GlassFrame(Vec<GlassPiece>),
     WallpaperChanged,
     Wallpapers(Vec<(String, String)>, Vec<String>, Vec<String>, bool, bool),
     ChosenIcon(String, String),
@@ -575,109 +576,392 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
     });
 }
 
+/// What was seen behind the glass of one screen: all of it, or the part that is different now.
+pub struct GlassPiece {
+    pub screen: isize,
+    /// `None`: this is the whole screen.
+    pub at: Option<Area>,
+    pub p: Pixels,
+}
+/// Behind the bar, and behind whatever is open above it.
+pub type GlassAreas = [Option<Area>; 2];
+
+#[derive(Clone, Default)]
+struct GlassTarget {
+    run: bool,
+    live_apps: bool,
+    screens: Vec<(isize, i32, i32, i32, i32)>,
+    exclude: Vec<isize>,
+}
 static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
+/// The loop has looked behind what is open since it was opened.
+static GLASS_FRESH: AtomicBool = AtomicBool::new(true);
 static GLASS_RUNNING: AtomicBool = AtomicBool::new(false);
-type GlassTarget = (bool, bool, Vec<(isize, i32, i32, i32, i32)>, Vec<isize>, u32);
-static GLASS_TARGET: Mutex<GlassTarget> = Mutex::new((false, false, Vec::new(), Vec::new(), 60));
-static GLASS_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+static GLASS_TARGET: Mutex<Option<GlassTarget>> = Mutex::new(None);
+static GLASS_AREAS: Mutex<Vec<(isize, GlassAreas)>> = Mutex::new(Vec::new());
+/// When the pointer was last on the bar.
+static GLASS_SOON: Mutex<Option<Instant>> = Mutex::new(None);
+/// Something is ready to look at what is behind a panel.
+static GLASS_READY: AtomicBool = AtomicBool::new(false);
+/// So long that is kept after it was last of use. It takes some 50 MB.
+const PANEL_LINGER: Duration = Duration::from_secs(30);
+static GLASS_STIR: AtomicU64 = AtomicU64::new(0);
+/// Since when a window is dragged. Nobody drags one for minutes, but the end of it may go unheard.
+static GLASS_DRAG: Mutex<Option<Instant>> = Mutex::new(None);
+/// The screens of which the interface has a whole picture, as of which epoch. It keeps them while nobody looks.
+static GLASS_WHOLE: Mutex<(u64, Vec<Whole>)> = Mutex::new((0, vec![]));
+type Whole = (isize, (i32, i32));
+static GLASS_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
+/// Goes up when the pictures that pieces are put into have been thrown away.
+static GLASS_EPOCH: AtomicU64 = AtomicU64::new(1);
 
-/// Returns a spent full-screen capture buffer to `glass-loop` to eliminate per-frame heap churn.
-pub fn recycle_glass_buf(buf: Vec<u8>) {
-    if buf.capacity() == 0 {
-        return;
-    }
-    let mut pool = GLASS_POOL.lock().unwrap();
-    if pool.len() < 2 {
-        pool.push(buf);
+fn glass_look() {
+    if let Some(t) = GLASS_THREAD.lock().unwrap().as_ref() {
+        t.unpark();
     }
 }
-
-/// Drops any recycled capture buffers when leaving Liquid Glass mode.
-pub fn trim_glass_pool() {
-    GLASS_POOL.lock().unwrap().clear();
-}
-
 /// Called by the UI thread right after handling `Msg::GlassFrame` to release backpressure.
 pub fn glass_frame_done() {
     GLASS_PENDING.store(false, SeqCst);
+    glass_look();
+}
+/// A window appeared, went or came to the front, so there may soon be something to see.
+pub fn glass_stir() {
+    GLASS_STIR.fetch_add(1, SeqCst);
+    glass_look();
+}
+/// A window is dragged and may come behind the glass at any moment.
+pub fn glass_drag(on: bool) {
+    *GLASS_DRAG.lock().unwrap() = on.then(Instant::now);
+    glass_stir();
+}
+/// The next look has to bring whole screens again.
+pub fn glass_from_scratch() {
+    GLASS_EPOCH.fetch_add(1, SeqCst);
+    glass_look();
+}
+/// The pointer is on the bar, so something may open soon.
+pub fn glass_soon() {
+    let before = GLASS_SOON.lock().unwrap().replace(Instant::now());
+    if before.is_none_or(|t| t.elapsed() > PANEL_LINGER) {
+        glass_look();
+    }
+}
+/// Tell the loop where glass is. When that is news it looks there at once. True if something opened that needs
+/// a picture of what is behind it.
+pub fn set_glass_areas(areas: Vec<(isize, GlassAreas)>) -> bool {
+    let mut now = GLASS_AREAS.lock().unwrap();
+    if *now == areas {
+        return false;
+    }
+    // Not when it only grows, as from one app's windows to the next: the wait would be seen in its movement.
+    let had = |id: isize| now.iter().any(|a| a.0 == id && a.1[1].is_some());
+    let opened = areas.iter().any(|a| a.1[1].is_some() && !had(a.0));
+    *now = areas;
+    drop(now);
+    if opened {
+        GLASS_FRESH.store(false, SeqCst);
+    }
+    glass_look();
+    opened && GLASS_RUNNING.load(SeqCst)
+}
+/// Wait for that picture, but not so long that anybody would notice.
+pub fn await_glass() {
+    let since = Instant::now();
+    // Opened with a key, when there was no sign of it before, it takes a moment longer.
+    let most = Duration::from_millis(if GLASS_READY.load(SeqCst) { 30 } else { 100 });
+    while !GLASS_FRESH.load(SeqCst) && since.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
-/// Starts, updates, or stops the high-resolution capture loop for Liquid Glass.
-/// When `live_apps` is true, captures the full screen via `MagCapture` (`MW_FILTERMODE_EXCLUDE`)
+/// One place that is being watched.
+struct Eye {
+    area: Area,
+    caps: Magnifiers,
+    last: Vec<u8>,
+    spare: Vec<u8>,
+    pace: Pace,
+    rush: Rush,
+    due: Instant,
+    /// Since when a smaller area would do. Glass on the move changes its mind too often to follow at once.
+    roomy: Option<Instant>,
+}
+
+/// Starts, updates, or stops the capture loop for Liquid Glass.
+/// When `live_apps` is true, it watches what is behind the glass via `MagCapture` (`MW_FILTERMODE_EXCLUDE`)
 /// so Smooth omits only itself from its own capture while staying visible in all screenshots.
 /// Otherwise captures `Progman` (desktop + Wallpaper Engine only).
-pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, exclude: Vec<isize>, hz: u32) {
+pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, exclude: Vec<isize>) {
     let run = active && !screens.is_empty();
-    *GLASS_TARGET.lock().unwrap() = (run, live_apps, screens, exclude, hz.max(60));
+    *GLASS_TARGET.lock().unwrap() = Some(GlassTarget { run, live_apps, screens, exclude });
     if !run || GLASS_RUNNING.swap(true, SeqCst) {
         return;
     }
     let link = link.clone();
     thread("glass-loop", move || {
-        #[link(name = "winmm")]
-        extern "system" {
-            fn timeBeginPeriod(uperiod: u32) -> u32;
-            fn timeEndPeriod(uperiod: u32) -> u32;
-        }
-        unsafe {
-            timeBeginPeriod(1);
-        }
-        let mut caps: std::collections::HashMap<isize, os::wallpaper::MagCapture> = std::collections::HashMap::new();
-        loop {
-            let start = Instant::now();
-            let (keep, live_apps, screens, exclude, hz) = {
-                let t = GLASS_TARGET.lock().unwrap();
-                (t.0, t.1, t.2.clone(), t.3.clone(), t.4)
-            };
-            if !keep || screens.is_empty() {
-                break;
+        *GLASS_THREAD.lock().unwrap() = Some(std::thread::current());
+        glass_loop(&link);
+        *GLASS_THREAD.lock().unwrap() = None;
+        GLASS_RUNNING.store(false, SeqCst);
+    });
+}
+
+/// End the loop and wait for it. It owns windows and a capture of the screen, and the program must not end under its feet.
+pub fn stop_glass() {
+    *GLASS_TARGET.lock().unwrap() = None;
+    glass_look();
+    let since = Instant::now();
+    while GLASS_RUNNING.load(SeqCst) && since.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A magnifier has a new picture only at every third frame of the monitor, so three of them take turns while
+/// something moves behind the bar. Not two: they would show the older picture after the newer one.
+/// Each takes some 33 MB, so the others are only there when they are needed.
+#[derive(Default)]
+struct Magnifiers {
+    all: Vec<os::wallpaper::MagCapture>,
+    turn: usize,
+    /// Looks since the last one was made. Making one takes 40 ms, so not all at once.
+    looks: u32,
+    needed: Option<Instant>,
+}
+impl Magnifiers {
+    const LINGER: Duration = Duration::from_secs(20);
+    /// They start small and get their size when it is their turn: Windows keeps memory for the largest they ever had.
+    fn new(exclude: &[isize]) -> Self {
+        Self { all: os::wallpaper::MagCapture::new(64, 64, exclude).into_iter().collect(), ..Default::default() }
+    }
+    fn next(&mut self, fast: bool, exclude: &[isize]) -> Option<&mut os::wallpaper::MagCapture> {
+        self.looks = self.looks.saturating_add(1);
+        if fast {
+            self.needed = Some(Instant::now());
+            if self.all.len() < 3 && self.looks > 6 {
+                self.all.extend(os::wallpaper::MagCapture::new(64, 64, exclude));
+                self.looks = 0;
             }
-            caps.retain(|id, _| screens.iter().any(|s| s.0 == *id));
-            let budget = Duration::from_secs_f64(1.0 / hz.max(60) as f64);
-            if !GLASS_PENDING.load(SeqCst) {
-                let frames = screens
-                    .into_iter()
-                    .filter_map(|(id, x, y, w, h)| {
-                        let p = if live_apps {
-                            let need = caps.get(&id).is_none_or(|c| c.dims() != (w, h));
-                            if need {
-                                caps.remove(&id);
-                                if let Some(c) = os::wallpaper::MagCapture::new(w, h, &exclude) {
-                                    caps.insert(id, c);
+        } else if self.all.len() > 1 && self.needed.is_none_or(|t| t.elapsed() > Self::LINGER) {
+            self.all.truncate(1);
+        }
+        self.turn = if self.all.len() == 3 { (self.turn + 1) % 3 } else { 0 };
+        self.all.get_mut(self.turn)
+    }
+}
+
+fn glass_loop(link: &Link) {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(uperiod: u32) -> u32;
+        fn timeEndPeriod(uperiod: u32) -> u32;
+    }
+    const MOVING: Duration = Duration::from_micros(16_600);
+    let began = Instant::now();
+    // Windows wakes nobody more exactly than every 15 ms unless asked to, which costs power. So only while things move.
+    let mut exact = false;
+    let mut eyes: std::collections::HashMap<(isize, usize), Eye> = Default::default();
+    // The screens of which the interface has a whole picture.
+    let (mut epoch, kept) = std::mem::take(&mut *GLASS_WHOLE.lock().unwrap());
+    let mut whole: std::collections::HashMap<isize, (i32, i32)> = kept.into_iter().collect();
+    let mut stirred = 0;
+    // Whether the windows were watched too, the last time.
+    let mut mode = None;
+    // When a panel was last open.
+    let mut used: Option<Instant> = None;
+    loop {
+        os::wallpaper::MagCapture::listen();
+        let t = GLASS_TARGET.lock().unwrap().clone().unwrap_or_default();
+        if !t.run {
+            break;
+        }
+        // Something that just opened waits for its picture, and nobody takes the one before until it has it.
+        if GLASS_PENDING.load(SeqCst) && GLASS_FRESH.load(SeqCst) {
+            std::thread::park_timeout(Duration::from_millis(4));
+            continue;
+        }
+        let e = GLASS_EPOCH.load(SeqCst);
+        // What was last seen one way says nothing about the picture the interface has after the other.
+        let switched = mode.replace(t.live_apps).is_some_and(|m| m != t.live_apps);
+        if e != epoch || switched {
+            epoch = e;
+            whole.clear();
+            eyes.values_mut().for_each(|e| e.last.clear());
+        }
+        eyes.retain(|k, _| t.screens.iter().any(|s| s.0 == k.0));
+        whole.retain(|k, _| t.screens.iter().any(|s| s.0 == *k));
+        let areas = GLASS_AREAS.lock().unwrap().clone();
+        let start = Instant::now();
+        let news = GLASS_STIR.load(SeqCst);
+        let dragged = GLASS_DRAG.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+        if std::mem::replace(&mut stirred, news) != news {
+            for e in eyes.values_mut() {
+                e.pace.wake();
+                e.due = e.due.min(start);
+            }
+        } else if dragged {
+            eyes.values_mut().for_each(|e| e.pace.wake());
+        }
+        let mut next = start + Duration::from_millis(250);
+        let mut out = vec![];
+        for (id, x, y, w, h) in t.screens {
+            if !t.live_apps {
+                // The desktop alone. Most pictures never move, and Wallpaper Engine gets its frames as long as it does.
+                let eye = eyes.entry((id, 0)).or_insert_with(|| Eye {
+                    area: (0, 0, w, h),
+                    caps: Default::default(),
+                    last: vec![],
+                    spare: vec![],
+                    pace: Pace::new(Duration::from_millis(33), Duration::from_millis(1000)),
+                    rush: Rush::default(),
+                    due: start,
+                    roomy: None,
+                });
+                if eye.due <= start {
+                    let mut news = false;
+                    if let Some(p) = os::wallpaper::capture_desktop(x, y, w, h) {
+                        // Only a part can be sent when the interface has the whole picture it belongs to.
+                        let full = (p.w, p.h) == (w as u32, h as u32);
+                        let part = full && whole.get(&id) == Some(&(w, h)) && eye.last.len() == p.bgra.len();
+                        let changed = if part { live::changed(&eye.last, &p.bgra, w as usize) } else { None };
+                        news = if part { changed.is_some() } else { eye.last != p.bgra };
+                        if news {
+                            eye.last.clone_from(&p.bgra);
+                            out.push(match changed {
+                                Some(n) => {
+                                    let p = Pixels { w: n.2 as u32, h: n.3 as u32, bgra: live::cut(&eye.last, w as usize, n) };
+                                    GlassPiece { screen: id, at: Some(n), p }
                                 }
-                            } else if let Some(c) = caps.get_mut(&id) {
-                                c.set_excluded(&exclude);
+                                None => {
+                                    if full {
+                                        whole.insert(id, (w, h));
+                                    }
+                                    GlassPiece { screen: id, at: None, p }
+                                }
+                            });
+                        }
+                    }
+                    eye.due = start + eye.pace.next(news);
+                }
+                next = next.min(eye.due);
+                continue;
+            }
+            if whole.get(&id) != Some(&(w, h)) {
+                eyes.iter_mut().filter(|e| e.0 .0 == id).for_each(|e| e.1.last.clear());
+                // What is not behind glass is never seen, so the desktop will do. A magnifier would have it all, but Windows
+                // keeps the memory for a whole screen each time, also when the magnifier is long gone.
+                let p = os::wallpaper::capture_desktop(x, y, w, h);
+                let Some(p) = p.filter(|p| (p.w, p.h) == (w as u32, h as u32)) else { continue };
+                out.push(GlassPiece { screen: id, at: None, p });
+                whole.insert(id, (w, h));
+            }
+            let places = areas.iter().find(|a| a.0 == id).map_or([None; 2], |a| a.1);
+            for (slot, place) in places.into_iter().enumerate() {
+                let Some(area) = place.filter(|a| a.0 + a.2 <= w && a.1 + a.3 <= h) else {
+                    if let Some(e) = eyes.get_mut(&(id, slot)) {
+                        if !e.last.is_empty() {
+                            used = Some(start);
+                        }
+                        (e.last, e.spare, e.due) = (vec![], vec![], start);
+                        e.caps.all.truncate(1);
+                    }
+                    if slot == 1 {
+                        // The first look of a magnifier takes long, and a panel should not have to wait for it.
+                        let soon = used.max(*GLASS_SOON.lock().unwrap()).is_some_and(|t| start.saturating_duration_since(t) < PANEL_LINGER);
+                        let ready = eyes.contains_key(&(id, 1));
+                        if soon && !ready {
+                            let caps = Magnifiers::new(&t.exclude);
+                            for c in &caps.all {
+                                c.capture_into(x, y, &mut vec![]);
                             }
-                            let mut bgra = GLASS_POOL.lock().unwrap().pop().unwrap_or_default();
-                            if caps.get(&id).is_some_and(|c| c.capture_into(x, y, &mut bgra)) {
-                                Some(Pixels { w: w as u32, h: h as u32, bgra })
-                            } else {
-                                recycle_glass_buf(bgra);
-                                os::wallpaper::capture_desktop(x, y, w, h)
-                            }
+                            eyes.insert((id, 1), Eye { area: (0, 0, w, h), caps, last: vec![], spare: vec![], pace: Pace::new(MOVING, MOVING), rush: Rush::default(), due: start, roomy: None });
+                        } else if !soon && ready {
+                            eyes.remove(&(id, 1));
+                        }
+                    }
+                    continue;
+                };
+                // Long enough to cost next to nothing, short enough that nobody sees the glass start late.
+                // The bar is always there, and is told when windows move. A panel lies over things that change by themselves.
+                let pace = Pace::new(MOVING, Duration::from_millis(if slot == 0 { 100 } else { 40 }));
+                let eye = eyes.entry((id, slot)).or_insert_with(|| Eye { area, caps: Default::default(), last: vec![], spare: vec![], pace, rush: Rush::default(), due: start, roomy: None });
+                let smaller = eye.area != area && live::holds(eye.area, area);
+                let since = *eye.roomy.get_or_insert(start);
+                if !smaller {
+                    eye.roomy = None;
+                }
+                if eye.area != area && (!smaller || eye.last.is_empty() || start - since > Duration::from_millis(400)) {
+                    (eye.area, eye.pace, eye.due, eye.roomy) = (area, pace, start, None);
+                    eye.last.clear();
+                }
+                let area = eye.area;
+                if eye.due <= start {
+                    let (ax, ay, aw, ah) = area;
+                    if eye.caps.all.is_empty() {
+                        eye.caps = Magnifiers::new(&t.exclude);
+                    }
+                    let (mut news, mut again) = (None, false);
+                    if let Some(c) = eye.caps.next(slot == 0 && eye.rush.fast(began.elapsed()), &t.exclude) {
+                        c.resize(aw, ah);
+                        c.set_excluded(&t.exclude);
+                        if c.capture_into(x + ax, y + ay, &mut eye.spare) {
+                            news = if eye.last.len() == eye.spare.len() { live::changed(&eye.last, &eye.spare, aw as usize) } else { Some((0, 0, aw, ah)) };
+                            std::mem::swap(&mut eye.last, &mut eye.spare);
                         } else {
-                            os::wallpaper::capture_desktop(x, y, w, h)
-                        }?;
-                        Some((id, p))
-                    })
-                    .collect::<Vec<_>>();
-                if !frames.is_empty() {
-                    GLASS_PENDING.store(true, SeqCst);
-                    link.send(Msg::GlassFrame(frames));
+                            again = c.in_doubt();
+                        }
+                    }
+                    if let Some(n) = news {
+                        let p = Pixels { w: n.2 as u32, h: n.3 as u32, bgra: live::cut(&eye.last, aw as usize, n) };
+                        out.push(GlassPiece { screen: id, at: Some((ax + n.0, ay + n.1, n.2, n.3)), p });
+                    }
+                    if news.is_some() {
+                        eye.rush.changed(began.elapsed());
+                    }
+                    eye.due = if again { start } else { start + eye.pace.next(news.is_some()) };
+                }
+                next = next.min(eye.due);
+            }
+        }
+        GLASS_READY.store(eyes.keys().any(|k| k.1 == 1), SeqCst);
+        let seen_open = eyes.iter().any(|(k, e)| k.1 == 1 && !e.last.is_empty());
+        if !out.is_empty() {
+            GLASS_PENDING.store(true, SeqCst);
+            link.send(Msg::GlassFrame(out));
+        }
+        if seen_open {
+            // Unless what is open has changed in the meantime.
+            let now = GLASS_AREAS.lock().unwrap();
+            if *now == areas {
+                GLASS_FRESH.store(true, SeqCst);
+            }
+        }
+        let wait = next.saturating_duration_since(Instant::now());
+        let fast = wait < Duration::from_millis(20);
+        if fast != exact {
+            unsafe {
+                if fast {
+                    timeBeginPeriod(1);
+                } else {
+                    timeEndPeriod(1);
                 }
             }
-            let elapsed = start.elapsed();
-            if elapsed < budget {
-                std::thread::sleep(budget - elapsed);
-            }
+            exact = fast;
         }
-        drop(caps);
-        trim_glass_pool();
+        if !wait.is_zero() {
+            std::thread::park_timeout(wait);
+        } else if start.elapsed() > Duration::from_millis(3) {
+            // A look takes until the next frame by itself.
+        } else if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
+            std::thread::sleep(Duration::from_millis(7));
+        }
+    }
+    *GLASS_WHOLE.lock().unwrap() = (epoch, whole.into_iter().collect());
+    if exact {
         unsafe {
             timeEndPeriod(1);
         }
-        GLASS_RUNNING.store(false, SeqCst);
-    });
+    }
 }
 
 /// Let the user choose a picture for an app.

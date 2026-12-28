@@ -243,7 +243,7 @@ The film and the banner above are code too: see [`film`](film).
 |---|---|---|
 | **Appearance modes** | Classic frosted blur | **Blur** (live `0–24` blur slider, `0` disables blur) + hardware-accelerated **D3D11 HLSL Liquid Glass** (lazily created, GPU warning popup, collapsible options, `games.blur_in_fullscreen` auto-fallback & memory prune) |
 | **Liquid Glass optics** | — | Snell's-law **Refraction**, **Depth**, neutral-balanced **Dispersion** (adapted from `SaMaili/liquid-glass-renderer`), linear zero-tint **Frost**, **Light angle/intensity**, **Splay**, **Border** (default `0`), configured cleanly via `GlassOptions` |
-| **Capture & visibility** | — | `Glass + Live` uses the **Windows Magnification API** (`MW_FILTERMODE_EXCLUDE`) with recycled buffer pool (cap `2`) so Smooth stays visible in screenshots |
+| **Capture & visibility** | — | `Glass + Live` uses region-based **Windows Magnification API** (`MW_FILTERMODE_EXCLUDE`) capture, dirty-rect D3D11 patching, adaptive pacing, and magnifier reuse (adapted from **[RuslanAdyghe/smooth-light](https://github.com/RuslanAdyghe/smooth-light)**) — cutting GPU usage **24×** (`19.55% → 0.81%`) and CPU **10×** (`33.08% → 3.32%` of one core) while keeping Smooth visible in screenshots; see [PERFORMANCE.md](PERFORMANCE.md) |
 | **Shadow & branding** | Fixed shadow, built-in 4-drop mark | Toggle backdrop shadow, adjust **Shadow radius** (`0–64`) and **Shadow opacity** (`0.0–1.0`); upload a **Custom Smooth logo** (`look.logo`) for Start, Welcome, and Settings |
 | **App press animations** | Single default animation | Choose **Bubbly**, **macOS**, or **Windows** press animation style (`look.press`) |
 | **Local Spotify integration** | Generic SMTC controls | Spotify detection, **Prefer Spotify** toggle (`home.prefer_spotify`), Spotify green fallback accent, **Shuffle** & **Repeat** (`Off` / `All` / `One`), synced LRCLIB lyrics (`home.lyrics`, off by default) |
@@ -269,6 +269,7 @@ The film and the banner above are code too: see [`film`](film).
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Liquid Glass refraction and dispersion shader model adapted from **[SaMaili/liquid-glass-renderer](https://github.com/SaMaili/liquid-glass-renderer)**.
+Live Liquid Glass performance improvements (region-based capture, dirty-rect GPU patching, adaptive pacing, and magnifier reuse) adapted from **[smooth-light](https://github.com/RuslanAdyghe/smooth-light)** by **[RuslanAdyghe](https://github.com/RuslanAdyghe)**.
 Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0. Synced lyrics (when enabled) by [LRCLIB](https://lrclib.net).
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.

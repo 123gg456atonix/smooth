@@ -56,11 +56,25 @@ pub fn current(x: i32, y: i32) -> Picture {
     read().unwrap_or(Picture::Colour(20, 22, 30))
 }
 
+/// A number that tells two pictures apart, from one in a hundred of their pixels.
+fn glance(bgra: &[u8]) -> u64 {
+    bgra.as_chunks::<4>().0.iter().step_by(101).fold(bgra.len() as u64, |n, p| (n ^ u32::from_le_bytes(*p) as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// So many black pictures are not believed after a change of size. Then it is really dark there.
+const DOUBT: u32 = 2;
+
 /// Captures the live screen (including open apps, browsers, videos, and Wallpaper Engine)
 /// through the Windows Magnification API using `MW_FILTERMODE_EXCLUDE` so Smooth's own
 /// overlay windows are omitted from Smooth's capture *without* setting `WDA_EXCLUDEFROMCAPTURE`.
 /// That keeps Smooth completely visible in screenshots (`Win+Shift+S`, PrintScreen, OBS, etc.).
 pub struct MagCapture {
+    /// The first picture of a new size is often black, whatever there is to see, and the first of another place
+    /// still shows the one before.
+    doubt: std::cell::Cell<u32>,
+    /// Where it looked last, and a few of the pixels it saw there.
+    place: std::cell::Cell<(i32, i32)>,
+    seen: std::cell::Cell<u64>,
     w: i32,
     h: i32,
     host: windows::Win32::Foundation::HWND,
@@ -222,7 +236,7 @@ impl MagCapture {
                 }
                 return None;
             }
-            let mut cap = Self { w, h, host, mag, exclude: Vec::new() };
+            let mut cap = Self { w, h, host, mag, exclude: Vec::new(), doubt: std::cell::Cell::new(DOUBT), place: Default::default(), seen: Default::default() };
             cap.set_excluded(exclude);
             Some(cap)
         }
@@ -259,14 +273,62 @@ impl MagCapture {
         MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
         MAG_WANT.set((self.w, self.h));
         MAG_GOT.set(false);
+        if self.place.replace((x, y)) != (x, y) {
+            self.doubt.set(DOUBT);
+        }
         let src = RECT { left: x, top: y, right: x + self.w, bottom: y + self.h };
         let ok = unsafe { MagSetWindowSource(self.mag, src).as_bool() } && MAG_GOT.get();
         MAG_BUF.with_borrow_mut(|buf| std::mem::swap(buf, bgra));
-        ok
+        if !ok {
+            return false;
+        }
+        let seen = glance(bgra);
+        if self.doubt.get() > 0 {
+            if seen == self.seen.get() || bgra.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]) {
+                self.doubt.set(self.doubt.get() - 1);
+                return false;
+            }
+            self.doubt.set(0);
+        }
+        self.seen.set(seen);
+        true
+    }
+
+    /// The last picture was not believed, and the next may be good.
+    pub fn in_doubt(&self) -> bool {
+        self.doubt.get() > 0
     }
 
     pub fn dims(&self) -> (i32, i32) {
         (self.w, self.h)
+    }
+
+    /// Look at a part of another size from now on. Windows keeps a good deal of memory for every magnifier
+    /// there ever was, so one that changes its size is better than a new one.
+    pub fn resize(&mut self, w: i32, h: i32) {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        if (self.w, self.h) == (w, h) || w <= 0 || h <= 0 {
+            return;
+        }
+        (self.w, self.h) = (w, h);
+        self.doubt.set(DOUBT);
+        unsafe {
+            for win in [self.host, self.mag] {
+                let _ = SetWindowPos(win, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            }
+        }
+    }
+
+    /// Its windows get messages like all others, and somebody has to take them.
+    pub fn listen() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let mut m = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
     }
 }
 

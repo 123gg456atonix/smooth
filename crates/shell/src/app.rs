@@ -83,6 +83,8 @@ pub enum Tick {
     Save,
     Restyle,
     Wallpaper,
+    /// Is the glass of the bar ready to come back?
+    BarReady,
     Glass,
     Display,
     Trim,
@@ -457,6 +459,16 @@ impl App {
             self.refresh(dirty);
         }
         let now = Instant::now();
+        if self.live_glass() {
+            let opened = jobs::set_glass_areas(self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, now))).collect());
+            if opened {
+                // Nothing of it is on the screen before the next message, so it can start with the right picture.
+                jobs::await_glass();
+                while let Ok(m) = self.rx.try_recv() {
+                    self.message(m);
+                }
+            }
+        }
         let mut next = None::<Instant>;
         let mut failed = std::collections::HashSet::new();
         for s in &mut self.screens {
@@ -775,17 +787,25 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Wallpaper => self.wallpaper(),
+            Tick::BarReady => self.aside(),
             Tick::Glass => {
                 if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
                     let live = self.visible && !self.game;
                     let live_apps = self.st.cfg.look.glass == Glass::Live;
-                    let coords: Vec<_> = self.screens.iter().filter(|s| s.side != Side::Gone).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-                    let hz = self.screens.iter().map(|s| os::util::refresh_rate(Some(&s.m.name))).max().unwrap_or(60).max(60);
+                    let coords: Vec<_> = {
+                        let any = self.screens.iter().any(|s| s.side != Side::Gone || s.awaited.is_some());
+                        if any {
+                            self.screens.iter().filter(|s| s.side != Side::Gone || s.awaited.is_some()).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect()
+                        } else {
+                            vec![]
+                        }
+                    };
                     let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
-                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude, hz);
+                    jobs::set_glass_areas(self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, Instant::now()))).collect());
+                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude);
                     self.after(Tick::Glass, 500);
                 } else {
-                    jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
+                    jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
                 }
             }
             Tick::Display => self.rebuild(),
@@ -794,7 +814,7 @@ impl App {
                     self.thin_out();
                     if self.effective_material() != smooth_core::config::Material::Glass || self.game || !self.visible {
                         self.raw_walls.clear();
-                        jobs::trim_glass_pool();
+                        jobs::glass_from_scratch();
                         smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
                     }
                     self.gfx.trim();
@@ -1107,14 +1127,19 @@ impl App {
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
-            Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::List) => {
+                jobs::glass_stir();
+                self.after(Tick::Windows, 40);
+            }
             Msg::Windows(wins::Change::Foreground) => {
+                jobs::glass_stir();
                 self.tray_foreground(false);
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            Msg::Windows(wins::Change::Drag(on)) => jobs::glass_drag(on),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -1305,6 +1330,8 @@ impl App {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                // Pieces must not be put into these pictures: the next look has to bring whole screens again.
+                jobs::glass_from_scratch();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
                 let glass = !self.walls.is_empty() || !self.raw_walls.is_empty();
                 if accent != st.accent || glass {
@@ -1314,20 +1341,37 @@ impl App {
                 }
                 self.dirty |= topic::WALL;
             }
-            Msg::GlassFrame(frames) => {
+            Msg::GlassFrame(pieces) => {
                 jobs::glass_frame_done();
                 if self.effective_material() != smooth_core::config::Material::Glass || self.st.cfg.look.glass == Glass::Solid {
                     return;
                 }
-                for (id, p) in frames {
-                    let bmp = Bitmap::new(p.w, p.h, p.bgra);
-                    if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) {
-                        s.update_glass(&bmp);
+                for piece in pieces {
+                    let (id, at, p) = (piece.screen, piece.at, piece.p);
+                    let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id) else { continue };
+                    let Some(at) = at else {
+                        let bmp = Bitmap::new(p.w, p.h, p.bgra);
+                        s.update_glass(&bmp, None);
+                        self.raw_walls.insert(id, bmp);
+                        continue;
+                    };
+                    let Some(wall) = self.raw_walls.get(&id).filter(|b| (b.w as i32, b.h as i32) == (s.m.w, s.m.h)).cloned() else { continue };
+                    if s.awaited.is_some_and(|a| !a.1) && s.glass_areas(&self.st, Instant::now())[0].is_some_and(|a| smooth_core::live::holds(at, a)) {
+                        s.awaited = s.awaited.map(|a| (a.0, true));
                     }
-                    if let Some(old) = self.raw_walls.insert(id, bmp) {
-                        if let Ok(old) = std::rc::Rc::try_unwrap(old) {
-                            jobs::recycle_glass_buf(old.bgra);
+                    if smooth_compose::liquid_gpu::LiquidGpu::patch(&wall, at, &p.bgra) {
+                        s.update_glass(&wall, Some(at));
+                    } else {
+                        // Without a graphics card the glass reads the picture itself.
+                        let mut all = wall.bgra.clone();
+                        let (w, n) = (wall.w as usize, at.2 as usize * 4);
+                        for (r, line) in p.bgra.chunks_exact(n).enumerate() {
+                            let to = ((at.1 as usize + r) * w + at.0 as usize) * 4;
+                            all[to..to + n].copy_from_slice(line);
                         }
+                        let bmp = Bitmap::new(wall.w, wall.h, all);
+                        s.update_glass(&bmp, None);
+                        self.raw_walls.insert(id, bmp);
                     }
                 }
             }
@@ -1405,13 +1449,26 @@ impl App {
     }
     fn prune_glass_and_ram(&mut self) {
         self.cancel(Tick::Glass);
-        jobs::set_glass_target(&self.link, false, false, vec![], vec![], 60);
+        jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
         self.raw_walls.clear();
-        jobs::trim_glass_pool();
+        jobs::glass_from_scratch();
         smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
         self.thin_out();
         self.gfx.trim();
         util::give_back();
+    }
+    fn live_glass(&self) -> bool {
+        self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live
+    }
+    /// The bar is about to come back. Nobody has looked behind it since it left, so have that done now.
+    pub fn expect_bar(&mut self, monitor: isize) {
+        if !self.live_glass() {
+            return;
+        }
+        if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == monitor && s.awaited.is_none()) {
+            s.awaited = Some((Instant::now(), false));
+            self.after(Tick::Glass, 0);
+        }
     }
     fn sync_fullscreen_material(&mut self) {
         let want = self.st.cfg.games.blur_in_fullscreen && self.st.cfg.look.material == smooth_core::config::Material::Glass && (self.game || !self.covered.is_empty());
@@ -1763,6 +1820,21 @@ impl App {
                 news: pointed || shot || self.news(full),
             });
             if s.side != side {
+                let back = matches!((s.side, side), (Side::Gone | Side::Panel, Side::Here | Side::Pill) | (Side::Pill, Side::Here)) && self.live_glass();
+                if back {
+                    self.expect_bar(id);
+                    // A panel does not wait: it brings its own picture.
+                    let ready = self.screens[n].awaited.is_none_or(|(since, got)| got || since.elapsed() > Duration::from_millis(250));
+                    if !ready && panel.is_none() && !menu {
+                        self.after(Tick::BarReady, 12);
+                        continue;
+                    }
+                }
+                self.screens[n].awaited = None;
+                if let Some(wall) = self.raw_walls.get(&id).filter(|_| back).cloned() {
+                    // What is on its glass is from before it left.
+                    self.screens[n].update_glass(&wall, None);
+                }
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
@@ -2520,7 +2592,10 @@ impl App {
         audio::stop_listening();
         keys::stop();
         tray::stop();
+        jobs::stop_glass();
         self.screens.clear();
+        self.raw_walls.clear();
+        smooth_compose::liquid_gpu::LiquidGpu::close();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }

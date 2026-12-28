@@ -341,6 +341,10 @@ fn make_rt(dev: &ID3D11Device, w: u32, h: u32) -> Result<(ID3D11RenderTargetView
     Ok((rtv.ok_or_else(Error::empty)?, srv.ok_or_else(Error::empty)?))
 }
 
+thread_local! {
+    static INSTANCE: RefCell<Option<Option<Rc<RefCell<LiquidGpu>>>>> = const { RefCell::new(None) };
+}
+
 impl LiquidGpu {
     fn new() -> Result<Self> {
         unsafe {
@@ -396,10 +400,13 @@ impl LiquidGpu {
         }
     }
 
+    /// Let go of the graphics card for good. Left to the end of the thread, this happens when Windows is already
+    /// taking the program apart, and brings it down.
+    pub fn close() {
+        INSTANCE.with(|cell| drop(cell.replace(Some(None))));
+    }
+
     pub fn shared() -> Option<Rc<RefCell<Self>>> {
-        thread_local! {
-            static INSTANCE: RefCell<Option<Option<Rc<RefCell<LiquidGpu>>>>> = const { RefCell::new(None) };
-        }
         INSTANCE.with(|cell| {
             let mut slot = cell.borrow_mut();
             if slot.is_none() {
@@ -422,8 +429,36 @@ impl LiquidGpu {
         }
     }
 
-    fn ensure_screen(&mut self, wall: &Rc<Bitmap>, frost_val: f32, scale: f32) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
-        let key = (wall.w as usize) << 16 | wall.h as usize;
+    /// Replace a part of a picture on the graphics card, and only there. False if there is none to do it.
+    pub fn patch(wall: &Rc<Bitmap>, (x, y, w, h): (i32, i32, i32, i32), bgra: &[u8]) -> bool {
+        let Some(gpu) = Self::shared() else { return false };
+        let inside = x >= 0 && y >= 0 && w > 0 && h > 0 && (x + w) as u32 <= wall.w && (y + h) as u32 <= wall.h;
+        if !inside || bgra.len() != w as usize * h as usize * 4 {
+            return false;
+        }
+        let mut g = gpu.borrow_mut();
+        let Ok(key) = g.ensure_sharp(wall) else { return false };
+        let to = D3D11_BOX { left: x as u32, top: y as u32, front: 0, right: (x + w) as u32, bottom: (y + h) as u32, back: 1 };
+        let g = &mut *g;
+        let Some(entry) = g.screens.get_mut(&key) else { return false };
+        unsafe { g.ctx.UpdateSubresource(&entry.sharp_tex, 0, Some(&to), bgra.as_ptr() as _, w as u32 * 4, 0) };
+        entry.last_frost_q = -1;
+        true
+    }
+
+    /// The picture on the graphics card. Every one has its own, since parts of it may have been replaced there.
+    fn ensure_sharp(&mut self, wall: &Rc<Bitmap>) -> Result<usize> {
+        let key = Rc::as_ptr(wall) as usize;
+        let gone = |s: &ScreenTex| s.last_wall.as_ref().is_none_or(|w| w.strong_count() == 0);
+        if !self.screens.contains_key(&key) {
+            // Take over from a picture nobody needs any more.
+            let old = self.screens.iter().find(|(_, s)| gone(s) && (s.w, s.h) == (wall.w, wall.h)).map(|(k, _)| *k);
+            let old = old.and_then(|k| self.screens.remove(&k));
+            self.screens.retain(|_, s| !gone(s));
+            if let Some(s) = old {
+                self.screens.insert(key, s);
+            }
+        }
         let need_new = self.screens.get(&key).is_none_or(|s| s.w != wall.w || s.h != wall.h);
         if need_new {
             let desc = D3D11_TEXTURE2D_DESC {
@@ -458,6 +493,12 @@ impl LiquidGpu {
             entry.last_wall = Some(Rc::downgrade(wall));
             entry.last_frost_q = -1;
         }
+        Ok(key)
+    }
+
+    fn ensure_screen(&mut self, wall: &Rc<Bitmap>, frost_val: f32, scale: f32) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
+        let key = self.ensure_sharp(wall)?;
+        let entry = self.screens.get_mut(&key).unwrap();
 
         if frost_val <= 0.05 {
             // Free Gaussian blur render targets immediately when frost is turned off.
@@ -561,10 +602,17 @@ impl GpuLens {
         }
     }
 
+    /// `goal` is the size the glass will have when it stands still. The picture gets that size at once and is
+    /// scaled until then: a new size for every step of the way makes it flicker.
     #[allow(clippy::too_many_arguments)]
-    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, liq: &Liquid, scale: f32, dark: bool, bevel_only: bool) -> Result<()> {
-        let rw = (shape.rect.w.round() as u32).clamp(4, 3840);
-        let rh = (shape.rect.h.round() as u32).clamp(4, 2160);
+    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, goal: (f32, f32), still: bool, liq: &Liquid, scale: f32, dark: bool, bevel_only: bool) -> Result<()> {
+        let pixels = |w: f32, h: f32| ((w.round() as u32).clamp(4, 3840), (h.round() as u32).clamp(4, 2160));
+        let (now, goal) = (pixels(shape.rect.w, shape.rect.h), pixels(goal.0, goal.1));
+        // Only when it stands still. A new size while it still creeps the last pixel can be seen.
+        let there = now == goal && still;
+        // On the way it never gets smaller, or it would be coarse while it closes.
+        let (rw, rh) = if there { goal } else { (goal.0.max(self.size.0), goal.1.max(self.size.1)) };
+        let (sw, sh) = if there { (rw as f32, rh as f32) } else { (shape.rect.w, shape.rect.h) };
         let mut g = self.gpu.borrow_mut();
         unsafe {
             if self.size != (rw, rh) {
@@ -581,7 +629,7 @@ impl GpuLens {
             let has_frost = liq.frost > 0.05;
             let (blur_srv, sharp_srv) = g.ensure_screen(wall, liq.frost, scale)?;
 
-            let min_half = (rw as f32 * 0.5).min(rh as f32 * 0.5).max(1.0);
+            let min_half = (sw * 0.5).min(sh * 0.5).max(1.0);
             let corner = shape.radius.min(min_half).max(1.0);
             let depth_px = (liq.depth * scale).clamp(3.0, min_half);
             let refr_amp = (liq.refraction / 100.0) * depth_px * 1.45;
@@ -591,7 +639,7 @@ impl GpuLens {
 
             let cb = GlassCb {
                 rect_pos: [shape.rect.x, shape.rect.y],
-                rect_size: [rw as f32, rh as f32],
+                rect_size: [sw, sh],
                 overlay_size: [overlay.0.max(1.0), overlay.1.max(1.0)],
                 corner,
                 depth_px,
