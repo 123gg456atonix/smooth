@@ -10,6 +10,8 @@ Smooth Light is an unofficial, modified edition. Nearly all of it was made by ot
   ([proposal 865](https://github.com/fursonek/smooth/pull/865)).
 - **[avram-florin](https://github.com/avram-florin)**: reading notifications without asking Windows to rewrite its list
   ([proposal 779](https://github.com/fursonek/smooth/pull/779)).
+- **[Darkmuzishn0001](https://github.com/Darkmuzishn0001)**: the drawn animations of the islands and panels, sliding content, app icons that grow with
+  their island, the search at the bottom of Start and islands per screen ([motion-1](https://github.com/Darkmuzishn0001/smooth/releases/tag/motion-1)).
 - **[Tanuj-Sood](https://github.com/Tanuj-Sood)**: lyrics, mouse battery, custom widgets and unit conversions
   ([proposal 11](https://github.com/fursonek/smooth/pull/11)), which came with the fork.
 - **[SinghZoren](https://github.com/SinghZoren)**: provider logos and the ring view for AI limits

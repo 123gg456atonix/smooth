@@ -36,6 +36,8 @@ pub enum Event {
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
     Look,
+    /// One is about to come, and somebody waits for it.
+    Expect,
     Remove(u32),
     Clear,
     /// The end of it. Without this it goes on, even when nobody can ask for anything any more.
@@ -153,10 +155,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         // The ones the user removed or cleared, kept out until Windows stops listing them.
         let mut gone: HashSet<u32> = HashSet::new();
         let (mut looks, mut before) = (Looks::default(), Instant::now());
+        let mut hurry: Option<Instant> = None;
         loop {
             // The change event only works for packaged apps, so see whether something was written. Now and then look
             // anyway: some run out.
-            match rx.recv_timeout(TURN) {
+            match rx.recv_timeout(if hurry.is_some_and(|t| t > Instant::now()) { Duration::from_millis(80) } else { TURN }) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
@@ -168,6 +171,10 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     looks.again();
                 }
                 Ok(Cmd::Look) => looks.again(),
+                Ok(Cmd::Expect) => {
+                    hurry = Some(Instant::now() + Duration::from_secs(3));
+                    looks.again();
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(Cmd::Stop) | Err(_) => break,
             }
