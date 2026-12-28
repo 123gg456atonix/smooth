@@ -1,7 +1,7 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, sunk, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views::{self, topic};
 use smooth_compose::glass::{fade, go, scale, zoom, Slide};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
@@ -249,6 +249,8 @@ pub struct Page {
     /// Stands in for all of it on the way out.
     picture: Option<ContainerVisual>,
     chrome: Layer,
+    /// Under the chrome: see `Out::hollow`.
+    hollow: Option<Layer>,
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
@@ -293,6 +295,7 @@ impl Page {
             still: None,
             picture: None,
             chrome,
+            hollow: None,
             size: Rect::default(),
             body: None,
             hover: None,
@@ -349,6 +352,7 @@ impl Page {
             out = ui.out;
         })?;
         self.out = out;
+        self.hollow(cx, glass)?;
         self.parts(cx)?;
         self.sprites(cx)?;
         self.stay(cx, glass, w, at)?;
@@ -404,6 +408,25 @@ impl Page {
         self.out.edits.extend(s.out.edits.iter().cloned());
         self.out.caret = self.out.caret.or(s.out.caret);
         Ok(())
+    }
+
+    /// A shade of its own colour would lie in a small island like a block, so it goes while the glass shrinks.
+    fn hollow(&mut self, cx: &Cx, glass: &Glass) -> Result<()> {
+        let Some((r, q)) = self.out.hollow else {
+            if let Some(l) = self.hollow.take() {
+                self.drop_part(&l.visual);
+            }
+            return Ok(());
+        };
+        if self.hollow.is_none() {
+            let l = cx.gfx.layer()?;
+            self.root.Children()?.InsertAtBottom(&l.visual)?;
+            self.hollow = Some(l);
+        }
+        let (l, at) = (self.hollow.as_ref().unwrap(), px(r, cx.scale));
+        l.paint(r.w, r.h, cx.scale, |p| sunk(p, &cx.st.pal, p.area(), q))?;
+        l.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
+        glass.show_from(&l.visual, at.h * 3.0, at.h * 7.0)
     }
 
     fn parts(&mut self, cx: &Cx) -> Result<()> {

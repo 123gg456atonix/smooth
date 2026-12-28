@@ -365,6 +365,12 @@ impl Glass {
         v.StartAnimation(h!("Offset"), &x)
     }
 
+    /// Have something show only while the glass is large: not at all up to a height of `from`, and wholly from `to` on.
+    pub fn show_from(&self, v: &impl Interface, from: f32, to: f32) -> Result<()> {
+        let x = self.expr(&HSTRING::from(format!("Clamp((g.h - {from}) / {}, 0, 1)", to - from)))?;
+        v.cast::<Visual>()?.StartAnimation(h!("Opacity"), &x)
+    }
+
     /// Make room for what the lens magnifies: so much higher, away from the edge it rests on, and rounder.
     pub fn swell(&self, lens: &Lens, by: (f32, f32)) -> Result<()> {
         if self.swells.replace(by) == by {
