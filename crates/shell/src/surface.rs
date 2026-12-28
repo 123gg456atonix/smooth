@@ -259,8 +259,6 @@ pub struct Page {
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
-    /// The highlight slides from one place to the next. On the bar it simply is where the pointer is.
-    glides: bool,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -307,7 +305,6 @@ impl Page {
             size: Rect::default(),
             body: None,
             hover: None,
-            glides: true,
             ring: None,
             focus: None,
             caret: None,
@@ -340,7 +337,6 @@ impl Page {
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
-        self.glides = !matches!(w, What::Island(_)) && self.part != Some(Still::Row);
         if (p.w, p.h) != (self.size.w, self.size.h) {
             self.size = p;
             self.tie(glass)?;
@@ -779,14 +775,8 @@ impl Page {
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.hug.unwrap_or(s.r), s.glow?))));
         let hug = p.and_then(|p| self.spot(p)?.hug).filter(|_| cx.st.cfg.bar.magnify && !cx.motion.reduced);
-        let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
-        // Within a list the highlight slides, across the page it does not.
-        let glides = self.glides;
-        let near = |f: &Frame, r: Rect| {
-            spring.filter(|_| {
-                glides && f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
-            })
-        };
+        // It is simply where the pointer is, on everything there is. Nothing slides after it.
+        let time = cx.motion.content_in().mul_f32(0.6);
         let mut done = [false; 2];
         match glow {
             Some((Place::Chrome(_), r, q)) => {
@@ -800,13 +790,13 @@ impl Page {
                 }
                 let f = self.hover.as_ref().unwrap();
                 let r = px(r, k);
-                f.go(r, q * k, near(f, r), time)?;
+                f.go(r, q * k, None, time)?;
                 done[0] = true;
             }
             Some((Place::Body(_), r, q)) => {
                 if let Some(b) = &self.body {
                     let r = px(r, k);
-                    b.hover.go(r, q * k, near(&b.hover, r), time)?;
+                    b.hover.go(r, q * k, None, time)?;
                     done[1] = true;
                 }
             }
