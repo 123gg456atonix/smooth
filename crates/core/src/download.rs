@@ -227,6 +227,28 @@ mod tests {
 ";
 
     #[test]
+    fn a_download_that_is_called_off_is_not_paused() {
+        let mut log = Log::default();
+        for l in [
+            "AppID 7 update started : download 0/15800851152, store 0/0, reuse 0/0, delta 0/0, stage 0/18136647237 ",
+            "AppID 7 state changed : Update Required,Update Queued,Update Running,Update Started,",
+        ] {
+            log.line(l);
+        }
+        assert!(log.running && !log.paused);
+        for l in [
+            "AppID 7 update canceled : Uninstall (Canceled)",
+            "AppID 7 state changed : Update Required,Update Queued,Update Running,",
+            "AppID 7 state changed : Update Required,Update Queued, (Canceled)",
+            "AppID 7 state changed : Update Required,Update Paused,",
+            "AppID 7 state changed : Update Required,Uninstalling,",
+            "AppID 7 state changed : Uninstalled,",
+        ] {
+            log.line(l);
+            assert!(!log.running && !log.paused, "{l}");
+        }
+    }
+    #[test]
     fn the_log_tells_what_is_running() {
         let l = log(START);
         assert_eq!((l.app, l.running, l.had, l.total), (10, true, 0, 15_800_851_152));

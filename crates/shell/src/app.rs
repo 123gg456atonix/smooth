@@ -1352,6 +1352,10 @@ impl App {
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
+                // A cover that was looked at again is mostly the same, and then there is nothing to draw.
+                if crate::icons::of_game(&k) && st.icons.borrow().get(&k).is_some_and(|b| b.as_ref().map(|b| &b.bgra) == p.as_ref().map(|p| &p.bgra)) {
+                    return;
+                }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
@@ -1379,6 +1383,7 @@ impl App {
                     self.dirty |= topic::STEAM;
                     self.see_games();
                 }
+                self.fetch_covers(false);
             }
             // During a download there are many of these, and one look a second is enough.
             Msg::SteamChanged => {
@@ -1885,6 +1890,11 @@ impl App {
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
+        let fine = self.screens.iter().map(|s| (s.scale * 100.0).round() as i32).max().unwrap_or(100);
+        if crate::icons::FINE.swap(fine, Relaxed) != fine {
+            self.st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k));
+        }
+        self.fetch_covers(false);
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
         let _ = self.to.light.send(power::Cmd::Refresh);
@@ -2044,6 +2054,25 @@ impl App {
     }
 
     /// Which games are being played now.
+    /// The covers that the Steam panel opens with, on the screen that shows most of them.
+    pub fn first_covers(&self) -> Vec<String> {
+        if !self.st.cfg.bar.order.contains(&Island::Steam) {
+            return vec![];
+        }
+        self.screens.iter().map(|s| crate::views::steam::first(&self.st, s.ctx)).max_by_key(|v| v.len()).unwrap_or_default()
+    }
+    /// Have them there before anybody opens it. With `again` also those that are, as Steam or the user may have changed them.
+    fn fetch_covers(&mut self, again: bool) {
+        for k in self.first_covers() {
+            let there = self.st.icons.borrow().contains_key(&k);
+            if !there {
+                self.st.icons.borrow_mut().insert(k.clone(), None);
+            }
+            if !there || again {
+                self.to.loader.load(k, None);
+            }
+        }
+    }
     fn see_games(&mut self) {
         let exes: Vec<&str> = self.st.wins.iter().map(|w| w.exe.as_str()).collect();
         let playing = self.st.steam.playing(&exes);
@@ -2453,6 +2482,7 @@ impl App {
             What::Widget(Island::Steam) => {
                 // Steam may have fetched a cover since it was looked for.
                 self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !crate::icons::of_game(k));
+                self.fetch_covers(true);
                 self.after(Tick::Steam, 0);
             }
             What::Widget(Island::ScreenTime) => {

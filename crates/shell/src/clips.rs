@@ -129,7 +129,8 @@ impl App {
         let open = matches!(self.panel(), Some(What::Clips | What::Shot));
         let mut icons = self.st.icons.borrow_mut();
         if self.panel() != Some(&What::Widget(smooth_core::config::Island::Steam)) {
-            icons.retain(|k, _| !crate::icons::of_game(k));
+            let first = self.first_covers();
+            icons.retain(|k, _| !crate::icons::of_game(k) || first.contains(k));
         }
         let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
         if !open && n > 0 || n > LARGE {

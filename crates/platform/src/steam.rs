@@ -58,6 +58,11 @@ fn running() -> Vec<String> {
     v.dedup();
     v
 }
+/// Whether there is anything of a download: its folder, or the lists of what has arrived.
+fn begun(downloading: &Path, id: &str) -> bool {
+    let list = format!("state_{id}_");
+    downloading.join(id).is_dir() || entries(downloading).any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&list)))
+}
 fn read(root: &Path, libs: &[PathBuf], account: u32) -> Library {
     let exe = root.join("steam.exe");
     if !exe.is_file() {
@@ -71,6 +76,10 @@ fn read(root: &Path, libs: &[PathBuf], account: u32) -> Library {
             continue;
         }
         let Some(mut g) = std::fs::read_to_string(&f).ok().and_then(|t| steam::game(&t)) else { continue };
+        // Of an installation that was called off Steam leaves the manifest, and that still says it is paused.
+        if !g.installed && g.load.is_some_and(|l| l.step == steam::Step::Paused) && !begun(&f.with_file_name("downloading"), &g.id) {
+            continue;
+        }
         g.favourite = liked.contains(&g.id);
         // The manifest names the folder only; it must not lead anywhere else.
         let plain = Path::new(&g.dir).components().eq([Component::Normal(g.dir.as_ref())]);
@@ -137,6 +146,8 @@ pub fn watch(post: Post<()>) {
         let Some(root) = root() else { return };
         // Downloads and their progress are in the manifests, which Steam writes again as it goes.
         let mut sources: Vec<Source> = steam_libs().iter().filter_map(|l| Source::writes(&l.join("steamapps"))).take(16).collect();
+        // What is called off goes from here a while after its manifest was written.
+        sources.extend(steam_libs().iter().filter_map(|l| Source::dir(&l.join(r"steamapps\downloading"), false)).take(16));
         if let Some(u) = user(&root, signed_in()) {
             sources.extend([Source::writes(&u.join("config")), Source::writes(&cloud(&u))].into_iter().flatten());
         }
@@ -173,6 +184,18 @@ mod tests {
         assert_eq!(l.games.iter().map(|g| (g.id.as_str(), g.installed, g.favourite, g.load.map(|l| l.part))).collect::<Vec<_>>(), [("10", false, false, Some(0.4)), ("20", true, true, None)]);
         assert_eq!(l.status, Some(Status::Online));
         assert_eq!((l.games[0].dir.as_str(), l.games[1].dir.clone()), ("", root.join(r"steamapps\common\Twenty").to_string_lossy().into_owned()));
+        // One that is paused has its files; without them it was called off.
+        put(r"steamapps\appmanifest_40.acf", &manifest(40, 514));
+        let there = || read(&root, &libs, 5).games.iter().any(|g| g.id == "40");
+        assert!(!there());
+        put(r"steamapps\downloading\state_400_401.patch", "");
+        assert!(!there(), "that is another game");
+        put(r"steamapps\downloading\state_40_41.patch", "");
+        assert!(there());
+        std::fs::remove_file(root.join(r"steamapps\downloading\state_40_41.patch")).unwrap();
+        put(r"steamapps\downloading\40\a.bin", "");
+        assert!(there());
+        std::fs::remove_file(root.join(r"steamapps\appmanifest_40.acf")).unwrap();
         // Without Steam running the favourites are still known.
         let l = read(&root, &libs, 0);
         assert!(l.games[1].favourite && l.status == Some(Status::Offline));

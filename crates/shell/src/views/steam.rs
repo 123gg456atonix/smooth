@@ -90,6 +90,16 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     (cols as f32 * (TILE.0 + GAP) - GAP + PAD * 2.0, (PAD * 2.0 + HEAD + 10.0 + live + list).min(ctx.h - 90.0).min(860.0))
 }
 
+/// The pictures that are seen as soon as the panel opens, to have them before that.
+pub fn first(st: &State, ctx: Ctx) -> Vec<String> {
+    let all = games(st);
+    let cols = columns(all.len(), ctx);
+    let room = size(st, ctx).1 - PAD * 2.0 - HEAD - 10.0;
+    let rows = (room / (TILE.1 + GAP)).ceil().max(0.0) as usize;
+    let below = if list(st, &all, cols).1 < room { recent(st, &all, cols) } else { vec![] };
+    all.iter().take(rows * cols).map(|g| format!("{COVER}{}", g.id)).chain(below.iter().map(|g| format!("{BANNER}{}", g.id))).collect()
+}
+
 /// The status, if it is known and wanted.
 pub fn status(st: &State) -> Option<Status> {
     let chosen = st.steam_status.filter(|(_, was, until)| *was == st.steam.status && Instant::now() < *until).map(|c| c.0);
@@ -387,6 +397,17 @@ mod tests {
         st.steam.exe = "steam.exe".into();
         st.steam.games = (0..n).map(|i| Game { id: i.to_string(), name: format!("Game {i}"), installed: true, ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn only_the_covers_that_are_seen_first_are_kept_ready() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        assert!(first(&state(0), ctx).is_empty());
+        assert_eq!(first(&state(9), ctx).len(), 9);
+        let many = first(&state(500), ctx);
+        assert!(many.len() >= MANY * 3 && many.len() <= MANY * 5, "{}", many.len());
+        let mut st = state(9);
+        st.steam.games[3].played = st.now;
+        assert!(first(&st, ctx).contains(&format!("{BANNER}3")));
     }
     #[test]
     fn the_panel_fits_the_games_and_the_screen() {

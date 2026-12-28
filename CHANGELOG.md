@@ -28,11 +28,13 @@ those who use Smooth: what they will notice, in plain words.
 
 - Moving glass is drawn once for every frame of the monitor. Before, it could not keep up above 60 Hz.
 - The programs in the panels of the memory and the processor are there at once.
+- The covers in the Steam panel are there at once, and take less memory.
 - Liquid Glass looks clearer when you switch it on for the first time. Settings you already have stay.
 
 ### Fixed
 
 - Notifications could make Windows write to the disk without end. Based on work by avram-florin.
+- A Steam download that was called off stayed on the bar as paused.
 - Window previews flickered, most of all while a video was playing.
 - The colour picker flickered and could show the window underneath.
 - A hidden bar came back, and Alt+Tab began, with an old picture in the glass.

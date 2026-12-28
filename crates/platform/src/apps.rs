@@ -517,7 +517,7 @@ pub(crate) enum Source {
     Reg(HKEY, HANDLE, REG_NOTIFY_FILTER),
 }
 impl Source {
-    fn dir(path: &Path, subtree: bool) -> Option<Source> {
+    pub(crate) fn dir(path: &Path, subtree: bool) -> Option<Source> {
         Source::folder(path, subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
     }
     /// Also when a file right in the folder is written.
