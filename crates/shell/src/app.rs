@@ -963,6 +963,14 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
+            if let Some(menu) = &self.tray_menu {
+                if self.tray_in_panel() && menu.focus == MenuFocus::App && wins::pid(util::hwnd(h)) == menu.pid {
+                    // Re-check once Tick::Windows has updated `st.wins`: if the app closed its
+                    // menu and brought its main window forward, close Quick Settings so it never
+                    // blocks clicks on the app window underneath.
+                    self.after(Tick::TrayMenu, 120);
+                }
+            }
             for s in &self.screens {
                 // A tray app's own popup must be free to appear over Quick settings.
                 if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
@@ -2313,7 +2321,16 @@ impl App {
             tray_menu::Action::KeepWaiting => {}
             tray_menu::Action::TrackOwner => {
                 menu.focus = MenuFocus::App;
-                self.cancel(Tick::TrayMenu);
+                let pid = menu.pid;
+                let in_panel = self.tray_in_panel();
+                let menu_open = !in_panel || wins::menu_of(pid, |h| self.st.wins.iter().any(|w| w.hwnd == h));
+                if settled && in_panel && !menu_open {
+                    self.close(false);
+                } else if in_panel {
+                    self.after(Tick::TrayMenu, 250);
+                } else {
+                    self.cancel(Tick::TrayMenu);
+                }
             }
             tray_menu::Action::WaitForExit => self.later(Tick::TrayMenu, 120),
             tray_menu::Action::Clear => self.clear_tray_menu(),
