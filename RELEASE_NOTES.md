@@ -4,6 +4,17 @@ An unofficial edition of [Smooth](https://github.com/fursonek/smooth), the taskb
 [123gg456atonix's Liquid Glass fork](https://github.com/123gg456atonix/smooth/releases/tag/v0.6.0-fork.2) and keeps the glass live,
 at much less cost.
 
+**Made by many people:**
+
+- [fursonek and the Smooth contributors](https://github.com/fursonek/smooth): Smooth itself
+- [123gg456atonix](https://github.com/123gg456atonix): the Liquid Glass fork this is built on
+- [Darkmuzishn0001](https://github.com/Darkmuzishn0001): the new animations, the search at the bottom of Start, islands per screen
+- adame: the T3 Code chat
+- [ChamathSadaru](https://github.com/ChamathSadaru): notifications at the top of the screen
+- [avram-florin](https://github.com/avram-florin): the fix for notifications writing to the disk without end
+- [Tanuj-Sood](https://github.com/Tanuj-Sood): lyrics, mouse battery, custom widgets, unit conversion
+- [SinghZoren](https://github.com/SinghZoren): logos and rings for the AI limits
+
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
 
 To update, quit Smooth, put the new `smooth.exe` in place of the old one and start it. Your settings stay.
