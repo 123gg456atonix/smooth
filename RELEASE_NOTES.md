@@ -14,7 +14,7 @@ at much less cost.
 - **Notifications at the top of the screen**, in glass, with a countdown ring and stacking. By ChamathSadaru.
 - **Speeds in MB/s or Mbps**, for downloads and the network.
 - **Choose what stands beside the song**: the sound wave, the buttons, or the buttons with a progress bar.
-- **Drag the playback bar in the pill** to move through a song, or turn the mouse wheel on it for five seconds at a time.
+- **Drag the playback bar in the pill or in quick settings** to move through a song, or turn the mouse wheel on it for five seconds at a time.
 - **A music player in quick settings** (Win+A), with a button to switch between players. Off at first: *Home panel* → *Player in
   quick settings*.
 - **Lyrics keep the pill at one width**, which you can set.

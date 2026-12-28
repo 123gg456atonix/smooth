@@ -407,6 +407,10 @@ impl App {
     pub fn cancel(&mut self, t: Tick) {
         self.timers.retain(|x| x.0 != t);
     }
+    /// Whether an open panel tells how far the song is.
+    fn shows_song_time(&self) -> bool {
+        self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home || p.what == What::Quick(Quick::Main) && self.st.cfg.home.in_quick)
+    }
     pub fn waiting(&self, t: Tick) -> bool {
         self.timers.iter().any(|x| x.0 == t)
     }
@@ -563,13 +567,13 @@ impl App {
             self.cancel(Tick::Stats);
         }
         // The second hand: a running timer, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let watched = self.shows_song_time();
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if (home || bar && self.st.cfg.home.beside == Beside::Playback && self.st.pill() == Pill::Media) && playing {
+        } else if (watched || bar && self.st.cfg.home.beside == Beside::Playback && self.st.pill() == Pill::Media) && playing {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -613,8 +617,7 @@ impl App {
                 if lyrics_tick {
                     self.after(Tick::Second, 500);
                 }
-                self.dirty |=
-                    topic::TIMER | if lyrics_tick || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) || self.st.cfg.home.beside == Beside::Playback { topic::MEDIA } else { 0 };
+                self.dirty |= topic::TIMER | if lyrics_tick || self.shows_song_time() || self.st.cfg.home.beside == Beside::Playback { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {

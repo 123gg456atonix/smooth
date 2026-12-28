@@ -276,6 +276,8 @@ fn player(ui: &mut Ui, r: Rect, t: &smooth_platform::media::Track) {
         }
     }
     a.cut_left(11.0);
+    // How far the song is, below the words and the buttons.
+    let line = (t.duration > 0.0).then(|| a.cut_bottom(12.0));
     let toggle = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
     // From the right.
     let keys = [
@@ -292,12 +294,26 @@ fn player(ui: &mut Ui, r: Rect, t: &smooth_platform::media::Track) {
     }
     a.cut_right(8.0);
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
-    ui.text(&t.title, rect(a.x, a.y + 6.0, a.w, 20.0), 13.5, 600, c.text);
-    ui.text(artist, rect(a.x, a.y + 26.0, a.w, 18.0), 12.0, 400, c.dim);
+    ui.text(&t.title, rect(a.x, a.cy() - 20.0, a.w, 20.0), 13.5, 600, c.text);
+    ui.text(artist, rect(a.x, a.cy(), a.w, 18.0), 12.0, 400, c.dim);
     if let Some(act) = open {
         let s = ui.spot(rect(cover.x, cover.y, a.right() - cover.x, cover.h), tr("Open"), 11.0, act);
         s.detail = t.title.clone();
         s.glow = None;
+    }
+    if let Some(line) = line {
+        let v = (t.now() / t.duration) as f32;
+        let bar = rect(line.x, line.bottom() - 5.0, line.w - 4.0, 3.0);
+        ui.p.fill(bar, 1.5, c.track);
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(3.0), bar.h), 1.5, tint);
+        if t.can_seek {
+            ui.p.circle(bar.x + bar.w * v, bar.cy(), 4.5, tint.mix(c.text, 0.3));
+            // Taller than it looks, or it is hard to hit.
+            let s = ui.spot(rect(bar.x, line.y, bar.w, r.bottom() - line.y), tr("Position"), 0.0, Act::Slide(Slide::Seek));
+            s.role = Role::Slider;
+            s.glow = None;
+            s.value = v;
+        }
     }
 }
 fn shortcuts(ui: &mut Ui, mut a: Rect) {
