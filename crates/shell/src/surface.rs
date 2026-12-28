@@ -246,11 +246,11 @@ pub struct Page {
     part: Option<Still>,
     /// Where the buttons of the island are, if this is a panel that has them.
     row: Option<Rect>,
-    /// What stays may be smaller than the page: where it begins there, and where that is along the edge of the glass.
+    /// What stays may be smaller than the page: where it begins there, and how it is moored to the glass.
     at: (f32, f32),
-    along: Option<f32>,
+    moor: Option<(f32, f32, f32)>,
     /// What stays when another page of the same panel takes the place of this one, which then gets it.
-    still: Option<Box<Page>>,
+    still: Vec<Page>,
     /// Stands in for all of it on the way out.
     picture: Option<ContainerVisual>,
     chrome: Layer,
@@ -297,8 +297,8 @@ impl Page {
             part: None,
             row: None,
             at: (0.0, 0.0),
-            along: None,
-            still: None,
+            moor: None,
+            still: vec![],
             picture: None,
             chrome,
             hollow: None,
@@ -406,42 +406,62 @@ impl Page {
 
     /// Paint what stays. It is a page of its own, whose places and fields count as those of this one.
     fn stay(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect) -> Result<()> {
-        let Some(part) = views::still(w, self.row.is_some()).filter(|_| self.part.is_none()) else { return Ok(()) };
-        if self.still.is_none() {
-            self.still = Some(Box::new(Page { part: Some(part), ..Page::new(cx, glass)? }));
+        if self.part.is_some() {
+            return Ok(());
         }
-        let Some(s) = &mut self.still else { return Ok(()) };
-        let place = self.row.unwrap_or(rect(0.0, 0.0, at.w, at.h));
-        s.at = (place.x, place.y);
-        if part == Still::Row {
-            let (all, own) = (px(at, cx.scale).w, px(Rect { x: at.x + place.x, ..place }, cx.scale).w);
-            let along = if all > own { ((place.x * cx.scale).round() / (all - own)).min(1.0) } else { 0.0 };
-            if s.along.replace(along) != Some(along) {
-                s.tie(glass)?;
+        let k = cx.scale;
+        let parts = views::still(cx.st, &cx.gfx.shared, cx.ctx, w, self.row.is_some());
+        for s in self.still.drain(parts.len().min(self.still.len())..) {
+            s.remove(glass);
+        }
+        let strip = self.row.unwrap_or(rect(0.0, 0.0, at.w, at.h));
+        let buttons = if matches!(parts[..], [Still::Button(_), ..]) { views::bar::buttons(cx.st, &cx.gfx.shared, cx.ctx) } else { vec![] };
+        for (i, part) in parts.iter().enumerate() {
+            if self.still.len() == i {
+                self.still.push(Page { part: Some(*part), ..Page::new(cx, glass)? });
             }
+            let s = &mut self.still[i];
+            let mut place = strip;
+            if let Some(b) = buttons.get(i) {
+                // As wide as the island is without a panel, and the room it has beyond that.
+                let all = px(at, k).w;
+                let whole = if self.row.is_some() { (views::bar::size(cx.st, &cx.gfx.shared, cx.ctx, Island::Status).0 * k).round() } else { all };
+                let (more, part) = ((all - whole).max(0.0), views::bar::spread(i, buttons.len()));
+                // It ends on a whole pixel.
+                let along = if more > 0.0 { (more * part).round() / more } else { part };
+                let x = (b.x * k).round();
+                place = rect((x + more * along) / k, strip.y, b.w, strip.h);
+                if s.moor.replace((x, whole, along)) != Some((x, whole, along)) {
+                    s.tie(glass)?;
+                }
+            }
+            s.at = (place.x, place.y);
+            s.paint(cx, glass, w, rect(0.0, 0.0, place.w, place.h), false)?;
+            self.out.spots.extend(s.out.spots.iter().cloned().map(|b| Spot { r: b.r.offset(place.x, place.y), ..b }));
+            self.out.edits.extend(s.out.edits.iter().cloned());
+            self.out.caret = self.out.caret.or(s.out.caret);
         }
-        s.paint(cx, glass, w, Rect { x: at.x + place.x, y: at.y + place.y, ..place }, false)?;
-        self.out.spots.extend(s.out.spots.iter().cloned().map(|b| Spot { r: b.r.offset(place.x, place.y), ..b }));
-        self.out.edits.extend(s.out.edits.iter().cloned());
-        self.out.caret = self.out.caret.or(s.out.caret);
         Ok(())
     }
 
     /// Tie it to the glass.
     fn tie(&self, glass: &Glass) -> Result<()> {
         let (w, h) = (self.size.w, self.size.h);
-        [&self.root, &self.above].into_iter().try_for_each(|v| match self.along {
-            Some(along) => glass.moor(v, w, h, along),
+        [&self.root, &self.above].into_iter().try_for_each(|v| match self.moor {
+            Some((x, whole, along)) => glass.moor(v, (w, h), x, whole, along),
             None => glass.pin(v, w, h, &self.slide),
         })
     }
-    /// The number a place has in what stays, if it is one of those.
-    fn in_still(&self, p: Place) -> Option<Place> {
-        let own = self.out.spots.len() - self.still.as_ref()?.out.spots.len();
-        match p {
-            Place::Chrome(i) if i >= own => Some(Place::Chrome(i - own)),
-            _ => None,
-        }
+    /// Which of the things that stay a place is in, and its number there.
+    fn in_still(&self, p: Place) -> Option<(usize, Place)> {
+        let Place::Chrome(i) = p else { return None };
+        // Their places come after those of the page.
+        let mut from = self.out.spots.len() - self.still.iter().map(|s| s.out.spots.len()).sum::<usize>();
+        self.still.iter().enumerate().find_map(|(n, s)| {
+            let at = i.checked_sub(from).filter(|at| *at < s.out.spots.len());
+            from += s.out.spots.len();
+            Some((n, Place::Chrome(at?)))
+        })
     }
 
     /// A shade of its own colour would lie in a small island like a block, so the field goes while the glass shrinks.
@@ -678,8 +698,8 @@ impl Page {
 
     /// A place gives way under the finger and lights up from there; `None` when it is let go.
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
-        let inner = self.in_still(p);
-        if let (Some(p), Some(s)) = (inner, &mut self.still) {
+        if let Some((n, p)) = self.in_still(p) {
+            let s = &mut self.still[n];
             let (x, y) = s.at;
             return s.press(cx, p, at.map(|a| (a.0 - x, a.1 - y)));
         }
@@ -768,8 +788,8 @@ impl Page {
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         // What stays has a highlight of its own, which stays too.
         let inner = p.and_then(|p| self.in_still(p));
-        if let Some(s) = &mut self.still {
-            s.hover(cx, inner)?;
+        for (n, s) in self.still.iter_mut().enumerate() {
+            s.hover(cx, inner.filter(|i| i.0 == n).map(|i| i.1))?;
         }
         let p = p.filter(|_| inner.is_none());
         let k = cx.scale;
@@ -884,9 +904,7 @@ impl Page {
             m.stop()?;
         }
         self.no_caret();
-        if let Some(s) = &mut self.still {
-            s.no_caret();
-        }
+        self.still.iter_mut().for_each(Page::no_caret);
         let whole = gfx.compositor.CreateContainerVisual()?;
         whole.SetSize(Vector2 { X: self.size.w, Y: self.size.h })?;
         for v in self.layers() {
@@ -1038,9 +1056,10 @@ impl Surface {
                 self.glass.pin(&next.above, next.size.w, next.size.h, &next.slide)?;
                 next.ring = Some(f);
             }
-            let still = views::still(what, self.row.is_some());
-            let kept = if self.page.still.as_ref().is_some_and(|s| s.part == still && (!other || still == Some(Still::Row))) { self.page.still.take() } else { None };
-            let stays = kept.is_some();
+            let still = views::still(cx.st, &cx.gfx.shared, cx.ctx, what, self.row.is_some());
+            let same = self.page.still.first().and_then(|s| s.part) == still.first().copied();
+            let kept = if same && (!other || matches!(still[..], [Still::Button(_), ..])) { std::mem::take(&mut self.page.still) } else { vec![] };
+            let stays = !kept.is_empty();
             next.still = kept;
             next.paint(cx, &self.glass, what, r, false)?;
             if let Some(t) = turn {
@@ -1056,7 +1075,7 @@ impl Surface {
             let (out, into) = (cx.motion.content_out(), cx.motion.content_in());
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
-                for v in next.layers().into_iter().take(if stays { 2 } else { 4 }) {
+                for v in next.layers().into_iter().take(if stays { 2 } else { usize::MAX }) {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
                     // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
@@ -1113,7 +1132,7 @@ impl Surface {
                 (across, dy * self.page.size.h.min(next.size.h))
             }
         };
-        let still = next.still.as_mut().filter(|_| !stays).map(|s| &mut s.slide);
+        let still = next.still.iter_mut().filter(|_| !stays).map(|s| &mut s.slide);
         for s in [&mut next.slide].into_iter().chain(still) {
             s.x = self.page.slide.x.shifted(by.0);
             s.y = self.page.slide.y.shifted(by.1);

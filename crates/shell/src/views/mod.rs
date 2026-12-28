@@ -236,22 +236,31 @@ pub fn draw(ui: &mut Ui, w: &What) {
 pub enum Still {
     /// The search. `draw` leaves room for it.
     Field,
-    /// The buttons of an island, also while it is a panel. That gets the room beside them.
-    Row,
+    /// One of the buttons of an island, also while that is a panel. It gets the room beside them.
+    Button(usize),
 }
 /// `row`: whether the panel has the buttons of its island.
-pub fn still(w: &What, row: bool) -> Option<Still> {
+pub fn still(st: &State, sh: &Shared, ctx: Ctx, w: &What, row: bool) -> Vec<Still> {
     match w {
-        What::Island(Island::Status) => Some(Still::Row),
-        _ if row => Some(Still::Row),
-        What::Start => Some(Still::Field),
-        _ => None,
+        _ if row || *w == What::Island(Island::Status) => (0..bar::buttons(st, sh, ctx).len()).map(Still::Button).collect(),
+        What::Start => vec![Still::Field],
+        _ => vec![],
     }
 }
 pub fn draw_still(ui: &mut Ui, s: Still, w: &What) {
     match s {
         Still::Field => start::field(ui),
-        Still::Row => bar::row(ui, w),
+        Still::Button(i) => bar::button(ui, w, i),
+    }
+}
+/// All of it in one picture.
+pub fn draw_all(ui: &mut Ui, w: &What) {
+    match w {
+        What::Island(i) => bar::draw(ui, *i),
+        _ => draw(ui, w),
+    }
+    if *w == What::Start {
+        start::field(ui);
     }
 }
 /// Whether an island keeps its buttons in sight when it turns into a panel.

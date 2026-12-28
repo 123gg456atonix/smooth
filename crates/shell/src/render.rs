@@ -335,10 +335,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 let bgra = gfx.offscreen(w, h, scale, |p| {
                     p.inner(rect(0.0, 0.0, r.w, r.h), |p| {
                         let mut ui = Ui::new(p, &st, ctx);
-                        views::draw(&mut ui, &what);
-                        if let Some(still) = views::still(&what, false) {
-                            views::draw_still(&mut ui, still, &what);
-                        }
+                        views::draw_all(&mut ui, &what);
                         out = ui.out;
                     });
                     if let Some((a, h)) = out.body {
@@ -411,10 +408,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
-        views::draw(&mut ui, w);
-        if let Some(still) = views::still(w, false) {
-            views::draw_still(&mut ui, still, w);
-        }
+        views::draw_all(&mut ui, w);
         out = ui.out;
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);

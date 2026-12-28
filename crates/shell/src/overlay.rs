@@ -356,12 +356,8 @@ impl Overlay {
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let grown = panel.as_ref().and_then(|p| grows_from(st, p).map(|i| (i, views::grown(st, &sh, self.ctx, i, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
-        // The buttons of an island stay where they are when it turns into a panel.
-        let row = grown.filter(|g| views::keeps_row(g.0)).and_then(|(i, _)| {
-            let r = places.iter().find(|p| p.0 == i)?.1;
-            let was = layout::islands(st, &sh, &mut { self.ctx }, None).into_iter().find(|p| p.0 == i).map(|p| p.1);
-            Some(layout::row_in(r, was.map_or(r.x, |w| w.x), views::bar::size(st, &sh, self.ctx, i), st.cfg.bar.edge))
-        });
+        // The buttons of an island stay in sight when it turns into a panel.
+        let row = grown.filter(|g| views::keeps_row(g.0)).map(|(_, s)| layout::strip(rect(0.0, 0.0, s.0, s.1), st.cfg.bar.edge));
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
         if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
             let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
