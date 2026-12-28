@@ -49,6 +49,14 @@ pub struct T3ChatState {
     pub server_online: bool,
 }
 
+/// The panel of the graphics card: who uses it, or how it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuTab {
+    #[default]
+    Programs,
+    Card,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WallTab {
     #[default]
@@ -328,6 +336,7 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     WallTab(WallTab),
+    GpuTab(GpuTab),
     WallEngine(WallCmd),
     ScreenDay(i64),
     Url(String),
@@ -571,6 +580,9 @@ pub struct State {
     pub wall_engine_running: bool,
     pub wall_paused: bool,
     pub wall_tab: WallTab,
+    pub gpu_tab: GpuTab,
+    /// What the driver told last.
+    pub card: Option<os::gpu::Card>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
     pub steam: smooth_core::steam::Library,
@@ -685,6 +697,8 @@ impl State {
             wall_engine_running: false,
             wall_paused: false,
             wall_tab: WallTab::All,
+            gpu_tab: GpuTab::Programs,
+            card: None,
             recent: vec![],
             timer: None,
             steam: Default::default(),

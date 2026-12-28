@@ -659,6 +659,7 @@ impl App {
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     gpu: shows(Island::Gpu),
+                    card: widget == Some(Island::Gpu) && self.st.gpu_tab == GpuTab::Card,
                     top: [Island::Memory, Island::Cpu, Island::Gpu].into_iter().any(shows),
                 };
                 let _ = self.to.stats.send(ask);
@@ -1211,7 +1212,10 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top) => {
+            Msg::Stats(s, top, card) => {
+                if card.is_some() {
+                    st.card = card;
+                }
                 st.cpu.push_back(s.cpu);
                 st.gpu.push_back(s.gpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));

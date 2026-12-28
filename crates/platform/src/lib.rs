@@ -8,6 +8,7 @@ pub mod audio;
 pub mod clipboard;
 pub mod download;
 pub mod files;
+pub mod gpu;
 pub mod image;
 pub mod keys;
 pub mod media;

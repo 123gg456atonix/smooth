@@ -38,7 +38,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<os::gpu::Card>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -276,6 +276,8 @@ pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
     pub gpu: bool,
+    /// Also what the driver of the graphics card tells.
+    pub card: bool,
     /// Also which programs take the most.
     pub top: bool,
 }
@@ -286,6 +288,8 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
+        // Kept only while it is looked at: none yet, or none that could be found.
+        let mut card: Option<Option<os::gpu::Reader>> = None;
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
@@ -303,7 +307,11 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             if list.is_none() {
                 s.clear_top();
             }
-            link.send(Msg::Stats(now, list));
+            if !ask.card {
+                card = None;
+            }
+            let told = ask.card.then(|| card.get_or_insert_with(os::gpu::Reader::new).as_mut().map(|r| r.read())).flatten();
+            link.send(Msg::Stats(now, list, told));
         }
     });
     tx

@@ -2,7 +2,7 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Count, Island, Rate, Seat};
+use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
@@ -28,7 +28,14 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu | Island::Gpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu => {
+                let below = match st.gpu_tab {
+                    GpuTab::Programs => 34.0 + TOP as f32 * 38.0,
+                    GpuTab::Card => TILE + (st.card.as_ref().map_or(4, |c| facts(c).len()).div_ceil(2) as f32 * TILE - 10.0).max(24.0),
+                };
+                (340.0, (PAD * 2.0 + 30.0 + 44.0 + 92.0 + below).min(max))
+            }
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => match st.t3_chat.tab {
@@ -50,6 +57,58 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    }
+}
+
+/// A place for one fact, and the room below it.
+const TILE: f32 = 62.0;
+/// What the driver tells, in words. What it does not know is left out.
+fn facts(c: &smooth_platform::gpu::Card) -> Vec<(&'static str, String)> {
+    let with = |v: Option<u32>, unit: &str| v.map(|v| format!("{v}{unit}"));
+    let power = c.power.map(|w| c.power_limit.map_or(format!("{w} W"), |l| format!("{w} / {l} W")));
+    let fan = match (c.fan, c.fan_part) {
+        (Some(0), _) | (None, Some(0)) => Some("Off".into()),
+        (Some(n), Some(p)) => Some(format!("{n} RPM · {p}%")),
+        (Some(n), None) => Some(format!("{n} RPM")),
+        (None, p) => with(p, "%"),
+    };
+    let all = [
+        ("Temperature", with(c.heat, " °C")),
+        ("Hot spot", with(c.hottest, " °C")),
+        ("Memory temperature", with(c.memory_heat, " °C")),
+        ("Power", power),
+        ("Core clock", with(c.clock, " MHz")),
+        ("Memory clock", with(c.memory_clock, " MHz")),
+        ("Fan", fan),
+        ("Voltage", c.volts.map(|v| format!("{:.2} V", v as f32 / 1000.0))),
+    ];
+    all.into_iter().filter_map(|(name, v)| Some((name, v?))).collect()
+}
+fn graphics(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(card) = &st.card else { return ui.center("Asking the driver…", a, 13.0, 400, c.dim) };
+    let r = a.cut_top(TILE - 10.0);
+    a.cut_top(10.0);
+    ui.card(r);
+    let mut q = r.inset(14.0, 8.0);
+    let v = card.used as f32 / card.total.max(1) as f32;
+    let mut line = q.cut_top(20.0);
+    ui.right(&format!("{} / {}", bytes(card.used), bytes(card.total)), line.cut_right(180.0), 12.5, 600, c.text);
+    ui.text("VRAM", line, 12.0, 400, c.dim);
+    let b = rect(q.x, q.bottom() - 8.0, q.w, 7.0);
+    ui.p.fill(b, 3.5, c.track);
+    ui.p.fill(rect(b.x, b.y, (b.w * v.min(1.0)).max(7.0), b.h), 3.5, load_color(&c, v));
+    let all = facts(card);
+    if all.is_empty() {
+        return ui.center("The driver does not tell more than this", a, 12.5, 400, c.dim);
+    }
+    for two in all.chunks(2) {
+        for (r, (name, v)) in a.cut_top(TILE - 10.0).columns(2, 10.0).into_iter().zip(two) {
+            ui.card(r);
+            ui.text(name, rect(r.x + 14.0, r.y + 8.0, r.w - 20.0, 17.0), 12.0, 400, c.dim);
+            ui.text(v, rect(r.x + 14.0, r.y + 25.0, r.w - 20.0, 21.0), 14.5, 600, c.text);
+        }
+        a.cut_top(10.0);
     }
 }
 
@@ -86,7 +145,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Cpu | Island::Gpu => {
             let (name, v, all, by) = if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { ("GPU", st.stats.gpu, &st.gpu, By::Gpu) };
-            title(ui, &mut a, name, "");
+            let card = st.card.as_ref().filter(|_| i == Island::Gpu && st.gpu_tab == GpuTab::Card);
+            title(ui, &mut a, name, card.map_or("", |c| &c.name));
+            if i == Island::Gpu {
+                let tab = |name: &str, t: GpuTab| (name.to_string(), st.gpu_tab == t, Act::GpuTab(t));
+                ui.segments(a.cut_top(34.0), &[tab(tr("Apps"), GpuTab::Programs), tab("Graphics card", GpuTab::Card)]);
+                a.cut_top(10.0);
+            }
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -97,7 +162,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
-            top(ui, a, by);
+            if i == Island::Gpu && st.gpu_tab == GpuTab::Card {
+                graphics(ui, a);
+            } else {
+                top(ui, a, by);
+            }
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });

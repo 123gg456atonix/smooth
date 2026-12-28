@@ -483,6 +483,11 @@ impl App {
                 self.after(Tick::Wallpaper, 400);
                 jobs::wallpapers(&self.link);
             }
+            Act::GpuTab(t) => {
+                self.st.gpu_tab = t;
+                self.dirty |= topic::STATS;
+                self.after(Tick::Stats, 0);
+            }
             Act::WallTab(t) => {
                 self.st.wall_tab = t;
                 self.dirty |= topic::WALL;
