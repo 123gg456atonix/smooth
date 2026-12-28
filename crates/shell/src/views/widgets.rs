@@ -107,9 +107,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
             let cards = a.cut_top(66.0);
-            for (r, (l, v, col)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+            for (r, (l, v, col, glyph)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent, g::ARROW_DOWN), (tr("Upload"), st.stats.up, c.good, g::ARROW_UP)]) {
                 ui.card(r);
-                ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
+                ui.p.icon(glyph, rect(r.x + 12.0, r.y + 13.0, 14.0, 14.0), 11.5, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
