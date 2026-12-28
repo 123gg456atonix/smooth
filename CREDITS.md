@@ -1,0 +1,24 @@
+# Credits
+
+Smooth Light is an unofficial, modified edition. Nearly all of it was made by other people.
+
+- **[fursonek](https://github.com/fursonek)** and the [contributors to Smooth](https://github.com/fursonek/smooth/graphs/contributors):
+  the program itself, [fursonek/smooth](https://github.com/fursonek/smooth), version 0.6.0.
+- **[123gg456atonix](https://github.com/123gg456atonix)**: the [fork](https://github.com/123gg456atonix/smooth) this edition is built on
+  (v0.6.0-fork.2), with the Liquid Glass material, Wallpaper Engine support, press styles, the custom logo and more.
+- **[ChamathSadaru](https://github.com/ChamathSadaru)**: notifications at the top of the screen, with the countdown ring and stacking
+  ([proposal 865](https://github.com/fursonek/smooth/pull/865)).
+- **[avram-florin](https://github.com/avram-florin)**: reading notifications without asking Windows to rewrite its list
+  ([proposal 779](https://github.com/fursonek/smooth/pull/779)).
+- **[Tanuj-Sood](https://github.com/Tanuj-Sood)**: lyrics, mouse battery, custom widgets and unit conversions
+  ([proposal 11](https://github.com/fursonek/smooth/pull/11)), which came with the fork.
+- **[SinghZoren](https://github.com/SinghZoren)**: provider logos and the ring view for AI limits
+  ([proposal 119](https://github.com/fursonek/smooth/pull/119)), which came with the fork.
+
+The proposals were changed to fit this edition, so mistakes in them here are not their authors' fault. None of the people above
+have reviewed or endorsed it. Please do not take problems with this edition to them.
+
+The changes that are new in Smooth Light were written with Claude, an AI model by Anthropic, and tested on one computer.
+
+Lyrics come from [LRCLIB](https://lrclib.net), weather from [Open-Meteo](https://open-meteo.com) (CC BY 4.0). Steam is a trademark of
+Valve, Windows of Microsoft and Spotify of Spotify AB. This project is not connected with any of them.

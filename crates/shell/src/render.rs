@@ -41,6 +41,17 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if let Some(p) = st.steam.as_mut().filter(|_| has("paused")) {
+            (p.paused, p.speed) = (true, 0.0);
+        }
+        if has("bits") {
+            st.cfg.bar.rate = smooth_core::config::Rate::Bits;
+        }
+        match val("beside") {
+            Some("buttons") => st.cfg.home.beside = smooth_core::config::Beside::Buttons,
+            Some("playback") => st.cfg.home.beside = smooth_core::config::Beside::Playback,
+            _ => {}
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -209,6 +220,25 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
+        "settings-island" => {
+            st.cfg.alerts.island = true;
+            What::Settings(Page::Alerts)
+        }
+        "notif-island" => {
+            st.cfg.alerts.island = true;
+            if let Some(n) = st.notes.first().cloned() {
+                let soon = Instant::now() + Duration::from_secs(6);
+                st.notif_islands = vec![NotifIsland {
+                    toast: Toast { note: n, until: soon, to: To::Sender },
+                    phase: smooth_core::island::Phase::Expanded,
+                    until: soon,
+                    hold: Duration::from_secs(6),
+                    monitor: None,
+                    seq: 1,
+                }];
+            }
+            What::NotifIsland(1)
+        }
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
         "welcome2" => What::Welcome(2),
@@ -489,7 +519,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Steam, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -555,6 +585,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.active = 21;
+    st.steam = Some(smooth_core::steam::Progress { app: 1, name: "Super Space Garden".into(), done: 6_800_000_000, total: 15_800_000_000, paused: false, speed: 28_600_000.0 });
+    st.steam_picture = wall.and_then(|f| os::image::load(f, 460).ok()).map(|p| (Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra)));
+    st.steam_speeds = (0..70).map(|i| 24e6 + 6e6 * (i as f32 * 0.35).sin() + i as f32 * 8e4).collect();
     st.attention.insert(61);
     st.switch = st.wins.iter().map(|w| w.hwnd).collect();
     st.selected = 1;

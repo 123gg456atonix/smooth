@@ -462,6 +462,10 @@ pub struct Glass {
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
     liquid_cache: RefCell<Option<LiquidCache>>,
+    /// It was on the move at the last look.
+    settling: Cell<bool>,
+    /// When its picture was last made.
+    baked: Cell<Option<Instant>>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -554,6 +558,8 @@ impl Glass {
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             liquid_cache: RefCell::new(None),
+            settling: Cell::new(false),
+            baked: Cell::new(None),
         })
     }
 
@@ -598,13 +604,15 @@ impl Glass {
         if !force && cache.last_key == Some(key) {
             return Ok(());
         }
+        self.baked.set(Some(Instant::now()));
+        let goal = self.target().rect;
         // Prefer hardware D3D11 HLSL shader (< 0.3 ms/frame, full 60 FPS, silky GPU Gaussian frost).
         // Falls back cleanly to CPU rasterization if no hardware GPU is available.
         let mut rendered_gpu = false;
         if let Some(gpu) = crate::liquid_gpu::LiquidGpu::shared() {
             let mut gl_slot = self.gpu_lens.borrow_mut();
             if gl_slot.is_none() {
-                if let Ok(gl) = crate::liquid_gpu::GpuLens::new(&self.gfx.compositor, gpu, shape.rect.w as u32, shape.rect.h as u32) {
+                if let Ok(gl) = crate::liquid_gpu::GpuLens::new(&self.gfx.compositor, gpu, goal.w.round() as u32, goal.h.round() as u32) {
                     let _ = gl.visual.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?);
                     let _ = gl.visual.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?);
                     let _ = self.backdrop.Parent()?.Children()?.InsertAbove(&gl.visual, &self.lens.visual);
@@ -612,7 +620,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, cache.overlay, shape, &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
+                if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), self.settled(Instant::now()), &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
                     let _ = gl.visual.SetIsVisible(true);
                     let _ = self.lens.visual.SetIsVisible(false);
                     rendered_gpu = true;
@@ -858,6 +866,13 @@ impl Glass {
         v.StartAnimation(h!("Offset"), &x)
     }
 
+    /// Tie a visual to `(dx, dy)` relative to the glass's animated top-left corner.
+    pub fn pin_offset(&self, v: &Visual, dx: f32, dy: f32) -> Result<()> {
+        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax + {dx}, g.py - g.h * g.ay + {dy}, 0)")))?;
+        x.SetReferenceParameter(h!("g"), &self.props)?;
+        v.StartAnimation(h!("Offset"), &x)
+    }
+
     fn numbers(&self, s: Shape) -> [f32; 5] {
         let (ax, ay) = self.anchor.get();
         [s.rect.x + s.rect.w * ax, s.rect.y + s.rect.h * ay, s.rect.w, s.rect.h, s.radius]
@@ -981,9 +996,18 @@ impl Glass {
     /// Finish a `pop_out` and keep Liquid Glass synchronized while a spring transition settles.
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
         if self.visible() && self.liquid_cache.borrow().is_some() && !self.settled(now) {
-            let cur = self.shape(now);
-            let _ = self.bake_liquid(cur, false);
-            return Ok(Some(now + Duration::from_millis(16)));
+            self.settling.set(true);
+            // Everything that happens asks for a look here, and more than one picture for a frame of the monitor is a waste.
+            const FRAME: Duration = Duration::from_millis(6);
+            if let Some(t) = self.baked.get().map(|t| t + FRAME).filter(|t| now < *t) {
+                return Ok(Some(t));
+            }
+            let _ = self.bake_liquid(self.shape(now), true);
+            return Ok(Some(now + FRAME));
+        }
+        if self.settling.take() && self.visible() {
+            // Once more at the size it has now: anything else is stretched to fit, and looks soft.
+            let _ = self.bake_liquid(self.target(), true);
         }
         match self.fade_until.get() {
             Some(t) if now >= t => self.hide().map(|_| None),
@@ -1084,6 +1108,33 @@ pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Op
 }
 pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
     SIDES.iter().try_for_each(|n| go(v, n, from, to, on, after))
+}
+
+/// Liquid water-drop squash-and-stretch keyframe curve on `Scale.X` / `Scale.Y`.
+pub fn water_drop(v: &impl Interface, time: Duration, enter: bool) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let dur = span(time.max(Duration::from_millis(1)));
+    type Curve = &'static [(f32, f32)];
+    let (kx, ky): (Curve, Curve) = if enter {
+        (&[(0.0, 0.56), (0.35, 0.78), (0.68, 1.12), (0.86, 0.97), (1.0, 1.0)], &[(0.0, 1.48), (0.35, 1.24), (0.68, 0.88), (0.86, 1.03), (1.0, 1.0)])
+    } else {
+        (&[(0.0, 1.0), (0.45, 0.86), (1.0, 0.60)], &[(0.0, 1.0), (0.45, 1.16), (1.0, 1.42)])
+    };
+    for (prop, keys) in [(h!("Scale.X"), kx), (h!("Scale.Y"), ky)] {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        let e = ease(&c)?;
+        for (i, &(t, val)) in keys.iter().enumerate() {
+            if i == 0 {
+                a.InsertKeyFrame(t, val)?;
+            } else {
+                a.InsertKeyFrameWithEasingFunction(t, val, &e)?;
+            }
+        }
+        a.SetDuration(dur)?;
+        v.StartAnimation(prop, &a)?;
+    }
+    Ok(())
 }
 
 /// Quick start, long soft landing.

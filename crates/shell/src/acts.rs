@@ -54,6 +54,9 @@ impl App {
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
+                    if w == What::Widget(smooth_core::config::Island::Steam) {
+                        return self.act(Act::Steam, at);
+                    }
                     self.close(true)
                 } else {
                     let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
@@ -231,7 +234,14 @@ impl App {
                 }
             }
             Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                let note = self
+                    .st
+                    .notes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .or(self.st.toast.as_ref().map(|t| &t.note))
+                    .or(self.st.notif_islands.iter().find(|i| i.toast.note.id == id).map(|i| &i.toast.note))
+                    .cloned();
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -240,12 +250,22 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::IslandDismiss(seq) => {
+                let id = self.st.notif_islands.iter().find(|i| i.seq == seq).map_or(0, |i| i.toast.note.id);
+                if id != 0 {
+                    self.to.notes(notify::Cmd::Remove(id));
+                    self.st.notes.retain(|n| n.id != id);
+                }
+                self.dismiss_island_seq(seq);
+            }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
                 self.st.toast = None;
+                self.dismiss_all_islands();
                 self.dirty |= topic::NOTES;
             }
+            Act::TestNotification => self.say(tr("Notification island"), tr("Notifications now appear here")),
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
@@ -421,6 +441,34 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::SteamHold(on) => {
+                // It does so within a second; the next look shows what has come of it.
+                if let Some(p) = &mut self.st.steam {
+                    (p.paused, p.speed) = (on, 0.0);
+                }
+                self.dirty |= topic::STEAM;
+                util::thread("steam hold", move || smooth_platform::steam::hold(on));
+                self.cancel(Tick::Steam);
+                self.after(Tick::Steam, 2000);
+            }
+            Act::Steam => {
+                // Steam takes a moment to answer a link, but its window can come at once.
+                let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
+                let window = self.st.wins.iter().find(own).map(|w| w.hwnd);
+                match window {
+                    Some(h) => {
+                        self.close(false);
+                        wins::activate(h);
+                    }
+                    None => {
+                        self.expect();
+                        self.close(false);
+                    }
+                }
+                util::thread("open", || {
+                    util::open("steam://open/downloads");
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -560,6 +608,10 @@ impl App {
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
+        }
+        let seqs: Vec<u64> = self.st.notif_islands.iter().filter(|i| i.toast.note.id == id).map(|i| i.seq).collect();
+        for seq in seqs {
+            self.dismiss_island_seq(seq);
         }
         self.dirty |= topic::NOTES;
     }

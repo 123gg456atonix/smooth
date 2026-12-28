@@ -8,7 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, Home, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -95,10 +95,12 @@ impl App {
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
         self.screens[n].touched(&self.st, self.motion, x);
+        self.expect_bar(self.screens[n].m.id);
         self.after(Tick::Reveal, 30);
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
+        crate::jobs::glass_soon();
         let pos = (sx, sy);
         self.last = pos;
         if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet, _))) {
@@ -562,6 +564,8 @@ impl App {
             Slide::GlassSplay => self.set(|c| c.look.glass_splay = (v * 100.0).round()),
             Slide::GlassBorder => self.set(|c| c.look.glass_border = (v * 100.0).round()),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            // In steps of five, or it is hard to get back to where it was.
+            Slide::LyricsWidth => self.set(|c| c.home.lyrics_width = ((Home::LYRICS_MIN + (Home::LYRICS_MAX - Home::LYRICS_MIN) * v) / 5.0).round() * 5.0),
         }
     }
     fn slide_end(&mut self, s: &Slide) {

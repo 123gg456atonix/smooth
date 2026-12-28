@@ -6,7 +6,7 @@ use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
-use smooth_core::release::Version;
+use smooth_core::release::{Version, UPDATES};
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
@@ -41,7 +41,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(8.0);
     mark(ui, top.cut_left(22.0).center(20.0, 20.0));
     top.cut_left(10.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
+    ui.text(smooth_core::EDITION, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
         let r = nav.cut_top(40.0).inset(0.0, 1.5);
@@ -201,6 +201,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
         Island::Custom => "Custom widgets",
+        Island::Steam => "Steam downloads",
     }
 }
 
@@ -333,11 +334,17 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                l.switch(
+                    island_name(i),
+                    if i == Island::Steam { "Only there while there is a download" } else { "" },
+                    on,
+                    Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })),
+                );
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
+            l.pick("Speeds in", "For downloads and the network", picks!(cfg.bar.rate, bar.rate; "MB/s" => Rate::Bytes, "Mbps" => Rate::Bits));
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
@@ -359,7 +366,24 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle("Prefer Spotify", "Follow Spotify when multiple media players are open", cfg.home.prefer_spotify, |c| c.home.prefer_spotify ^= true);
+            l.pick(
+                "Beside the song",
+                "What the pill shows while music plays",
+                picks!(cfg.home.beside, home.beside; "Sound" => Beside::Wave, "Buttons" => Beside::Buttons, "Buttons + bar" => Beside::Playback),
+            );
             l.toggle("Lyrics", "Synced words from LRCLIB; sends the song title and artist", cfg.home.lyrics, |c| c.home.lyrics ^= true);
+            if cfg.home.lyrics {
+                l.toggle("Keep the pill one width", "It does not grow and shrink with every line of the lyrics", cfg.home.steady_lyrics, |c| c.home.steady_lyrics ^= true);
+                if cfg.home.steady_lyrics {
+                    if let Some(q) = l.row("Pill width", "", 250.0) {
+                        let width = cfg.home.lyrics_width;
+                        let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                        l.ui.slider(slider, (width - Home::LYRICS_MIN) / (Home::LYRICS_MAX - Home::LYRICS_MIN), None, "Pill width", Slide::LyricsWidth);
+                        let color = l.ui.c.text;
+                        l.ui.right(&format!("{} px", width as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+                    }
+                }
+            }
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
@@ -389,6 +413,26 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.section(tr("Notification island"));
+            l.toggle(tr("Notification island"), tr("Animated island at the top of the screen"), cfg.alerts.island, |c| c.alerts.island ^= true);
+            if cfg.alerts.island {
+                l.pick(
+                    tr("Island size"),
+                    "",
+                    picks!(cfg.alerts.island_size, alerts.island_size; tr("Auto") => IslandSize::Auto, tr("Small") => IslandSize::Small, tr("Normal") => IslandSize::Normal, tr("Large") => IslandSize::Large),
+                );
+                l.pick(
+                    tr("Show island on"),
+                    "",
+                    picks!(cfg.alerts.island_screen, alerts.island_screen; tr("Main screen") => IslandScreen::Main, tr("Active screen") => IslandScreen::Cursor, tr("Every screen") => IslandScreen::All),
+                );
+                l.pick(
+                    tr("Animation speed"),
+                    "",
+                    picks!(cfg.alerts.island_speed, alerts.island_speed; tr("Fast") => IslandSpeed::Fast, tr("Smooth") => IslandSpeed::Smooth, tr("Ultra smooth") => IslandSpeed::UltraSmooth),
+                );
+                l.button(tr("Test notification"), "", tr("Send"), Act::TestNotification);
+            }
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
@@ -559,23 +603,32 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            if UPDATES {
+                l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            } else {
+                l.note("Nothing, unless you switch it on: weather (Open-Meteo), lyrics (LRCLIB), calendars and other addresses you add, public contributions from GitHub. Web searches open in your browser.");
+            }
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section(smooth_core::APP);
-            let u = &st.update;
-            let title = format!("{} {}", tr("Version"), Version::own());
-            let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
-            match (&u.stage, u.newer()) {
-                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
+            l.section(smooth_core::EDITION);
+            if UPDATES {
+                let u = &st.update;
+                let title = format!("{} {}", tr("Version"), Version::own());
+                let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
+                match (&u.stage, u.newer()) {
+                    (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
+                    (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                    (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
+                    (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
+                    (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
+                    (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
+                }
+                l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            } else {
+                l.row(&format!("{} {}", tr("Version"), smooth_core::EDITION_VERSION), "An unofficial edition; it does not look for new versions", 0.0);
+                l.note("Made from Smooth by fursonek and contributors, and the Liquid Glass fork by 123gg456atonix. New notifications by ChamathSadaru, reading them by avram-florin.");
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }

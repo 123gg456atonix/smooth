@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
+/// Whether new versions are looked for at all. Not in this edition: the place below belongs to the official Smooth, and
+/// *Update now* would put that in place of this one. Whoever publishes an edition that updates itself changes both.
+pub const UPDATES: bool = false;
 /// Where releases come from.
 pub const REPO: &str = "fursonek/smooth";
 /// The file of a release that is the program.

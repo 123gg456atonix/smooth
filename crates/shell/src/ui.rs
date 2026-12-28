@@ -115,6 +115,8 @@ pub struct Spot {
     pub role: Role,
     /// Corner radius of the hover highlight; `None`: no highlight.
     pub glow: Option<f32>,
+    /// Where that highlight is, if not on the spot itself.
+    pub halo: Option<Rect>,
     /// A slider's value.
     pub value: f32,
     /// Shown in a bubble while hovering.
@@ -235,6 +237,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             detail: String::new(),
             role: Role::Button,
             glow: Some(glow),
+            halo: None,
             value: 0.0,
             tip: None,
             drag: None,

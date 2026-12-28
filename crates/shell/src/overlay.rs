@@ -6,12 +6,14 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
-use smooth_compose::parts::{Frame, Lens};
+use smooth_compose::glass::{fade, water_drop};
+use smooth_compose::parts::{CountdownRing, Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassOptions, GlassStyle, Layer, Liquid, Thumbs};
 use smooth_core::config::{Edge, Island};
+use smooth_core::live::{self, Area};
 use smooth_core::{rect, Rect};
-use smooth_motion::Motion;
+use smooth_motion::{Motion, Spring};
 use smooth_platform::taskbar::Strip;
 use smooth_platform::util::Monitor;
 use smooth_platform::wins::Landing;
@@ -125,7 +127,16 @@ pub enum Slot {
     Menu,
     Sheet,
     Pop,
+    Island(usize),
     Bar(Island),
+}
+
+struct IslandEntry {
+    seq: u64,
+    surface: Surface,
+    ring: Option<CountdownRing>,
+    phase: smooth_core::island::Phase,
+    slot: usize,
 }
 
 pub struct Overlay {
@@ -158,6 +169,7 @@ pub struct Overlay {
     sheet: Option<Surface>,
     menu: Option<Surface>,
     tip: Option<Surface>,
+    notif_islands: Vec<IslandEntry>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
@@ -177,6 +189,8 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    /// Since when the bar waits for a picture of what is behind it, to come back with, and whether it is there.
+    pub awaited: Option<(Instant, bool)>,
 }
 
 impl Overlay {
@@ -239,6 +253,7 @@ impl Overlay {
             sheet: None,
             menu: None,
             tip: None,
+            notif_islands: vec![],
             cargo: None,
             target: None,
             leaving: vec![],
@@ -251,6 +266,7 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            awaited: None,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -310,25 +326,79 @@ impl Overlay {
             GlassOptions { backdrop, scale: self.scale, shadow_strength: strength, shadow_radius: radius, blur: Self::frost_blur(st), liquid, raw_wall: raw, dark: st.pal.dark },
         )?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter_mut()
+            .map(|b| &mut b.1)
+            .chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten())
+            .chain(self.notif_islands.iter_mut().map(|e| &mut e.surface))
+        {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
         Ok(())
     }
 
+    /// How far beyond its edge glass shows something. It bends what is inside, only frost reaches out.
+    fn glass_room(&self) -> f32 {
+        3.0 + self.style.liquid.map_or(0.0, |l| l.frost * self.scale)
+    }
+    /// The parts of this screen that are behind glass: the bar's, and that of what is open. Glass on the move
+    /// counts where it is and where it is going.
+    pub fn glass_areas(&self, st: &State, now: Instant) -> [Option<Area>; 3] {
+        if self.style.liquid.is_none() || self.side == Side::Gone && self.awaited.is_none() && st.notif_waiting.is_empty() {
+            return [None; 3];
+        }
+        let screen = (self.m.w, self.m.h);
+        let both = |s: &Surface| [s.glass.shape(now).rect, s.glass.target().rect];
+        // A panel that grows out of the bar is looked at like all others. The bar has three magnifiers for what moves
+        // fast behind it, and that many of such a size take hundreds of megabytes.
+        let tall = |s: &Surface| both(s).iter().any(|r| r.h > layout::STRIP * self.scale * 1.2);
+        let here = |i: &Island, s: &Surface| self.side.shows(*i) && s.glass.visible();
+        let bar = self.bar.iter().filter(|(i, s)| here(i, s) && !tall(s)).flat_map(|(_, s)| both(s));
+        let back = self.bar.iter().filter(|(_, s)| self.awaited.is_some() && !tall(s)).map(|(_, s)| px(s.rect, self.scale));
+        let grown = self.bar.iter().filter(|(i, s)| here(i, s) && tall(s)).flat_map(|(_, s)| both(s));
+        let as_rect = |a: Area| rect(a.0 as f32, a.1 as f32, a.2 as f32, a.3 as f32);
+        let roams = |s: &Surface| matches!(&s.what, What::Carried(_)) || matches!(&s.what, What::Tip(t) if views::swatch(t).is_some());
+        let open = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().filter(|s| s.glass.visible()).flat_map(|s| {
+            if roams(s) {
+                [as_rect(live::roaming(s.glass.target().rect, screen)); 2]
+            } else {
+                both(s)
+            }
+        });
+        // One that roams has its room already.
+        let room = if [&self.tip, &self.cargo].into_iter().flatten().any(roams) { 0.0 } else { self.glass_room() };
+        // Notifications drop in and stretch, and a picture of another size takes a moment. So theirs has the room for all of that.
+        let top = (!self.notif_islands.is_empty() || !st.notif_waiting.is_empty()).then(|| {
+            let m = views::island::metrics(st, st.cfg.bar.edge == Edge::Top && self.side == Side::Here);
+            let (w, h) = (m.pill_max_w.min(self.ctx.w), m.top_margin + smooth_core::island::MAX_STACK as f32 * (m.pill_h + m.stack_gap));
+            px(rect((self.ctx.w - w) / 2.0, 0.0, w, h), self.scale)
+        });
+        [live::around(bar.chain(back), self.glass_room(), screen), live::around(open.chain(grown), room, screen), live::around(top, self.glass_room(), screen)]
+    }
     /// Updates only the live Liquid Glass lens texture without repainting UI content or scroll state.
-    pub fn update_glass(&mut self, raw: &Rc<Bitmap>) {
-        if self.style.liquid.is_none() || self.side == Side::Gone {
+    /// With `at` only what is near that part of the screen, the rest looks the same as before.
+    pub fn update_glass(&mut self, raw: &Rc<Bitmap>, at: Option<Area>) {
+        if self.style.liquid.is_none() {
             return;
         }
+        // Glass that is made later starts with the same picture.
+        self.style.raw_wall = Some(raw.clone());
+        if self.side == Side::Gone {
+            return;
+        }
+        let now = Instant::now();
+        let (room, screen) = (self.glass_room(), (self.m.w, self.m.h));
+        let near = |s: &Surface| at.is_none_or(|a| live::around([s.glass.shape(now).rect, s.glass.target().rect], room, screen).is_some_and(|g| live::touch(a, g)));
+        // Hidden glass draws nothing now, but it must not hold on to the whole picture from before.
         for (i, s) in &self.bar {
-            if self.side.shows(*i) && s.glass.visible() {
+            if at.is_none() || self.side.shows(*i) && s.glass.visible() && near(s) {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
-            if s.glass.visible() {
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().chain(self.notif_islands.iter().map(|e| &e.surface)) {
+            if at.is_none() || s.glass.visible() && near(s) {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
         }
@@ -348,7 +418,7 @@ impl Overlay {
                 let _ = s.glass.update_liquid(liq);
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten() {
+        for s in [&self.pop, &self.sheet, &self.menu].into_iter().flatten().chain(self.notif_islands.iter().map(|e| &e.surface)) {
             if s.glass.visible() {
                 let _ = s.glass.update_liquid(liq);
             }
@@ -524,11 +594,109 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        self.sync_notif_island(st, motion, dirty)?;
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
         self.mask(st);
+        Ok(())
+    }
+
+    fn sync_notif_island(&mut self, st: &State, motion: Motion, dirty: u32) -> Result<()> {
+        use smooth_core::island::{Phase, SpeedProfile};
+        let active: Vec<&NotifIsland> = st.notif_islands.iter().filter(|i| i.shows_on(self.m.id)).collect();
+        let active_seqs: Vec<u64> = active.iter().map(|i| i.seq).collect();
+        let panels_kids = self.panels.Children()?;
+        self.notif_islands.retain(|e| {
+            let keep = active_seqs.contains(&e.seq);
+            if !keep {
+                let _ = panels_kids.Remove(&e.surface.glass.root);
+            }
+            keep
+        });
+        if active.is_empty() {
+            return Ok(());
+        }
+
+        let sh = self.gfx.shared.clone();
+        let bar_top = st.cfg.bar.edge == Edge::Top && self.side == Side::Here;
+        let m = views::island::metrics(st, bar_top);
+        let profile = SpeedProfile::of(st.cfg.alerts.island_speed);
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let size = (self.m.w as f32, self.m.h as f32);
+        let k = self.scale;
+
+        // Reorder existing entries to match newest-first stack order while creating missing ones.
+        let mut next_entries = Vec::with_capacity(active.len());
+        let mut old_entries = std::mem::take(&mut self.notif_islands);
+        for (slot, ni) in active.into_iter().enumerate() {
+            let pw = views::island::pill_width(ni, &sh, self.ctx, m);
+            let (target_rect, _) = m.shape_at(ni.phase, self.ctx.w, pw, slot);
+            let what = What::NotifIsland(ni.seq);
+            let existing = old_entries.iter().position(|e| e.seq == ni.seq).map(|i| old_entries.remove(i));
+            let created = existing.is_none();
+            let mut entry = match existing {
+                Some(e) => e,
+                None => {
+                    let (start_rect, _) = if motion.reduced { (target_rect, target_rect.h / 2.0) } else { m.offscreen(self.ctx.w) };
+                    let s = Surface::new(&cx, &self.style, size, &what, start_rect, (0.5, 0.0))?;
+                    panels_kids.InsertAtTop(&s.glass.root)?;
+                    s.glass.show()?;
+                    if !motion.reduced {
+                        s.glass.root.SetCenterPoint(windows_numerics::Vector3 { X: target_rect.cx() * k, Y: target_rect.y * k, Z: 0.0 })?;
+                        let _ = water_drop(&s.glass.root, profile.drop_in, true);
+                        let _ = fade(&s.glass.root, Some(0.0), 1.0, Duration::from_millis(160), Duration::ZERO);
+                    }
+                    IslandEntry { seq: ni.seq, surface: s, ring: None, phase: ni.phase, slot }
+                }
+            };
+
+            let phase_changed = created || entry.phase != ni.phase;
+            let spring = (!motion.reduced).then(|| match ni.phase {
+                Phase::DropIn => Spring::new(profile.drop_omega, 0.78),
+                Phase::Expanded => Spring::new(profile.expand_omega, 0.80),
+                Phase::Collapse => Spring::new(profile.collapse_omega, 0.90),
+                Phase::Exit => Spring::new(profile.exit_omega, 0.94),
+            });
+            let paint_dirty = dirty | if phase_changed { views::topic::NOTES } else { 0 };
+            entry.surface.update(&cx, &what, target_rect, paint_dirty, spring)?;
+
+            if ni.phase == Phase::Expanded && (phase_changed || entry.ring.is_none()) {
+                if let Some(old) = entry.ring.take() {
+                    let _ = entry.surface.glass.content.Children()?.Remove(&old.visual);
+                }
+                let (rcx, rcy, rr) = m.ring_bounds();
+                let stroke = (2.4 * m.factor * k).max(1.5);
+                let col = views::island::ring_color(st, &ni.toast.note);
+                let ring = CountdownRing::new(&self.gfx, 0.0, 0.0, rr * k, stroke, col)?;
+                let half = ring.visual.Size()?.X / 2.0;
+                entry.surface.glass.pin_offset(&ring.visual.cast()?, (rcx * k - half).round(), (rcy * k - half).round())?;
+                entry.surface.glass.content.Children()?.InsertAtTop(&ring.visual)?;
+                let delay = if motion.reduced || !phase_changed { Duration::ZERO } else { profile.ring_delay };
+                ring.start(ni.hold.saturating_sub(delay), Duration::from_millis(240), delay)?;
+                entry.ring = Some(ring);
+            } else if ni.phase == Phase::Collapse && phase_changed {
+                if let Some(ring) = &entry.ring {
+                    let _ = ring.hide(Duration::from_millis(140));
+                }
+            } else if ni.phase == Phase::Exit && phase_changed {
+                if let Some(old) = entry.ring.take() {
+                    let _ = entry.surface.glass.content.Children()?.Remove(&old.visual);
+                }
+                if !motion.reduced {
+                    entry.surface.glass.root.SetCenterPoint(windows_numerics::Vector3 { X: target_rect.cx() * k, Y: m.top_margin * k, Z: 0.0 })?;
+                    let _ = water_drop(&entry.surface.glass.root, profile.exit, false);
+                }
+                let fade_dur = profile.exit.saturating_sub(Duration::from_millis(20)).max(Duration::from_millis(140));
+                let _ = fade(&entry.surface.glass.root, None, 0.0, fade_dur, Duration::from_millis(20));
+            }
+
+            entry.phase = ni.phase;
+            entry.slot = slot;
+            next_entries.push(entry);
+        }
+        self.notif_islands = next_entries;
         Ok(())
     }
 
@@ -653,7 +821,8 @@ impl Overlay {
         if !self.thumbs.is_empty() && !self.thumbs.sources_match(&list) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let (delay, fade) = (motion.content_out().mul_f32(0.5), motion.content_in());
+            // The old ones stay until the new ones are there, so there is nothing to wait for.
+            let (delay, fade) = (Duration::ZERO, motion.content_in());
             if fade.is_zero() {
                 self.thumbs_fade = None;
                 self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
@@ -670,8 +839,8 @@ impl Overlay {
             self.thumbs.show_opacity(&list, 9.0 * self.scale, alpha);
             return;
         }
-        let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
+        // They come into view together with the panel. Any later, and its empty dark boxes are seen first.
+        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { Duration::ZERO };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
@@ -748,6 +917,13 @@ impl Overlay {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
+        for e in &self.notif_islands {
+            if e.phase != smooth_core::island::Phase::Exit {
+                let s = &e.surface;
+                let r = px(s.rect, k);
+                v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
+            }
+        }
         if v != self.region {
             let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
             if bounds != self.input_bounds {
@@ -786,6 +962,11 @@ impl Overlay {
                 }
             }
         }
+        for (idx, e) in self.notif_islands.iter_mut().enumerate() {
+            if std::mem::take(&mut e.surface.swapped) {
+                out.push(Slot::Island(idx));
+            }
+        }
         for s in [&mut self.tip, &mut self.cargo].into_iter().flatten() {
             s.swapped = false;
         }
@@ -796,6 +977,7 @@ impl Overlay {
             Slot::Menu => self.menu.as_ref(),
             Slot::Sheet => self.sheet.as_ref(),
             Slot::Pop => self.pop.as_ref(),
+            Slot::Island(i) => self.notif_islands.get(i).map(|e| &e.surface),
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &b.1),
         }
     }
@@ -806,6 +988,7 @@ impl Overlay {
             Slot::Menu => self.menu.as_mut(),
             Slot::Sheet => self.sheet.as_mut(),
             Slot::Pop => self.pop.as_mut(),
+            Slot::Island(i) => self.notif_islands.get_mut(i).map(|e| &mut e.surface),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
         }?;
         Some(f(&cx, surface))
@@ -813,6 +996,7 @@ impl Overlay {
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
         let mut slots = vec![Slot::Menu, Slot::Sheet, Slot::Pop];
+        slots.extend((0..self.notif_islands.len()).map(Slot::Island));
         // An open panel covers its neighbours.
         let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
@@ -1024,7 +1208,13 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter_mut()
+            .map(|b| &mut b.1)
+            .chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten())
+            .chain(self.notif_islands.iter_mut().map(|e| &mut e.surface))
+        {
             soon(s.tick(now));
         }
         self.leaving.retain_mut(|(s, c)| {
@@ -1045,10 +1235,9 @@ impl Overlay {
             self.thumbs_at = None;
             self.thumbs_for.clear();
             if !list.is_empty() {
-                self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
-            }
-            if moving {
-                soon(Some(now + Duration::from_millis(16)));
+                self.thumbs_fade = Some((now, Duration::ZERO, THUMBS_IN));
+                self.thumbs.show_opacity(&list, 9.0 * self.scale, 0.0);
+                soon(Some(now + Duration::from_millis(8)));
             }
         } else if self.thumbs_at.is_none() && !list.is_empty() && (moving || self.thumbs_fade.is_some()) {
             let alpha = self.thumb_alpha(now);
@@ -1057,7 +1246,7 @@ impl Overlay {
                 self.thumbs_fade = None;
             }
             if moving || self.thumbs_fade.is_some() {
-                soon(Some(now + Duration::from_millis(16)));
+                soon(Some(now + Duration::from_millis(8)));
             }
         }
         soon(self.thumbs_at);
@@ -1120,6 +1309,9 @@ enum ThumbPlan {
     Keep,
     Wait(Instant),
 }
+
+/// The first pictures come into view this fast.
+const THUMBS_IN: Duration = Duration::from_millis(120);
 
 /// Decide whether live window previews need a new reveal timer. Repeated refreshes while a popover
 /// is still opening must keep the first deadline instead of pushing it forward indefinitely.

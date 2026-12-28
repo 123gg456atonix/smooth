@@ -3,6 +3,30 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0-light.1
+
+The first version of Smooth Light. What is below this one is from the official Smooth.
+
+### New
+
+- **Live Liquid Glass that costs much less.** It only looks at what is behind the glass, slows down when nothing moves, and stops
+  when a full-screen program hides the bar.
+- **Steam downloads on the bar**, with the game's picture, a speed graph, pause and resume. A second click opens Steam.
+- **Notifications at the top of the screen**, in glass, with a countdown ring and stacking. By ChamathSadaru.
+- **Speeds in MB/s or Mbps**, for downloads and the network.
+- **Choose what stands beside the song**: the sound wave, the buttons, or the buttons with a progress bar.
+- **Lyrics keep the pill at one width**, which you can set.
+
+### Fixed
+
+- Notifications could make Windows write to the disk without end. Based on work by avram-florin.
+- Window previews flickered, most of all while a video was playing.
+- The colour picker flickered and could show the window underneath.
+- Panels opened with a visible jump in quality, and pills jittered at the end of opening.
+- A hidden bar came back with an old picture in its glass.
+- The fog symbol in the weather was a white box.
+- Memory kept growing while you used it.
+
 ## 0.6.0
 
 ### New

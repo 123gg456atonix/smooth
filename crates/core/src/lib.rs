@@ -10,7 +10,9 @@ pub mod edit;
 pub mod feeds;
 pub mod i18n;
 pub mod ics;
+pub mod island;
 pub mod layout;
+pub mod live;
 pub mod looks;
 pub mod lyrics;
 pub mod mouse;
@@ -19,6 +21,7 @@ pub mod release;
 pub mod removal;
 pub mod search;
 pub mod stash;
+pub mod steam;
 pub mod store;
 pub mod tasks;
 pub mod toast;
@@ -31,3 +34,8 @@ pub use smooth_shapes::{color, geom, rect, Rect};
 
 /// The one place the product name lives.
 pub const APP: &str = "Smooth";
+/// What this edition calls itself in front of people. Files, settings and the entry for starting with Windows keep the
+/// name above, so that only one Smooth is ever in charge of the taskbar.
+pub const EDITION: &str = "Smooth Light";
+/// The version of Smooth it is made from, and its own number.
+pub const EDITION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-light.1");

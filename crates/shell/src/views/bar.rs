@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, Ring};
+use smooth_core::config::{Ai, Beside, Count, Detail, DiskShows, Edge, Island, Rate, Ring};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -81,6 +81,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
                 Some(s.detail.clone())
             }
             Island::ShowDesktop => Some(s.label.clone()),
+            Island::Steam => Some(s.detail.clone()),
             _ => None,
         };
     }
@@ -97,7 +98,7 @@ fn detail(st: &State, i: Island) -> String {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
-        Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::Network => format!("{} {}, {} {}", tr("Download"), speed(st, s.down), tr("Upload"), speed(st, s.up)),
         Island::Ai => {
             let now = utc(st);
             let all: Vec<_> = on_bar(st)
@@ -113,6 +114,17 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
+        Island::Steam => st.steam.as_ref().map_or(String::new(), |p| {
+            let mut v = vec![format!("{} / {}", bytes(p.done), bytes(p.total))];
+            if p.paused {
+                v.push(tr("Paused").into());
+            }
+            if p.speed > 0.0 {
+                v.push(speed(st, p.speed));
+            }
+            v.extend(p.left().map(|s| tr("{} left").replace("{}", &span(s.max(1)))));
+            v.join(", ")
+        }),
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
         _ => String::new(),
     }
@@ -151,6 +163,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Steam => Some((super::settings::island_name(i).into(), Act::Toggle(What::Widget(i)))),
         Island::Custom => Some(("Custom widgets".to_string(), Act::Toggle(What::Widget(i)))),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
@@ -191,8 +204,28 @@ pub fn limit(ai: &Ai, used: f32) -> String {
         Count::Used => p,
     }
 }
-pub fn speed(v: f64) -> String {
-    format!("{}{}", bytes(v as u64), tr("/s"))
+/// `v`: bytes a second.
+pub fn speed(st: &State, v: f64) -> String {
+    if st.cfg.bar.rate == Rate::Bytes {
+        return format!("{}{}", bytes(v as u64), tr("/s"));
+    }
+    // Bits are counted in thousands.
+    let v = v * 8.0;
+    match v {
+        1e9.. => format!("{:.2} Gbps", v / 1e9),
+        1e8.. => format!("{:.0} Mbps", v / 1e6),
+        1e6.. => format!("{:.1} Mbps", v / 1e6),
+        _ => format!("{:.0} Kbps", v / 1e3),
+    }
+}
+/// The highlight behind a picture that grows under the pointer reaches as far as the picture then does.
+fn halo(st: &State, spot: Rect, icon: Rect) -> Option<Rect> {
+    const ROOM: f32 = 3.0;
+    let more = icon.h * crate::surface::GROWTH + ROOM;
+    st.cfg.bar.magnify.then(|| {
+        let (top, bottom) = if st.cfg.bar.edge == Edge::Bottom { (spot.y.min(icon.bottom() - more), spot.bottom()) } else { (spot.y, spot.bottom().max(icon.y + more)) };
+        rect(spot.x, top, spot.w, bottom - top)
+    })
 }
 
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
@@ -208,11 +241,23 @@ pub fn sky_glyph(s: Sky, day: bool) -> &'static str {
         Sky::Clear if day => "☀️",
         Sky::Clear => "🌙",
         Sky::Partly if day => "⛅",
-        Sky::Partly | Sky::Cloudy => "☁️",
-        Sky::Fog => "🌫️",
+        // The fog of Windows is a white square.
+        Sky::Partly | Sky::Cloudy | Sky::Fog => "☁️",
         Sky::Rain => "🌧️",
         Sky::Snow => "🌨️",
         Sky::Storm => "⛈️",
+    }
+}
+/// The sky in the middle of `r`. Fog is a cloud with mist below it.
+pub fn sky(ui: &Ui, s: Sky, day: bool, r: Rect, size: f32) {
+    let c = ui.c;
+    let fog = s == Sky::Fog;
+    ui.center(sky_glyph(s, day), r.offset(0.0, if fog { -size * 0.16 } else { 0.0 }), size, 400, c.text);
+    if fog {
+        for (y, w) in [(0.30, 0.96), (0.50, 0.62)] {
+            let h = (size * 0.09).max(1.0);
+            ui.p.fill(rect(r.cx() - size * w / 2.0, r.cy() + size * y, size * w, h), h / 2.0, c.text.alpha(c.text.a * 0.62));
+        }
     }
 }
 pub fn degrees(st: &State, t: f32) -> String {
@@ -280,6 +325,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Steam if st.steam.is_none() => return,
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -298,7 +344,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             };
             if let Some(w) = &st.weather {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+                    f.add(19.0, |ui, r| sky(ui, w.sky, w.day, r, 14.0));
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
@@ -399,7 +445,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);
                 f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
+                f.sized(&speed(st, v), if st.cfg.bar.rate == Rate::Bits { "888.8 Mbps" } else { "88.8 MB/s" }, 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
             }
         }
@@ -507,6 +553,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
+        Island::Steam => {
+            let Some(p) = &st.steam else { return };
+            f.icon(if p.paused { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
+            f.gap(8.0);
+            let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
+            f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
+            f.gap(9.0);
+            f.add(64.0, |ui, r| {
+                let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+                ui.p.fill(b, 2.5, c.track);
+                ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
+            });
+            f.gap(9.0);
+            f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+        }
         Island::Custom => {
             f.icon(g::BOLT, 14.0, c.dim);
             f.gap(8.0);
@@ -563,6 +624,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
+        s.halo = halo(st, a, a.center(icon, icon));
     });
     let tasks = st.tasks_on(ctx.monitor);
     let n = tasks.len().min(ctx.apps);
@@ -578,6 +640,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
+            s.halo = halo(st, s.r, icon);
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
@@ -703,7 +766,9 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(10.0);
             let second = st.lyric().unwrap_or(&t.artist);
             let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(second, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            // Every line of a song has another length, and a pill that follows them all is never still.
+            let steady = st.cfg.home.lyrics && st.cfg.home.steady_lyrics;
+            let shown = if steady { st.cfg.home.lyrics_width } else { w.clamp(60.0, 210.0) };
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
                 let second = st.lyric().unwrap_or(&t.artist);
@@ -718,9 +783,34 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(second, a, 11.5, 400, if st.lyric().is_some() { c.accent } else { c.dim });
                 }
             });
-            f.gap(14.0);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(16.0);
+            let how = st.cfg.home.beside;
+            if how == Beside::Playback && t.duration > 0.0 {
+                let from = f.x - shown;
+                let h = f.h;
+                if let Some(ui) = &mut f.ui {
+                    let b = rect(from, h - 5.5, shown, 2.5);
+                    ui.p.fill(b, 1.25, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * (t.now() / t.duration) as f32).max(2.5), b.h), 1.25, music_color(st));
+                }
+            }
+            if how == Beside::Wave {
+                f.gap(14.0);
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+                f.gap(16.0);
+                return;
+            }
+            use smooth_platform::media::Cmd;
+            f.gap(8.0);
+            let toggle = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+            for (there, (glyph, label), cmd) in [(t.can_prev, (g::PREV, tr("Previous")), Cmd::Prev), (true, toggle, Cmd::Toggle), (t.can_next, (g::NEXT, tr("Next")), Cmd::Next)] {
+                if there {
+                    f.add(30.0, |ui, r| {
+                        let r = r.center(30.0, 30.0);
+                        ui.icon_button(r, glyph, label, Act::Media(cmd));
+                    });
+                }
+            }
+            f.gap(9.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

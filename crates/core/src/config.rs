@@ -53,6 +53,14 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// How a speed is told: megabytes or megabits a second.
+    Rate { Bytes, Bits }
+);
+choice!(
+    /// What stands beside the song in the pill: the sound itself, the buttons, or those and how far it is.
+    Beside { Wave, Buttons, Playback }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// Surface material mode: classic frosted blur or iOS-style Liquid Glass.
@@ -67,6 +75,29 @@ choice!(
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
+choice!(
+    /// Size of the top notification island. `Auto` follows the app's general size.
+    IslandSize { Auto, Small, Normal, Large }
+);
+choice!(
+    /// Which screen shows the top notification island.
+    IslandScreen { Main, Cursor, All }
+);
+choice!(
+    /// Animation feel of the top notification island.
+    IslandSpeed { Smooth, Fast, UltraSmooth }
+);
+
+impl IslandSize {
+    pub fn factor(self) -> f32 {
+        match self {
+            IslandSize::Auto | IslandSize::Normal => 1.0,
+            IslandSize::Small => 0.86,
+            IslandSize::Large => 1.18,
+        }
+    }
+}
+
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -118,6 +149,8 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Custom,
+    /// There only while Steam downloads something.
+    Steam,
 }
 
 impl Island {
@@ -136,6 +169,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
         Island::Custom,
+        Island::Steam,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -246,6 +280,7 @@ pub struct Bar {
     /// dongle every few minutes. Nothing is shown when no mouse answers.
     pub mouse_battery: bool,
     pub disk: DiskShows,
+    pub rate: Rate,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -273,6 +308,10 @@ impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
 }
+impl Home {
+    pub const LYRICS_MIN: f32 = 100.0;
+    pub const LYRICS_MAX: f32 = 400.0;
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -286,6 +325,11 @@ pub struct Home {
     /// Fetch synced lyrics from LRCLIB for the playing song. Off by default:
     /// it is the one media feature that sends a song title off the PC.
     pub lyrics: bool,
+    /// With lyrics the pill keeps one width, whatever the length of the line that is sung.
+    pub steady_lyrics: bool,
+    /// That width, of the words alone.
+    pub lyrics_width: f32,
+    pub beside: Beside,
     /// Prefer Spotify when several media apps expose Windows SMTC sessions.
     pub prefer_spotify: bool,
     pub focus_minutes: i64,
@@ -313,6 +357,11 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    /// Show notifications in an animated island at the top of the screen.
+    pub island: bool,
+    pub island_size: IslandSize,
+    pub island_screen: IslandScreen,
+    pub island_speed: IslandSpeed,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -450,6 +499,7 @@ impl Default for Bar {
             labels: true,
             mouse_battery: true,
             disk: DiskShows::Free,
+            rate: Rate::Bytes,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -460,7 +510,20 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, prefer_spotify: true, focus_minutes: 25 }
+        Self {
+            media: true,
+            timer: true,
+            stash: true,
+            todo: true,
+            notifications: true,
+            calendar: true,
+            lyrics: false,
+            steady_lyrics: true,
+            beside: Beside::Wave,
+            lyrics_width: 210.0,
+            prefer_spotify: true,
+            focus_minutes: 25,
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -475,7 +538,19 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            island: false,
+            island_size: IslandSize::Auto,
+            island_screen: IslandScreen::Main,
+            island_speed: IslandSpeed::Smooth,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            muted: vec![],
+        }
     }
 }
 impl Default for Games {
@@ -556,7 +631,7 @@ impl Config {
     }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
-        self.home.notifications || self.alerts.in_pill || self.alerts.codes
+        self.home.notifications || self.alerts.in_pill || self.alerts.island || self.alerts.codes
     }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -583,6 +658,7 @@ impl Config {
         self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 54.0);
         self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 76.0);
         self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 0.0);
+        self.home.lyrics_width = clamp(self.home.lyrics_width, Home::LYRICS_MIN, Home::LYRICS_MAX, 210.0).round();
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -688,5 +764,22 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    #[test]
+    fn notification_island_config_round_trip() {
+        let mut c = Config::default();
+        assert!(!c.alerts.island);
+        assert_eq!(c.alerts.island_size, IslandSize::Auto);
+        assert_eq!(c.alerts.island_screen, IslandScreen::Main);
+        assert_eq!(c.alerts.island_speed, IslandSpeed::Smooth);
+        c.alerts.island = true;
+        c.alerts.island_size = IslandSize::Large;
+        c.alerts.island_screen = IslandScreen::Cursor;
+        c.alerts.island_speed = IslandSpeed::UltraSmooth;
+        c.home.notifications = false;
+        c.alerts.in_pill = false;
+        c.alerts.codes = false;
+        assert!(c.reads_notifications());
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 }

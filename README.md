@@ -1,17 +1,19 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<h1 align="center">Smooth Light</h1>
+<p align="center">A lighter Liquid Glass edition of <a href="https://github.com/fursonek/smooth">Smooth</a>, a taskbar and Start replacement for Windows 11.</p>
+<p align="center"><a href="RELEASE_NOTES.md">What is new and how to get it</a> · <a href="CREDITS.md">Credits</a></p>
+
+> **Unofficial, and a beta.** This is a modified version of [fursonek/smooth](https://github.com/fursonek/smooth) 0.6.0, by way of
+> [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) v0.6.0-fork.2, changed in December 2026. Please do not take problems
+> with it to those projects. It has been tested on one computer. `smooth --try` starts it next to the normal taskbar and changes nothing.
+
+**Only in this edition:** live glass at a fraction of the cost, Steam downloads on the bar, notifications at the top of the screen, speeds
+in MB/s or Mbps, a choice of what stands beside the song, and lyrics that keep the pill at one width. [RELEASE_NOTES.md](RELEASE_NOTES.md)
+has the details and the measurements.
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
-written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
-
-> **State: 0.6, early.** It runs, and it is careful with your taskbar, but it is young, so expect
-> rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
-
-<p align="center"><a href="https://discord.gg/ypYdthMUR6"><img src="docs/images/discord.webp" width="100%" alt="Join us on Discord: get help, show your desktop, talk to the people who build it"></a></p>
+*The pictures here are from the official Smooth.*
 
 ## What it does
 
@@ -116,7 +118,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+`smooth.exe` comes with each release of this edition. It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -132,36 +134,18 @@ Visual Studio C++ build tools, and run `cargo build --release`; the program is t
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+**Updates** do not come from inside. The updater is switched off, because it would put the official Smooth in the place of this one.
 
-## What it costs
-
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
-
-| | |
-|---|---|
-| Program file | 4.2 MB, nothing beside it |
-| From starting it to seeing the bar | 120–150 ms |
-| Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
-| Private memory, three screens | 37 MB |
-| Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
-| The guard process | under 1 MB |
-
-The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
-time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
+It uses the same settings and the same place in Windows as the official Smooth, so only one of them runs at a time.
 
 ## Privacy
 
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
-else talks to the network only once you switch it on:
+There is no telemetry and no account. Nothing talks to the network until you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
+| Lyrics | the title, artist and length of the song, to [LRCLIB](https://lrclib.net) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
@@ -212,7 +196,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
 The film and the banner above are code too: see [`film`](film).
 
-## Additional features in this branch
+## Features that came with the fork
 
 - **Liquid Glass & backdrop controls:** D3D11 HLSL Liquid Glass material (`Material::Glass`) with `MagCapture` live background refraction, bevel refraction, chromatic dispersion, directional specular light, splay sheen, border hairline, linear zero-tint frost diffusion, collapsible options, resource warning menu, and `games.blur_in_fullscreen` auto-fallback/prune. Blur mode includes a `0–24` blur radius slider, and both modes support shadow toggle, radius (`0–64`), and opacity (`0.0–1.0`). Configured through `GlassOptions` in `smooth-compose`.
 - **Press styles & custom logo:** App icon press animation styles (`Bubbly`, `macOS`, `Windows`) and a custom logo image picker (`look.logo`) replacing the built-in mark on the Start button and Welcome/Settings views.
@@ -222,7 +206,7 @@ The film and the banner above are code too: see [`film`](film).
 
 ## Licence
 
-The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
+[CREDITS.md](CREDITS.md) says who made what. The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
