@@ -1330,6 +1330,8 @@ impl App {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 self.raw_walls = raw.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                // Pieces must not be put into these pictures: the next look has to bring whole screens again.
+                jobs::glass_from_scratch();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
                 let glass = !self.walls.is_empty() || !self.raw_walls.is_empty();
                 if accent != st.accent || glass {

@@ -342,18 +342,20 @@ impl Overlay {
         let here = |i: &Island, s: &Surface| self.side.shows(*i) && s.glass.visible();
         let bar = self.bar.iter().filter(|(i, s)| here(i, s) && !tall(s)).flat_map(|(_, s)| both(s));
         let back = self.bar.iter().filter(|(_, s)| self.awaited.is_some() && !tall(s)).map(|(_, s)| px(s.rect, self.scale));
-        let grown = self.bar.iter().filter(|(i, s)| here(i, s) && tall(s)).flat_map(|(_, s)| both(s));
         let as_rect = |a: Area| rect(a.0 as f32, a.1 as f32, a.2 as f32, a.3 as f32);
         let roams = |s: &Surface| matches!(&s.what, What::Carried(_));
-        let open = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().filter(|s| s.glass.visible()).flat_map(|s| {
+        let open_roams = [&self.tip, &self.cargo].into_iter().flatten().any(roams);
+        // Pad panel capture bounds slightly so spring overshoot never triggers a MagCapture resize/DOUBT reset.
+        let open_room = if open_roams { 0.0 } else { self.glass_room() + 28.0 * self.scale };
+        let open = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| {
             if roams(s) {
-                [as_rect(live::roaming(s.glass.target().rect, screen)); 2]
+                as_rect(live::roaming(s.glass.target().rect, screen))
             } else {
-                both(s)
+                s.glass.target().rect
             }
         });
-        let room = if self.cargo.as_ref().is_some_and(roams) { 0.0 } else { self.glass_room() };
-        [live::around(bar.chain(back), self.glass_room(), screen), live::around(open.chain(grown), room, screen)]
+        let grown_targets = self.bar.iter().filter(|(i, s)| here(i, s) && tall(s)).map(|(_, s)| s.glass.target().rect);
+        [live::around(bar.chain(back), self.glass_room(), screen), live::around(open.chain(grown_targets), open_room, screen)]
     }
 
     /// Updates only the live Liquid Glass lens texture without repainting UI content or scroll state.

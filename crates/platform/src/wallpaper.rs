@@ -56,18 +56,18 @@ pub fn current(x: i32, y: i32) -> Picture {
     read().unwrap_or(Picture::Colour(20, 22, 30))
 }
 
-/// Captures the live screen (including open apps, browsers, videos, and Wallpaper Engine)
-/// through the Windows Magnification API using `MW_FILTERMODE_EXCLUDE` so Smooth's own
-/// overlay windows are omitted from Smooth's capture *without* setting `WDA_EXCLUDEFROMCAPTURE`.
-/// That keeps Smooth completely visible in screenshots (`Win+Shift+S`, PrintScreen, OBS, etc.).
 /// A number that tells two pictures apart, from one in a hundred of their pixels.
 fn glance(bgra: &[u8]) -> u64 {
     bgra.as_chunks::<4>().0.iter().step_by(101).fold(bgra.len() as u64, |n, p| (n ^ u32::from_le_bytes(*p) as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// So many black pictures are not believed after a change of size. Then it is really dark there.
-const DOUBT: u32 = 4;
+const DOUBT: u32 = 2;
 
+/// Captures the live screen (including open apps, browsers, videos, and Wallpaper Engine)
+/// through the Windows Magnification API using `MW_FILTERMODE_EXCLUDE` so Smooth's own
+/// overlay windows are omitted from Smooth's capture *without* setting `WDA_EXCLUDEFROMCAPTURE`.
+/// That keeps Smooth completely visible in screenshots (`Win+Shift+S`, PrintScreen, OBS, etc.).
 pub struct MagCapture {
     /// The first picture of a new size is often black, whatever there is to see, and the first of another place
     /// still shows the one before.

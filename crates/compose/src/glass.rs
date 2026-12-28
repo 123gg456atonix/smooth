@@ -761,11 +761,14 @@ impl Glass {
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
             // In Liquid Glass mode, menus over panels follow glass_frost instead of look.blur.
+            // Skip stacking the compositor BackdropBrush behind an active raw-wall Liquid Glass lens
+            // so rounded corners, resizes, or initial frames cannot flash a mismatched backdrop.
             let menu_blur = match s.liquid {
                 Some(liq) => (liq.frost * s.scale).max(0.0),
                 None => s.frost_blur,
             };
-            let show = live && menu_blur > 0.25;
+            let lens_active = s.liquid.is_some() && s.raw_wall.is_some();
+            let show = live && !lens_active && menu_blur > 0.25;
             if show {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
@@ -988,8 +991,8 @@ impl Glass {
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
         if self.visible() && self.liquid_cache.borrow().is_some() && !self.settled(now) {
             self.settling.set(true);
-            // Everything that happens asks for a look here, and more than one picture for a frame of the monitor is a waste.
-            const FRAME: Duration = Duration::from_millis(6);
+            // Pace spring rebakes to ~60 Hz so we do not flood the 2-buffer FLIP_SEQUENTIAL swap chain.
+            const FRAME: Duration = Duration::from_millis(16);
             if let Some(t) = self.baked.get().map(|t| t + FRAME).filter(|t| now < *t) {
                 return Ok(Some(t));
             }

@@ -765,6 +765,8 @@ fn glass_loop(link: &Link) {
     let (mut epoch, kept) = std::mem::take(&mut *GLASS_WHOLE.lock().unwrap());
     let mut whole: std::collections::HashMap<isize, (i32, i32)> = kept.into_iter().collect();
     let mut stirred = 0;
+    // Whether the windows were watched too, the last time.
+    let mut mode = None;
     // When a panel was last open.
     let mut used: Option<Instant> = None;
     loop {
@@ -779,7 +781,9 @@ fn glass_loop(link: &Link) {
             continue;
         }
         let e = GLASS_EPOCH.load(SeqCst);
-        if e != epoch {
+        // What was last seen one way says nothing about the picture the interface has after the other.
+        let switched = mode.replace(t.live_apps).is_some_and(|m| m != t.live_apps);
+        if e != epoch || switched {
             epoch = e;
             whole.clear();
             eyes.values_mut().for_each(|e| e.last.clear());
@@ -816,10 +820,25 @@ fn glass_loop(link: &Link) {
                 if eye.due <= start {
                     let mut news = false;
                     if let Some(p) = os::wallpaper::capture_desktop(x, y, w, h) {
-                        news = eye.last != p.bgra;
+                        // Only a part can be sent when the interface has the whole picture it belongs to.
+                        let full = (p.w, p.h) == (w as u32, h as u32);
+                        let part = full && whole.get(&id) == Some(&(w, h)) && eye.last.len() == p.bgra.len();
+                        let changed = if part { live::changed(&eye.last, &p.bgra, w as usize) } else { None };
+                        news = if part { changed.is_some() } else { eye.last != p.bgra };
                         if news {
                             eye.last.clone_from(&p.bgra);
-                            out.push(GlassPiece { screen: id, at: None, p });
+                            out.push(match changed {
+                                Some(n) => {
+                                    let p = Pixels { w: n.2 as u32, h: n.3 as u32, bgra: live::cut(&eye.last, w as usize, n) };
+                                    GlassPiece { screen: id, at: Some(n), p }
+                                }
+                                None => {
+                                    if full {
+                                        whole.insert(id, (w, h));
+                                    }
+                                    GlassPiece { screen: id, at: None, p }
+                                }
+                            });
                         }
                     }
                     eye.due = start + eye.pace.next(news);
