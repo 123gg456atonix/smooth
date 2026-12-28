@@ -2,6 +2,7 @@
 //! tokens the shell is built from. No OS code.
 
 mod drawn;
+pub use drawn::AWAY;
 use drawn::*;
 pub use drawn::{Curve, Ease};
 use std::rc::Rc;
@@ -108,6 +109,14 @@ impl From<Path> for Pair {
     }
 }
 impl Path {
+    /// How long it takes from beginning to end.
+    pub fn time(&self) -> Duration {
+        match *self {
+            Path::Jump => Duration::ZERO,
+            Path::Spring(s) => Duration::from_secs_f32(s.settle(0.0005)),
+            Path::Drawn { curve, pace, .. } => Duration::from_secs_f32(curve.time() / pace),
+        }
+    }
     /// The part of the way that is done, every `STEP`, for somebody who is in a hurry by `haste`.
     fn steps(&self, haste: f32) -> Vec<f32> {
         match *self {
@@ -364,10 +373,7 @@ impl Motion {
     }
     /// One panel, or one page of it, takes the place of the one beside it. All that moves then moves like this.
     pub fn switch(&self) -> Path {
-        if self.reduced {
-            return Path::Jump;
-        }
-        Path::Drawn { curve: &SWITCH, pace: self.k(), swing: 1.0 }
+        self.plain(&SWITCH)
     }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)
@@ -378,14 +384,20 @@ impl Motion {
     pub fn popover(&self) -> Duration {
         self.time(140.0)
     }
-    /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
-    /// what is close swings the most, so the bar looks fullest where the pointer is.
-    pub fn emerge(&self, near: f32) -> Option<Spring> {
-        self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
+    /// An island coming over the edge of the screen.
+    pub fn reveal(&self) -> Path {
+        self.plain(&REVEAL)
     }
     /// Going back over it.
-    pub fn sink(&self) -> Option<Spring> {
-        self.spring(24.0, 1.0)
+    pub fn hide(&self) -> Path {
+        self.plain(&HIDE)
+    }
+    /// Exactly as it was drawn, however far it goes.
+    fn plain(&self, curve: &'static Curve) -> Path {
+        if self.reduced {
+            return Path::Jump;
+        }
+        Path::Drawn { curve, pace: self.k(), swing: 1.0 }
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
@@ -506,7 +518,9 @@ mod tests {
             (62.0, 424.5, o.down, [226.6, 376.8, 411.6, 427.0, 431.2, 430.0]),
             (552.0, 340.0, c.across, [501.0, 351.9, 326.1, 326.6, 336.2, 342.3]),
             (424.5, 62.0, c.down, [338.9, 122.4, 72.7, 51.6, 48.2, 52.2]),
-            (359.5, 139.0, m.switch(), [336.2, 272.4, 197.5, 166.6, 153.8, 146.2]),
+            (359.5, 139.0, m.switch(), [329.6, 241.6, 177.2, 157.3, 147.2, 141.7]),
+            (534.5, 458.0, m.reveal(), [474.5, 457.3, 453.2, 454.6, 456.2, 457.3]),
+            (458.0, 534.5, m.hide(), [461.9, 481.6, 534.5, 534.5, 534.5, 534.5]),
             (340.0, 552.0, po.across, [417.4, 525.0, 539.7, 545.0, 548.2, 550.1]),
             (62.0, 424.5, po.down, [124.2, 303.8, 392.3, 408.4, 416.0, 420.5]),
             (552.0, 340.0, pc.across, [468.0, 366.4, 354.3, 348.3, 344.6, 342.2]),
@@ -688,14 +702,12 @@ mod tests {
         let m = Motion::default();
         assert!(m.wave(0.0).is_zero() && m.wave(-5.0).is_zero());
         assert!(m.wave(100.0) < m.wave(300.0) && m.wave(1e6) <= Duration::from_millis(121));
-        assert!(m.emerge(1.0).unwrap().overshoot() > m.emerge(0.0).unwrap().overshoot());
     }
 
     #[test]
     fn calm_never_overshoots() {
         let m = Motion { style: Style::Calm, ..Default::default() };
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
-        assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
     }
 }

@@ -66,9 +66,8 @@ oscillation.
 
 Three things move on layers of their own, so that they never have to know about each other:
 
-- An island sits in a *carrier* (`compose/play.rs`) that takes it over the edge of the screen and back. All islands set out from the pointer: the delay grows
-  with the distance to it, and what is close starts smaller and is damped less, so it swings further. That is why the bar looks fullest where the
-  pointer is. A carrier that is called back halfway turns around where it is.
+- An island sits in a *carrier* (`compose/play.rs`) that takes it over the edge of the screen and back, as drawn (`Motion::reveal`,
+  `Motion::hide`). They set out one after another, beginning at the pointer. A carrier that is called back halfway turns around where it is.
 - An app icon is two visuals. The outer one glides along the bar and grows under the pointer, by an expression; the inner one is squashed by a click
   and hops.
 - The highlight of a button is squeezed, and a round light clipped to the button spreads from the click. It is thrown away afterwards.

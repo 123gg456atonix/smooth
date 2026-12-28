@@ -103,16 +103,22 @@ impl Slide {
     pub fn at(&self, now: Instant) -> (f32, f32) {
         (self.x.value(now), self.y.value(now))
     }
-    /// Go to `to`, from where it is. What moves runs out softly first.
-    pub fn go(&mut self, now: Instant, to: (f32, f32), how: impl Into<Path>) -> Result<()> {
-        let how = how.into();
+    /// Go to `to`, from where it is, `after` that time. What moves runs out softly first.
+    pub fn go(&mut self, now: Instant, to: (f32, f32), how: Path, after: Duration) -> Result<()> {
         let c = self.props.Compositor()?;
         for (name, a, to) in [(h!("x"), &mut self.x, to.0), (h!("y"), &mut self.y, to.1)] {
-            let turn = a.turning(now, to, RUN_ON);
+            let mut turn = a.turning(now, to, RUN_ON);
+            turn.wait = turn.wait.max(after.as_secs_f32());
             a.go(now, to, how, turn, None);
             start(&c, &self.props, name, a, now)?;
         }
         Ok(())
+    }
+    /// Something that is only moved by this.
+    pub fn carries(&self, v: &ContainerVisual) -> Result<()> {
+        let x = v.Compositor()?.CreateExpressionAnimationWithExpression(h!("Vector3(s.x, s.y, 0)"))?;
+        x.SetReferenceParameter(h!("s"), &self.props)?;
+        v.StartAnimation(h!("Offset"), &x)
     }
     pub fn left(&self, now: Instant) -> Duration {
         self.x.left(now, 0.5).max(self.y.left(now, 0.5))
@@ -471,12 +477,6 @@ impl Glass {
             return Ok(());
         }
         go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
-    }
-    /// The point that stays while the glass grows, for expressions about it.
-    pub(crate) fn rest(&self, v: &Visual) -> Result<()> {
-        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(h!("Vector3(g.px, g.py, 0)"))?;
-        x.SetReferenceParameter(h!("g"), &self.props)?;
-        v.StartAnimation(h!("CenterPoint"), &x)
     }
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()

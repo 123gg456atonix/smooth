@@ -631,19 +631,6 @@ impl Page {
             Poke::Dip => play::dip(&v, 7.0 * up, cx.motion.bounce()),
         }
     }
-    /// The pictures come out one after another, starting at the pointer. `x` is where that is on the page.
-    pub fn emerge(&self, cx: &Cx, x: f32, after: Duration) -> Result<()> {
-        let down = if cx.st.cfg.bar.edge == Edge::Bottom { 30.0 } else { -30.0 } * cx.scale;
-        for l in self.sprites.values().filter(|l| l.sprite.magnify) {
-            let Some((_, p)) = &l.pic else { continue };
-            let far = (l.sprite.r.cx() - x).abs();
-            let after = after + cx.motion.wave(far * 2.2);
-            let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
-            go(&p.visual, h!("Offset.Y"), on.map(|_| down), 0.0, on, after)?;
-            scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
-        }
-        Ok(())
-    }
     /// The mark lies on its side while Start is open.
     pub fn turn(&mut self, cx: &Cx, on: bool) -> Result<()> {
         if std::mem::replace(&mut self.turned, on) == on {
@@ -1078,7 +1065,7 @@ impl Surface {
         for s in [&mut next.slide].into_iter().chain(still) {
             s.x = self.page.slide.x.shifted(by.0);
             s.y = self.page.slide.y.shifted(by.1);
-            s.go(now, (0.0, 0.0), t.path)?;
+            s.go(now, (0.0, 0.0), t.path, Duration::ZERO)?;
         }
         let way = (here.0 + by.0, here.1 + by.1);
         next.clip(&self.glass, true)?;
@@ -1087,7 +1074,7 @@ impl Surface {
         self.old.push(Old { what: before.0, at: before.1, page, until: now });
         for o in &mut self.old {
             let at = o.page.slide.at(now);
-            o.page.slide.go(now, (at.0 - way.0, at.1 - way.1), t.path)?;
+            o.page.slide.go(now, (at.0 - way.0, at.1 - way.1), t.path, Duration::ZERO)?;
             o.until = now + o.page.slide.left(now);
         }
         self.slides = true;

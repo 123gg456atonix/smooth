@@ -96,4 +96,9 @@ pub static PLAIN_CLOSE_ACROSS: Curve = Curve { unit: (552.0, 340.0), keys: &[(0.
 pub static PLAIN_CLOSE_DOWN: Curve = Curve { unit: (424.5, 62.0), keys: &[(0.0, 424.5, Cubic(0.70707, 0.084, 0.5017, 0.7324)), (10.0, 122.417, OUT)], end: (35.0, 62.0) };
 
 /// One thing takes the place of another, side by side.
-pub static SWITCH: Curve = Curve { unit: (359.5, 139.0), keys: &[(0.0, 359.5, Cubic(0.6446, 0.1768, 0.4948, 0.6728)), (14.0, 177.204, Cubic(0.0, 0.0, 0.2258, 1.0))], end: (35.0, 139.0) };
+pub static SWITCH: Curve = Curve { unit: (359.5, 139.0), keys: &[(0.0, 359.5, Cubic(0.6446, 0.1768, 0.4948, 0.6728)), (12.0, 177.204, Cubic(0.0, 0.0, 0.2258, 1.0))], end: (30.0, 139.0) };
+
+/// An island comes over the edge of the screen, and goes back. It is `AWAY` from its place then.
+pub const AWAY: f32 = 76.5;
+pub static REVEAL: Curve = Curve { unit: (534.5, 458.0), keys: &[(0.0, 534.5, Cubic(0.1589, 0.9654, 0.5698, 1.0576)), (15.0, 454.234, Elastic(1.0, 0.83))], end: (80.0, 458.0) };
+pub static HIDE: Curve = Curve { unit: (458.0, 534.5), keys: &[(0.0, 458.0, Cubic(0.571, 0.0, 0.7405, 0.3246))], end: (12.0, 534.5) };
