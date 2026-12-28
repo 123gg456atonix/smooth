@@ -34,7 +34,7 @@ Compared with 123gg456atonix's v0.6.0-fork.2. New in this version: ★
   full-screen program hides the bar.
 - ★ Glass that moves is drawn once for every frame of the monitor.
 - ★ Islands open, close and switch along drawn curves, and content slides instead of fading. Springs can be switched off.
-- ★ App icons grow together with their island, and windows minimise into their icon.
+- ★ App icons grow together with their island, if you like, and windows minimise into their icon.
 
 **The bar**
 - Steam downloads, with the game's picture, a speed graph, pause and resume. A second click opens Steam.
@@ -49,7 +49,8 @@ Compared with 123gg456atonix's v0.6.0-fork.2. New in this version: ★
 - Lyrics keep the pill at one width, which you can set.
 
 **Notifications, panels and settings**
-- Notifications at the top of the screen, in glass, with a countdown ring and stacking. By ChamathSadaru.
+- Notifications at the top of the screen, in glass, with a countdown ring and stacking. You choose their size, speed and screen.
+  By ChamathSadaru.
 - ★ Chat with T3 Code: your threads, new ones, dictation and pictures of the screen. It needs T3 Code on the same PC, and can be
   switched off under *AI and T3 Code*.
 - ★ A button to close a window in Alt+Tab.
@@ -68,6 +69,22 @@ Compared with 123gg456atonix's v0.6.0-fork.2. New in this version: ★
 - ★ The lists of programs for memory and processor came a second late.
 - The fog symbol in the weather was a white box.
 - Several ways in which memory kept growing. One is still there, see *Good to know*.
+
+## What the fork already added to Smooth
+
+Compared with the official Smooth 0.6.0, you also get all of this. It came with 123gg456atonix's fork.
+
+- The Liquid Glass material, with sliders for refraction, depth, dispersion, frost, light, splay and border. It can change to Blur in
+  full-screen programs.
+- Sliders for the blur, and for the size and strength of the shadow.
+- Wallpaper Engine: choose, pause and resume its wallpapers from the bar.
+- Shuffle and repeat for Spotify, and Spotify can go first when several players are open.
+- Lyrics in time with the song, the battery of a wireless mouse, widgets of your own, and conversion of units in the search.
+  By Tanuj-Sood.
+- Logos and rings for the AI limits, and the limits of Antigravity. By SinghZoren.
+- Three ways for icons to answer a press (Bubbly, macOS, Windows), and a logo of your own.
+- Previews of minimised windows on the bar and in Alt+Tab.
+- Starting with Windows as administrator, where that is allowed.
 
 ## What it costs
 
