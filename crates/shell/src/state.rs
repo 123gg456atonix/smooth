@@ -439,6 +439,8 @@ pub struct State {
     pub steam_picture: Option<(Arc<Pixels>, Rc<Bitmap>)>,
     /// How fast the Steam download has been, sampled every two seconds.
     pub steam_speeds: VecDeque<f32>,
+    /// How fast Steam has written to disk, aligned sample-for-sample with `steam_speeds`.
+    pub steam_disk_speeds: VecDeque<f32>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -555,6 +557,7 @@ impl State {
             steam: None,
             steam_picture: None,
             steam_speeds: VecDeque::new(),
+            steam_disk_speeds: VecDeque::new(),
             screens: vec![],
             mode: None,
             plans: vec![],

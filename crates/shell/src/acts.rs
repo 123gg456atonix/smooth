@@ -455,7 +455,7 @@ impl App {
             Act::SteamHold(on) => {
                 // Optimistically show the requested state; the next poll confirms it.
                 if let Some(p) = &mut self.st.steam {
-                    (p.paused, p.speed) = (on, 0.0);
+                    (p.paused, p.speed, p.disk_speed) = (on, 0.0, 0.0);
                 }
                 self.dirty |= topic::STEAM;
                 util::thread("steam hold", move || smooth_platform::steam::hold(on));

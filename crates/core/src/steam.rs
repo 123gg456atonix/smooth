@@ -163,8 +163,10 @@ pub struct Progress {
     pub done: u64,
     pub total: u64,
     pub paused: bool,
-    /// Bytes a second, once that is known.
+    /// Bytes a second downloaded, once that is known.
     pub speed: f64,
+    /// Bytes a second written to disk by Steam, once that is known.
+    pub disk_speed: f64,
 }
 impl Progress {
     pub fn part(&self) -> f32 {
@@ -205,7 +207,7 @@ impl Meter {
         }
         let ((from, was), (to, is)) = (self.seen[0], self.seen[self.seen.len() - 1]);
         let speed = if to - from >= 3.0 { (is - was) as f64 / (to - from) } else { 0.0 };
-        Progress { app: log.app, name: String::new(), done: self.done, total: log.total, paused: log.paused, speed: if log.paused { 0.0 } else { speed } }
+        Progress { app: log.app, name: String::new(), done: self.done, total: log.total, paused: log.paused, speed: if log.paused { 0.0 } else { speed }, disk_speed: 0.0 }
     }
 }
 

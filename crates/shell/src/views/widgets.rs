@@ -89,13 +89,47 @@ fn steam(ui: &mut Ui, mut a: Rect) {
     let r = a.cut_top(104.0);
     a.cut_top(12.0);
     ui.card(r);
-    let peak = st.steam_speeds.iter().copied().fold(64.0 * 1024.0, f32::max);
-    let mut h: Vec<f32> = st.steam_speeds.iter().map(|v| v / peak).collect();
-    while h.len() < 60 {
-        h.insert(0, 0.0);
+    let peak = st.steam_speeds.iter().chain(st.steam_disk_speeds.iter()).copied().fold(64.0 * 1024.0, f32::max);
+    const BARS: usize = 40;
+    let mut dl: Vec<f32> = st.steam_speeds.iter().map(|v| (v / peak).clamp(0.0, 1.0)).collect();
+    let mut dk: Vec<f32> = st.steam_disk_speeds.iter().map(|v| (v / peak).clamp(0.0, 1.0)).collect();
+    if dl.len() > BARS {
+        dl = dl.split_off(dl.len() - BARS);
     }
-    ui.p.chart(rect(r.x + 12.0, r.y + 22.0, r.w - 24.0, r.h - 32.0), &h, 2.0, c.accent, true);
+    if dk.len() > BARS {
+        dk = dk.split_off(dk.len() - BARS);
+    }
+    while dl.len() < BARS {
+        dl.insert(0, 0.0);
+    }
+    while dk.len() < BARS {
+        dk.insert(0, 0.0);
+    }
+    let dl_col = smooth_core::color::rgb(0x1A9FFF).alpha(0.75);
+    let dk_col = smooth_core::color::rgb(0x76C927);
+    // Legend row: blue bar = Network, green line = Disk, peak on the right.
+    let mut lx = r.x + 12.0;
+    ui.p.fill(rect(lx, r.y + 8.0, 6.0, 9.0), 1.5, dl_col);
+    lx += 10.0;
+    ui.text("Network", rect(lx, r.y + 5.0, 52.0, 15.0), 10.5, 400, c.dim);
+    lx += 49.0;
+    ui.p.fill(rect(lx, r.y + 11.5, 10.0, 2.5), 1.0, dk_col);
+    lx += 14.0;
+    let dk_label = if !p.paused && p.disk_speed > 0.0 { format!("Disk {}", speed(p.disk_speed)) } else { "Disk".into() };
+    ui.text(&dk_label, rect(lx, r.y + 5.0, 120.0, 15.0), 10.5, 400, c.dim);
     ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
+    let plot = rect(r.x + 12.0, r.y + 24.0, r.w - 24.0, r.h - 32.0);
+    let slot = plot.w / BARS as f32;
+    let bar_w = (slot * 0.58).max(2.0);
+    for (i, v) in dl.iter().enumerate() {
+        if *v > 0.002 {
+            let h = (*v * plot.h).max(2.0);
+            let x = plot.x + i as f32 * slot + (slot - bar_w) / 2.0;
+            ui.p.fill(rect(x, plot.bottom() - h, bar_w, h), 1.0, dl_col);
+        }
+    }
+    let line_area = rect(plot.x + slot / 2.0, plot.y, (plot.w - slot).max(1.0), plot.h);
+    ui.p.polyline(line_area, &dk, 2.0, dk_col);
     let now = if p.paused {
         tr("Paused").into()
     } else if p.speed > 0.0 {

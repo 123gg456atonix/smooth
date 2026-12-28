@@ -25,6 +25,7 @@ pub struct Watch {
     name: String,
     picture: Option<Arc<Pixels>>,
     depots: HashMap<(u32, u64), Arrivals>,
+    last_disk: Option<(Instant, u64)>,
 }
 /// The pieces of a depot.
 struct Arrivals {
@@ -63,7 +64,7 @@ impl Watch {
     pub fn new() -> Option<Watch> {
         let root = steam_libs().into_iter().next()?;
         let file = root.join("logs").join("content_log.txt");
-        Some(Watch { file, at: 0, log: Log::default(), meter: Meter::default(), begun: Instant::now(), of: 0, lib: None, name: String::new(), picture: None, depots: HashMap::new() })
+        Some(Watch { file, at: 0, log: Log::default(), meter: Meter::default(), begun: Instant::now(), of: 0, lib: None, name: String::new(), picture: None, depots: HashMap::new(), last_disk: None })
     }
     /// The wide picture of the game that is downloading, as Steam keeps it for its library.
     pub fn picture(&self) -> Option<Arc<Pixels>> {
@@ -97,10 +98,12 @@ impl Watch {
         let mut heard = self.read()?;
         if !self.log.running && !self.log.paused || !awake() {
             self.depots.clear();
+            self.last_disk = None;
             return None;
         }
         if self.of != self.log.start {
             self.depots.clear();
+            self.last_disk = None;
             let manifest = format!("steamapps/appmanifest_{}.acf", self.log.app);
             let found = steam_libs().into_iter().find_map(|l| Some((std::fs::read_to_string(l.join(&manifest)).ok()?, l)));
             let (text, lib) = found?;
@@ -131,7 +134,32 @@ impl Watch {
         let arrived = |id: u32| depots.iter().find(|(k, _)| k.0 == id).and_then(|(_, a)| a.bytes);
         let whole = |d: &smooth_core::steam::Depot| depots.get(&(d.id, d.manifest)).and_then(|a| a.weights.as_ref()).map(|w| w.bytes);
         let p = self.meter.step(&self.log, self.begun.elapsed().as_secs_f64(), arrived, whole);
-        Some(Progress { name: self.name.clone(), ..p })
+        let disk_speed = if self.log.paused {
+            self.last_disk = None;
+            0.0
+        } else {
+            let now_t = Instant::now();
+            match (steam_written_bytes(), self.last_disk) {
+                (Some(now_b), Some((prev_t, prev_b))) => {
+                    let dt = now_t.duration_since(prev_t).as_secs_f64();
+                    if dt >= 0.5 {
+                        self.last_disk = Some((now_t, now_b));
+                        now_b.saturating_sub(prev_b) as f64 / dt
+                    } else {
+                        0.0
+                    }
+                }
+                (Some(now_b), None) => {
+                    self.last_disk = Some((now_t, now_b));
+                    0.0
+                }
+                (None, _) => {
+                    self.last_disk = None;
+                    0.0
+                }
+            }
+        };
+        Some(Progress { name: self.name.clone(), disk_speed, ..p })
     }
 }
 
@@ -145,6 +173,22 @@ fn banner(dir: &Path) -> Option<PathBuf> {
 /// Whether Steam is there. It takes its number back when it closes.
 fn awake() -> bool {
     crate::util::reg_u32(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", "pid").is_some_and(|p| p != 0)
+}
+/// Cumulative bytes written to disk by Steam's main process.
+fn steam_written_bytes() -> Option<u64> {
+    let pid = crate::util::reg_u32(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess", "pid")?;
+    if pid == 0 {
+        return None;
+    }
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetProcessIoCounters, OpenProcess, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut io = IO_COUNTERS::default();
+        let ok = GetProcessIoCounters(h, &mut io).is_ok();
+        let _ = CloseHandle(h);
+        ok.then_some(io.WriteTransferCount)
+    }
 }
 /// Hold all downloads, or let them go on, as the button in Steam does. A Steam that is running takes the word from a second one.
 pub fn hold(on: bool) {

@@ -795,6 +795,7 @@ impl App {
             Tick::Steam => {
                 (self.st.steam, self.st.steam_picture) = (None, None);
                 self.st.steam_speeds.clear();
+                self.st.steam_disk_speeds.clear();
                 self.dirty |= topic::STEAM;
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
@@ -1419,11 +1420,16 @@ impl App {
                 }
                 if st.steam.as_ref().map(|s| s.app) != p.as_ref().map(|s| s.app) {
                     st.steam_speeds.clear();
+                    st.steam_disk_speeds.clear();
                 }
-                if let Some(p) = p.as_ref().filter(|p| p.speed > 0.0) {
+                if let Some(p) = p.as_ref().filter(|p| p.speed > 0.0 || p.disk_speed > 0.0) {
                     st.steam_speeds.push_back(p.speed as f32);
+                    st.steam_disk_speeds.push_back(p.disk_speed as f32);
                     if st.steam_speeds.len() > 90 {
                         st.steam_speeds.pop_front();
+                    }
+                    if st.steam_disk_speeds.len() > 90 {
+                        st.steam_disk_speeds.pop_front();
                     }
                 }
                 if st.steam != p || p.is_some() {
