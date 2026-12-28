@@ -184,6 +184,8 @@ pub struct Ui<'a, 'p> {
     pub c: Palette,
     pub out: Out,
     pub ctx: Ctx,
+    /// For a picture: there is no compositor that would lay anything under it.
+    pub flat: bool,
 }
 
 /// What depends on the screen the view is on.
@@ -205,7 +207,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, flat: false }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
@@ -313,7 +315,9 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
         let on = self.st.field == Some(f);
         let q = (r.h / 2.0).min(14.0);
-        if f == Field::Search {
+        if f == Field::Search && self.flat {
+            sunk(self.p, &self.c, r, q);
+        } else if f == Field::Search {
             self.out.hollow = Some((r, q));
         } else {
             self.p.fill(r, q, if on { self.c.raised } else { self.c.well });
