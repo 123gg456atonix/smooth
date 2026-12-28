@@ -42,6 +42,9 @@ fn tile(k: f32) -> f32 {
 }
 /// How much an icon grows right under the pointer.
 const GROWTH: f32 = 1.4;
+/// The same for a large picture in a list, and how much it gives way when it is pressed.
+const RISE: f32 = 1.06;
+const GIVE: f32 = 1.0;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -61,6 +64,8 @@ struct Body {
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
     hover: Frame,
+    /// The spot that has grown under the pointer, painted once more above the strips.
+    risen: Option<(usize, Rect, Layer)>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -89,7 +94,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, risen: None, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -132,6 +137,16 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        if again {
+            match self.risen.take() {
+                Some((i, r, l)) if self.out.spots.get(i).is_some_and(|s| s.grows && s.r == r) => {
+                    self.copy(cx, w, r, &l)?;
+                    self.risen = Some((i, r, l));
+                }
+                Some((.., l)) => kids.Remove(&l.visual)?,
+                None => {}
+            }
+        }
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -162,6 +177,41 @@ impl Body {
             }
         }
         Ok(())
+    }
+    /// Paint what is at `r` into a layer of its own, sharp enough to grow.
+    fn copy(&self, cx: &Cx, w: &What, r: Rect, l: &Layer) -> Result<()> {
+        l.paint(r.w, r.h, cx.scale * 2.0, |p| p.inner(rect(-r.x, -r.y, self.area.w, self.total), |p| views::body(&mut Ui::new(p, cx.st, cx.ctx), w)))?;
+        l.stretch()?;
+        let q = px(r, cx.scale);
+        l.visual.SetSize(Vector2 { X: q.w, Y: q.h })
+    }
+    /// Let a spot grow, or none. Returns the picture that is on its way back.
+    fn rise(&mut self, cx: &Cx, w: &What, on: Option<usize>) -> Result<Option<Visual>> {
+        if self.risen.as_ref().map(|r| r.0) == on {
+            return Ok(None);
+        }
+        let old = match self.risen.take() {
+            Some((.., l)) => {
+                zoom(&l.visual, None, 1.0, cx.motion.content_in())?;
+                Some(l.visual.cast()?)
+            }
+            None => None,
+        };
+        if let Some((i, r)) = on.and_then(|i| Some((i, self.out.spots.get(i)?.r))) {
+            let k = cx.scale;
+            let q = px(r, k);
+            let l = cx.gfx.layer()?;
+            self.copy(cx, w, r, &l)?;
+            l.visual.SetOffset(Vector3 { X: q.x, Y: q.y, Z: 0.0 })?;
+            l.visual.SetCenterPoint(Vector3 { X: q.w / 2.0, Y: q.h / 2.0, Z: 0.0 })?;
+            if self.limit() > 0.0 {
+                soft_edges(cx.gfx, &l, &self.scroller.cast()?, q.y, self.area.h * k, self.total * k, 26.0 * k)?;
+            }
+            self.scroller.Children()?.InsertAbove(&l.visual, &self.hover.visual)?;
+            scale(&l.visual, Some(1.0), RISE, cx.motion.follow(), Duration::ZERO)?;
+            self.risen = Some((i, r, l));
+        }
+        Ok(old)
     }
     /// Scroll no further than it takes to see all of `r`.
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
@@ -357,7 +407,7 @@ impl Page {
         }
         if swap {
             // Places have new numbers: no frame may stay on the place it had.
-            self.hover(cx, None)?;
+            self.hover(cx, w, None)?;
             self.focus(cx, w, None)?;
         }
         Ok(())
@@ -587,6 +637,10 @@ impl Page {
     /// A place gives way under the finger and lights up from there; `None` when it is let go.
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
         let k = cx.scale;
+        if let Some((.., l)) = self.body.as_ref().and_then(|b| b.risen.as_ref()).filter(|r| p == Place::Body(r.0)) {
+            let (to, on) = if at.is_some() { (GIVE, cx.motion.feedback()) } else { (RISE, cx.motion.bounce()) };
+            return scale(&l.visual, None, to, on, Duration::ZERO);
+        }
         let frame = match p {
             Place::Chrome(_) => self.hover.as_ref(),
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
@@ -672,9 +726,17 @@ impl Page {
         })
     }
 
-    pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
+    pub fn hover(&mut self, cx: &Cx, w: &What, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
-        let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
+        // Where nothing should move, a place is lit up like any other.
+        let rises = p.filter(|p| !cx.motion.reduced && self.spot(*p).is_some_and(|s| s.grows));
+        if let Some(b) = &mut self.body {
+            let on = rises.and_then(|p| if let Place::Body(i) = p { Some(i) } else { None });
+            if let Some(v) = b.rise(cx, w, on)? {
+                self.gone.push((b.scroller.clone(), v, Instant::now() + cx.motion.content_in()));
+            }
+        }
+        let glow = p.filter(|_| rises.is_none()).and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.
         let near = |f: &Frame, r: Rect| {

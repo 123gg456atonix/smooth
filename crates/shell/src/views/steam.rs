@@ -14,6 +14,7 @@ const HEAD: f32 = 32.0;
 /// A cover is two thirds as wide as it is high, like those of Steam.
 pub const TILE: (f32, f32) = (132.0, 198.0);
 const GAP: f32 = 12.0;
+const EDGE: f32 = 8.0;
 const COLS: usize = 5;
 pub const ROUND: f32 = 12.0;
 /// The downloads, the library, the friends and the full screen of the program itself.
@@ -116,7 +117,8 @@ pub fn draw(ui: &mut Ui) {
         return ui.empty(a, g::GAME, tr("Nothing here yet"), if st.cfg.steam.favourites_only { tr("Only the games you marked as favourites in Steam") } else { "" });
     }
     let rows = all.len().div_ceil(columns(all.len(), ui.ctx));
-    ui.out.body = Some((a, rows as f32 * (TILE.1 + GAP) - GAP));
+    // With room around the covers, as they grow under the pointer.
+    ui.out.body = Some((a.inset(-EDGE, -EDGE), rows as f32 * (TILE.1 + GAP) - GAP + EDGE * 2.0));
     // The one in the hand is above the list, so that it can go anywhere.
     if let Some((id, x, y)) = &st.lifted {
         if let Some(g) = all.iter().find(|g| g.id == *id) {
@@ -134,7 +136,7 @@ pub fn body(ui: &mut Ui) {
     let all = games(st);
     let cols = columns(all.len(), ui.ctx);
     for (n, g) in all.into_iter().enumerate() {
-        let r = rect((n % cols) as f32 * (TILE.0 + GAP), (n / cols) as f32 * (TILE.1 + GAP), TILE.0, TILE.1);
+        let r = rect(EDGE + (n % cols) as f32 * (TILE.0 + GAP), EDGE + (n / cols) as f32 * (TILE.1 + GAP), TILE.0, TILE.1);
         tile(ui, g, r);
     }
 }
@@ -148,6 +150,7 @@ fn tile(ui: &mut Ui, g: &Game, r: Rect) {
     s.detail = g.load.map(progress).unwrap_or_default();
     s.tip = Some(g.name.clone());
     s.drag = Some(g.id.clone());
+    s.grows = true;
     if !ui.p.sees(r) {
         return;
     }
