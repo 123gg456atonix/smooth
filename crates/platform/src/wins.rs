@@ -595,6 +595,8 @@ pub enum Change {
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
     Moved,
+    /// Somebody takes hold of a window to move it or change its size, or lets go of it.
+    Drag(bool),
     /// A taskbar window of Explorer was shown.
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
@@ -624,8 +626,12 @@ pub fn watch(post: Post<Change>) {
                 follow(h);
                 Change::Foreground
             }
-            // It may be on another screen now, which changes the list.
-            EVENT_SYSTEM_MOVESIZEEND => Change::List,
+            EVENT_SYSTEM_MOVESIZESTART => Change::Drag(true),
+            EVENT_SYSTEM_MOVESIZEEND => {
+                tell(Change::Drag(false));
+                // It may be on another screen now, which changes the list.
+                Change::List
+            }
             EVENT_OBJECT_LOCATIONCHANGE => {
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
@@ -679,7 +685,7 @@ pub fn watch(post: Post<Change>) {
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
         ] {

@@ -10,6 +10,7 @@ use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassOptions, GlassStyle, Layer, Liquid, Thumbs};
 use smooth_core::config::{Edge, Island};
+use smooth_core::live::{self, Area};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -178,6 +179,8 @@ pub struct Overlay {
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
+    /// Since when the bar waits for a picture of what is behind it, to come back with, and whether it is there.
+    pub awaited: Option<(Instant, bool)>,
 }
 
 impl Overlay {
@@ -252,6 +255,7 @@ impl Overlay {
             unseen: false,
             kept_off: false,
             hide_at: None,
+            awaited: None,
         };
         win::visible(show, true);
         win::visible(input, true);
@@ -318,19 +322,62 @@ impl Overlay {
         Ok(())
     }
 
+    /// How far beyond its edge glass shows something. It bends what is inside, only frost reaches out.
+    fn glass_room(&self) -> f32 {
+        3.0 + self.style.liquid.map_or(0.0, |l| l.frost * self.scale)
+    }
+
+    /// The parts of this screen that are behind glass: the bar's, and that of what is open. Glass on the move
+    /// counts where it is and where it is going.
+    pub fn glass_areas(&self, st: &State, now: Instant) -> [Option<Area>; 2] {
+        let _ = st;
+        if self.style.liquid.is_none() || self.side == Side::Gone && self.awaited.is_none() {
+            return [None; 2];
+        }
+        let screen = (self.m.w, self.m.h);
+        let both = |s: &Surface| [s.glass.shape(now).rect, s.glass.target().rect];
+        // A panel that grows out of the bar is looked at like all others. The bar has three magnifiers for what moves
+        // fast behind it, and that many of such a size take hundreds of megabytes.
+        let tall = |s: &Surface| both(s).iter().any(|r| r.h > layout::STRIP * self.scale * 1.2);
+        let here = |i: &Island, s: &Surface| self.side.shows(*i) && s.glass.visible();
+        let bar = self.bar.iter().filter(|(i, s)| here(i, s) && !tall(s)).flat_map(|(_, s)| both(s));
+        let back = self.bar.iter().filter(|(_, s)| self.awaited.is_some() && !tall(s)).map(|(_, s)| px(s.rect, self.scale));
+        let grown = self.bar.iter().filter(|(i, s)| here(i, s) && tall(s)).flat_map(|(_, s)| both(s));
+        let as_rect = |a: Area| rect(a.0 as f32, a.1 as f32, a.2 as f32, a.3 as f32);
+        let roams = |s: &Surface| matches!(&s.what, What::Carried(_));
+        let open = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().filter(|s| s.glass.visible()).flat_map(|s| {
+            if roams(s) {
+                [as_rect(live::roaming(s.glass.target().rect, screen)); 2]
+            } else {
+                both(s)
+            }
+        });
+        let room = if self.cargo.as_ref().is_some_and(roams) { 0.0 } else { self.glass_room() };
+        [live::around(bar.chain(back), self.glass_room(), screen), live::around(open.chain(grown), room, screen)]
+    }
+
     /// Updates only the live Liquid Glass lens texture without repainting UI content or scroll state.
-    pub fn update_glass(&mut self, raw: &Rc<Bitmap>) {
-        if self.style.liquid.is_none() || self.side == Side::Gone {
+    /// With `at`, updates only glass near that dirty region; the rest keeps its cached pixels.
+    pub fn update_glass(&mut self, raw: &Rc<Bitmap>, at: Option<Area>) {
+        if self.style.liquid.is_none() {
             return;
         }
+        // Glass that is made later starts with the same picture.
         self.style.raw_wall = Some(raw.clone());
+        if self.side == Side::Gone {
+            return;
+        }
+        let now = Instant::now();
+        let (room, screen) = (self.glass_room(), (self.m.w, self.m.h));
+        let near = |s: &Surface| at.is_none_or(|a| live::around([s.glass.shape(now).rect, s.glass.target().rect], room, screen).is_some_and(|g| live::touch(a, g)));
+        // Hidden glass draws nothing now, but must not hold on to an old whole-screen picture.
         for (i, s) in &self.bar {
-            if self.side.shows(*i) && s.glass.visible() {
+            if at.is_none() || self.side.shows(*i) && s.glass.visible() && near(s) {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
         }
-        for s in [&self.pop, &self.sheet, &self.menu, &self.tip].into_iter().flatten() {
-            if s.glass.visible() {
+        for s in [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten() {
+            if at.is_none() || s.glass.visible() && near(s) {
                 let _ = s.glass.update_raw_wall(raw.clone());
             }
         }
