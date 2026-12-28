@@ -90,6 +90,8 @@ pub enum Tick {
     Glass,
     Display,
     Trim,
+    /// The wheel has stopped on the bar of a song.
+    Seek,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
@@ -193,6 +195,8 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    /// The wheel is moving through the song, which has not been told yet.
+    pub seeking: bool,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -313,6 +317,7 @@ impl App {
             switch_cursor: None,
             key_used: false,
             turned: 0,
+            seeking: false,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -824,6 +829,7 @@ impl App {
                 }
             }
             Tick::Display => self.rebuild(),
+            Tick::Seek => self.seek(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -1067,7 +1073,17 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                // The player goes on telling where it is while somebody chooses another place.
+                let moving = self.seeking || matches!(self.grab, crate::input::Grab::Slide(Slide::Seek, ..));
+                let held = st.track.as_ref().filter(|_| moving).map(|o| (o.title.clone(), o.position, o.at));
                 st.track = t;
+                if let (Some(t), Some((title, position, at))) = (&mut st.track, held) {
+                    if t.title == title {
+                        (t.position, t.at) = (position, at);
+                    } else {
+                        self.seeking = false;
+                    }
+                }
                 if let Some(t) = &st.track {
                     if st.cfg.home.lyrics && !t.title.is_empty() {
                         let key = smooth_core::lyrics::key(&t.artist, &t.title);

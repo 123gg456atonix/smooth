@@ -791,6 +791,15 @@ fn pill(f: &mut Flow, st: &State) {
                     let b = rect(from, h - 5.5, shown, 2.5);
                     ui.p.fill(b, 1.25, c.track);
                     ui.p.fill(rect(b.x, b.y, (b.w * (t.now() / t.duration) as f32).max(2.5), b.h), 1.25, music_color(st));
+                    if t.can_seek {
+                        let v = (t.now() / t.duration) as f32;
+                        ui.p.circle(b.x + b.w * v, b.cy(), 3.5, music_color(st).mix(c.text, 0.3));
+                        // Taller than it looks, or it is hard to hit.
+                        let s = ui.spot(rect(b.x, h - 14.0, b.w, 14.0), tr("Position"), 0.0, Act::Slide(Slide::Seek));
+                        s.role = Role::Slider;
+                        s.glow = None;
+                        s.value = v;
+                    }
                 }
             }
             if how == Beside::Wave {
