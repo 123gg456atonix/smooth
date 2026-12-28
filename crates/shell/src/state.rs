@@ -413,6 +413,9 @@ pub struct State {
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub steam: smooth_core::steam::Library,
+    /// The game that is being moved to another place, and where in the panel it was picked up.
+    pub lifted: Option<(String, f32, f32)>,
 
     // The interface itself.
     pub tab: Tab,
@@ -498,6 +501,8 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            steam: Default::default(),
+            lifted: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,

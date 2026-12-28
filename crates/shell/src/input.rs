@@ -11,7 +11,7 @@ use crate::win::{self, Button, Ev};
 use smooth_core::config::{Bar, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
-use smooth_core::layout::{drop_index, move_item};
+use smooth_core::layout::{drop_index, drop_place, move_item, rearrange};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -38,6 +38,8 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    /// A game being moved in the Steam panel.
+    Game(String, isize, Slot),
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
@@ -138,6 +140,15 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
+                    (_, Some(id)) if far > APP_DRAG && self.panel() == Some(&What::Widget(Island::Steam)) => {
+                        let (slot, place) = (*slot, *place);
+                        self.hide_tip();
+                        self.feel(n, slot, place, None);
+                        // The highlight would stay behind.
+                        self.point(n, None);
+                        self.grab = Grab::Game(id, h, slot);
+                        self.drag_game(n, x, y);
+                    }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
@@ -172,6 +183,7 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::Game(..) => self.drag_game(n, x, y),
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
@@ -475,6 +487,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::Game(_, win, slot) => self.drop_game(win, slot),
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -503,6 +516,7 @@ impl App {
                     self.drop_app(n, &id);
                 }
             }
+            Grab::Game(_, win, slot) => self.drop_game(win, slot),
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -566,7 +580,7 @@ impl App {
         let scale = self.screens[n].scale;
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| {
             s.page.held = Some(id.clone());
-            s.page.carry(&id, x - s.rect.x, scale)
+            s.page.carry(&id, x - s.rect.x, None, scale)
         });
         // The others make room.
         let Some(s) = self.screens[n].surface(Slot::Bar(Island::Apps)) else { return };
@@ -587,6 +601,53 @@ impl App {
         let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
+        }
+    }
+    fn drag_game(&mut self, n: usize, x: f32, y: f32) {
+        let Grab::Game(id, _, slot) = &self.grab else { return };
+        let (id, slot) = (id.clone(), *slot);
+        let scale = self.screens[n].scale;
+        let held = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+            let (x, y) = (x - s.rect.x, y - s.rect.y);
+            // The view puts it under the pointer first; from then on it is led by hand.
+            if s.page.out.sprites.iter().any(|p| p.key == id) {
+                s.page.held = Some(id.clone());
+                let _ = s.page.carry(&id, x, Some(y), scale);
+            }
+            // At the edge of the list the rest of it comes into view.
+            if let Some(a) = s.page.list() {
+                let by = if y < a.y + 24.0 {
+                    -16.0
+                } else if y > a.bottom() - 24.0 {
+                    16.0
+                } else {
+                    0.0
+                };
+                if by != 0.0 {
+                    let _ = s.page.scroll(cx, &s.what.clone(), by);
+                }
+            }
+            (x, y)
+        });
+        // The panel may have been closed in the meantime.
+        let Some((px, py)) = held else { return };
+        if self.st.lifted.is_none() {
+            self.st.lifted = Some((id.clone(), px, py));
+            self.dirty |= topic::STEAM;
+        }
+        let Some(s) = self.screens[n].surface(slot) else { return };
+        let all = s.page.order().into_iter().filter_map(|p| Some((s.page.spot(p)?.drag.clone()?, s.page.place(p)?.center_point())));
+        let (ids, centres): (Vec<String>, Vec<_>) = all.unzip();
+        let Some(from) = ids.iter().position(|i| *i == id) else { return };
+        if let Some(to) = drop_place(&centres, px, py).filter(|to| *to != from) {
+            self.set(|c| rearrange(&mut c.steam.order, &ids, from, to));
+        }
+    }
+    fn drop_game(&mut self, win: isize, slot: Slot) {
+        self.st.lifted = None;
+        self.dirty |= topic::STEAM;
+        if let Some(n) = self.index(win) {
+            let _ = self.screens[n].with(&self.st, self.motion, slot, |_, s| s.page.held = None);
         }
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {

@@ -102,6 +102,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Steam => super::steam::detail(st),
         _ => String::new(),
     }
 }
@@ -139,6 +140,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Steam => w("Steam"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -427,6 +429,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             f.gap(5.0);
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
+        }
+        Island::Steam => {
+            f.add(22.0, super::steam::mark);
+            f.gap(8.0);
+            match smooth_core::steam::current(&st.steam.games) {
+                Some((_, l)) => {
+                    let col = if l.step == smooth_core::steam::Step::Paused { c.dim } else { c.accent };
+                    f.add(18.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 7.5, 2.6, l.part, col, c.track));
+                    f.gap(6.0);
+                    f.sized(&percent(l.part), "88%", 13.0, 600, c.text);
+                }
+                None => f.text("Steam", 13.0, 600, c.text),
+            }
         }
         Island::Wallpaper => {
             f.x = 5.0;

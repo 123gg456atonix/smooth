@@ -204,6 +204,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "steam" | "steam-bar" | "steam-few" | "steam-none" => {
+            games(st);
+            match name {
+                "steam-few" => st.steam.games.truncate(2),
+                "steam-none" => st.steam = Default::default(),
+                "steam-bar" => {
+                    st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai));
+                    st.cfg.bar.order.insert(0, Island::Steam);
+                    return Some(vec![]);
+                }
+                _ => {}
+            }
+            What::Widget(Island::Steam)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
@@ -241,6 +255,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// A library of games nobody has made; their covers are pictures Windows comes with.
+fn games(st: &mut State) {
+    use smooth_core::steam::{Game, Library, Load, Status, Step};
+    let list = [
+        ("Lantern Road", "Wallpaper\\ThemeC\\img28", None),
+        ("Tidewalkers", "Wallpaper\\ThemeB\\img25", Some(Load { part: 0.42, step: Step::Download })),
+        ("Nine Moons", "Wallpaper\\ThemeC\\img30", None),
+        ("Paper Falcon", "Screen\\img104", None),
+        ("The Long Orchard", "Wallpaper\\ThemeD\\img33", None),
+        ("Glasshouse", "Wallpaper\\ThemeA\\img21", None),
+        ("Hollow Meridian", "", None),
+        ("Slow Rivers", "Wallpaper\\Windows\\img19", Some(Load { part: 0.8, step: Step::Paused })),
+        ("Ember & Ash", "Screen\\img100", None),
+    ];
+    st.steam = Library { exe: r"C:\Windows\explorer.exe".into(), status: Some(Status::Online), games: vec![] };
+    for (i, (name, picture, load)) in list.into_iter().enumerate() {
+        let id = (i + 1).to_string();
+        if let Some(p) = Some(picture).filter(|p| !p.is_empty()).and_then(|p| os::image::load(&format!(r"C:\Windows\Web\{p}.jpg"), 900).ok()) {
+            st.icons.borrow_mut().insert(format!("{}{id}", crate::icons::COVER), Some(Bitmap::new(p.w, p.h, p.bgra)));
+        }
+        st.cfg.steam.order.push(id.clone());
+        st.steam.games.push(Game { id, name: name.into(), installed: load.is_none_or(|l| l.step == Step::Paused), favourite: i < 3, load });
+    }
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.

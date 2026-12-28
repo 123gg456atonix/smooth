@@ -71,6 +71,7 @@ pub enum Tick {
     Github,
     Limits,
     Agents,
+    Steam,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -229,6 +230,8 @@ pub struct App {
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
+    /// Whether somebody listens to the changes of Steam already.
+    steam_watched: bool,
     /// About updates, from one run to the next.
     memory: Memory,
     /// The pins the order of the apps was made for.
@@ -328,6 +331,7 @@ impl App {
             reveal: false,
             apps_at: None,
             apps_again: vec![],
+            steam_watched: false,
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
@@ -348,6 +352,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
+        a.follow_steam();
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -630,6 +635,11 @@ impl App {
                 self.refresh_apps();
                 if let Some(ms) = self.apps_again.pop() {
                     self.after(Tick::Apps, ms);
+                }
+            }
+            Tick::Steam => {
+                if self.st.cfg.bar.order.contains(&Island::Steam) {
+                    jobs::steam(&self.link);
                 }
             }
             Tick::Files => {
@@ -1045,6 +1055,18 @@ impl App {
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
             }
+            Msg::Steam(l) => {
+                if st.steam != l {
+                    st.steam = l;
+                    self.dirty |= topic::STEAM;
+                }
+            }
+            // During a download there are many of these, and one look a second is enough.
+            Msg::SteamChanged => {
+                if st.cfg.bar.order.contains(&Island::Steam) && !self.waiting(Tick::Steam) {
+                    self.after(Tick::Steam, 1000);
+                }
+            }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
             }
@@ -1353,6 +1375,16 @@ impl App {
         }
     }
 
+    /// Read the library of Steam and hear of its changes, once somebody wants to see it.
+    fn follow_steam(&mut self) {
+        if !self.st.cfg.bar.order.contains(&Island::Steam) {
+            return;
+        }
+        if !std::mem::replace(&mut self.steam_watched, true) {
+            os::steam::watch(self.link.post(|()| Msg::SteamChanged));
+        }
+        self.after(Tick::Steam, 0);
+    }
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
@@ -1725,6 +1757,11 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Steam) => {
+                // Steam may have fetched a cover since it was looked for.
+                self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !k.starts_with(crate::icons::COVER));
+                self.after(Tick::Steam, 0);
+            }
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -2178,6 +2215,9 @@ impl App {
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
+        }
+        if was.bar.order != now.bar.order && !was.bar.order.contains(&Island::Steam) {
+            self.follow_steam();
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);

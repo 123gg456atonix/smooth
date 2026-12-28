@@ -105,6 +105,7 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    Steam,
 }
 
 impl Island {
@@ -122,6 +123,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Steam,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -140,6 +142,7 @@ pub struct Config {
     pub search: SearchCfg,
     pub alerts: Alerts,
     pub games: Games,
+    pub steam: SteamCfg,
     pub feeds: Feeds,
     pub ai: Ai,
 }
@@ -278,6 +281,17 @@ pub struct Games {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SteamCfg {
+    pub favourites_only: bool,
+    /// The user's own status, next to the name.
+    pub status: bool,
+    /// The order given to the games by dragging, by their numbers. Those that are gone keep their place; whoever is
+    /// not in here comes last.
+    pub order: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
@@ -384,6 +398,11 @@ impl Default for Games {
         Self { step_aside: true, exes: vec![] }
     }
 }
+impl Default for SteamCfg {
+    fn default() -> Self {
+        Self { favourites_only: false, status: true, order: vec![] }
+    }
+}
 impl Default for Feeds {
     fn default() -> Self {
         Self { github: String::new(), calendars: vec![], clipboard: true }
@@ -433,6 +452,7 @@ impl Config {
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
+            steam: section(&t, "steam"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
@@ -519,6 +539,14 @@ mod tests {
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+    }
+    #[test]
+    fn steam_is_off_until_asked_for() {
+        let mut c = Config::default();
+        assert!(!c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
+        c.bar.order.push(Island::Steam);
+        c.steam = SteamCfg { favourites_only: true, status: false, order: vec!["620".into(), "10".into()] };
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
     fn languages_round_trip() {

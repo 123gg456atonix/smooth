@@ -100,6 +100,11 @@ To keep a notification-area icon on the bar, open quick settings and choose *Pin
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
+Turn on *Settings → Bar → Islands → Steam* for your installed games as covers. Click a cover to play, and drag it to put the games in your own order;
+until then the favourites come first. A game being downloaded shows how far it is, on its cover and on the bar.
+Below the islands you can choose to see only your favourites, and whether your own Steam status is shown.
+Smooth reads all of this from Steam's own files on this computer. It does not sign in, and Steam decides how often it writes them.
+
 ## Your taskbar always comes back
 
 Replacing a part of the system is only acceptable if it can never leave you without one.
