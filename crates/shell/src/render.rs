@@ -336,8 +336,8 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                     p.inner(rect(0.0, 0.0, r.w, r.h), |p| {
                         let mut ui = Ui::new(p, &st, ctx);
                         views::draw(&mut ui, &what);
-                        if let Some(still) = views::still(&what) {
-                            still(&mut ui);
+                        if let Some(still) = views::still(&what, false) {
+                            views::draw_still(&mut ui, still, &what);
                         }
                         out = ui.out;
                     });
@@ -412,8 +412,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
         views::draw(&mut ui, w);
-        if let Some(still) = views::still(w) {
-            still(&mut ui);
+        if let Some(still) = views::still(w, false) {
+            views::draw_still(&mut ui, still, w);
         }
         out = ui.out;
         if let Some((r, q)) = out.ring {

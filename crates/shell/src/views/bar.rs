@@ -74,6 +74,8 @@ struct Flow<'u, 'a, 'p> {
     c: Palette,
     x: f32,
     h: f32,
+    /// The panel that is open next to it.
+    open: Option<&'u What>,
 }
 impl<'a, 'p> Flow<'_, 'a, 'p> {
     fn add(&mut self, w: f32, f: impl FnOnce(&mut Ui<'a, 'p>, Rect)) {
@@ -101,7 +103,7 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st, ctx.monitor) } else { H };
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h, open: None };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
@@ -127,7 +129,13 @@ pub fn draw(ui: &mut Ui, i: Island) {
             _ => None,
         };
     }
-    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
+    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h, open: None }, st, ctx, i);
+}
+/// The buttons of the island with the time, which stay while one of their panels is open.
+pub fn row(ui: &mut Ui, open: &What) {
+    let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
+    let sh = ui.p.shared();
+    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h, open: Some(open) }, st, ctx, Island::Status);
 }
 
 /// What an island says, in words.
@@ -317,6 +325,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(EDGE);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
                 let from = f.x;
+                if matches!((&act, f.open), (Act::Toggle(w), Some(o)) if w.same(o)) {
+                    // Its light goes under what is drawn, so find out how wide that is.
+                    let ui = f.ui.take();
+                    draw(f);
+                    let w = f.x - from + 18.0;
+                    (f.ui, f.x) = (ui, from);
+                    f.add(0.0, |ui, _| ui.p.fill(rect(from, EDGE, w, H - EDGE * 2.0), 16.0, c.glow));
+                }
                 // The clickable area goes under what is drawn, so reserve it first.
                 f.gap(9.0);
                 draw(f);

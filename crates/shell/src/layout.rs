@@ -79,6 +79,12 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
+/// Where in a panel at `r` the buttons of its island are, `size` large, when they began at `x` before it opened.
+pub fn row_in(r: Rect, x: f32, size: (f32, f32), edge: Edge) -> Rect {
+    let y = if edge == Edge::Bottom { r.h - size.1 } else { 0.0 };
+    rect((x - r.x).clamp(0.0, (r.w - size.0).max(0.0)), y, size.0, size.1)
+}
+
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
@@ -113,6 +119,7 @@ pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{Quick, What};
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
@@ -120,6 +127,25 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    #[test]
+    fn the_buttons_of_an_island_stay_in_its_panel() {
+        let sh = shared();
+        let status = |v: Vec<(Island, Rect)>| v.into_iter().find(|p| p.0 == Island::Status).unwrap().1;
+        for edge in [Edge::Bottom, Edge::Top] {
+            for before in [false, true] {
+                let (mut ctx, mut st) = screen(1920.0, 1080.0);
+                st.cfg.bar.edge = edge;
+                st.cfg.bar.order = if before { vec![Island::Status, Island::Pill, Island::Apps] } else { vec![Island::Apps, Island::Pill, Island::Status] };
+                let was = status(islands(&st, &sh, &mut ctx, None));
+                for what in [What::Home, What::Weather, What::Quick(Quick::Main)] {
+                    let size = crate::views::grown(&st, &sh, ctx, Island::Status, &what);
+                    let r = status(islands(&st, &sh, &mut ctx, Some((Island::Status, size))));
+                    let row = row_in(r, was.x, (was.w, was.h), edge);
+                    assert_eq!((r.x + row.x, r.y + row.y), (was.x, was.y), "{what:?} {edge:?} {before}");
+                }
+            }
+        }
     }
     #[test]
     fn tray_only_takes_space_for_visible_pins() {

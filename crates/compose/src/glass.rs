@@ -372,6 +372,13 @@ impl Glass {
         v.StartAnimation(h!("Offset"), &x)
     }
 
+    /// Tie something small to the edge the glass rests on. `along`: where on it, 0 being its left end and 1 its right one.
+    pub fn moor(&self, v: &ContainerVisual, w: f32, h: f32, along: f32) -> Result<()> {
+        v.SetSize(Vector2 { X: w, Y: h })?;
+        let x = self.expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax + (g.w - {w}) * {along}, g.py - {h} * g.ay, 0)")))?;
+        v.StartAnimation(h!("Offset"), &x)
+    }
+
     /// Have something show only while the glass is large: not at all up to a height of `from`, and wholly from `to` on.
     pub fn show_from(&self, v: &impl Interface, from: f32, to: f32) -> Result<()> {
         let x = self.expr(&HSTRING::from(format!("Clamp((g.h - {from}) / {}, 0, 1)", to - from)))?;
