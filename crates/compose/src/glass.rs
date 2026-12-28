@@ -104,11 +104,12 @@ impl Slide {
         (self.x.value(now), self.y.value(now))
     }
     /// Go to `to`, from where it is. What moves runs out softly first.
-    pub fn go(&mut self, now: Instant, to: (f32, f32), spring: Option<Spring>) -> Result<()> {
+    pub fn go(&mut self, now: Instant, to: (f32, f32), how: impl Into<Path>) -> Result<()> {
+        let how = how.into();
         let c = self.props.Compositor()?;
         for (name, a, to) in [(h!("x"), &mut self.x, to.0), (h!("y"), &mut self.y, to.1)] {
             let turn = a.turning(now, to, RUN_ON);
-            a.go(now, to, spring.into(), turn, None);
+            a.go(now, to, how, turn, None);
             start(&c, &self.props, name, a, now)?;
         }
         Ok(())

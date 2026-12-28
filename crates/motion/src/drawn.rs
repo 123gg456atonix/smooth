@@ -94,3 +94,6 @@ pub static PLAIN_OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0
 pub static PLAIN_OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.8139, 0.3069, 0.4891, 0.7575)), (11.0, 380.0, OUT)], end: (35.0, 424.5) };
 pub static PLAIN_CLOSE_ACROSS: Curve = Curve { unit: (552.0, 340.0), keys: &[(0.0, 552.0, Cubic(0.6599, 0.0957, 0.4916, 0.7598)), (7.0, 375.333, OUT)], end: (35.0, 340.0) };
 pub static PLAIN_CLOSE_DOWN: Curve = Curve { unit: (424.5, 62.0), keys: &[(0.0, 424.5, Cubic(0.70707, 0.084, 0.5017, 0.7324)), (10.0, 122.417, OUT)], end: (35.0, 62.0) };
+
+/// One thing takes the place of another, side by side.
+pub static SWITCH: Curve = Curve { unit: (359.5, 139.0), keys: &[(0.0, 359.5, Cubic(0.6446, 0.1768, 0.4948, 0.6728)), (14.0, 177.204, Cubic(0.0, 0.0, 0.2258, 1.0))], end: (35.0, 139.0) };

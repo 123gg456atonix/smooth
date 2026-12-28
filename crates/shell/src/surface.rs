@@ -10,7 +10,7 @@ use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
-use smooth_motion::{Motion, Pair, Spring};
+use smooth_motion::{Motion, Pair, Path, Spring};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -315,7 +315,7 @@ impl Page {
 
     fn drop_part(&self, v: &impl Interface) {
         if let Ok(v) = v.cast::<Visual>() {
-            let _ = self.root.Children().and_then(|c| c.Remove(&v));
+            let _ = v.Parent().and_then(|p| p.Children()).and_then(|c| c.Remove(&v));
         }
     }
 
@@ -410,7 +410,7 @@ impl Page {
         Ok(())
     }
 
-    /// A shade of its own colour would lie in a small island like a block, so it goes while the glass shrinks.
+    /// A shade of its own colour would lie in a small island like a block, so the field goes while the glass shrinks.
     fn hollow(&mut self, cx: &Cx, glass: &Glass) -> Result<()> {
         let Some((r, q)) = self.out.hollow else {
             if let Some(l) = self.hollow.take() {
@@ -426,7 +426,12 @@ impl Page {
         let (l, at) = (self.hollow.as_ref().unwrap(), px(r, cx.scale));
         l.paint(r.w, r.h, cx.scale, |p| sunk(p, &cx.st.pal, p.area(), q))?;
         l.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
-        glass.show_from(&l.visual, at.h * 3.0, at.h * 7.0)
+        let (from, to) = (at.h * 3.0, at.h * 7.0);
+        if self.part.is_some() {
+            // There is nothing but the field on this page, so its text goes too.
+            glass.show_from(&self.chrome.visual, from, to)?;
+        }
+        glass.show_from(&l.visual, from, to)
     }
 
     fn parts(&mut self, cx: &Cx) -> Result<()> {
@@ -495,7 +500,8 @@ impl Page {
             Some(r) => {
                 if self.caret.is_none() {
                     let c = Caret::new(cx.gfx, pal.accent)?;
-                    kids.InsertAtTop(&c.visual)?;
+                    // It belongs to the text, and goes when that goes.
+                    self.chrome.visual.Children()?.InsertAtTop(&c.visual)?;
                     self.caret = Some(c);
                 }
                 self.caret.as_ref().unwrap().place(px(r, k))?;
@@ -894,7 +900,13 @@ impl Page {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turn {
     pub from: (f32, f32),
-    pub spring: Spring,
+    pub path: Path,
+}
+impl Turn {
+    pub fn new(m: Motion, from: (f32, f32)) -> Option<Turn> {
+        let path = if from.0 != 0.0 { m.switch() } else { m.slide().into() };
+        (path != Path::Jump).then_some(Turn { from, path })
+    }
 }
 
 struct Old {
@@ -966,7 +978,12 @@ impl Surface {
         let before = (std::mem::replace(&mut self.what, what.clone()), self.key.at);
         // Pages of the same panel lie next to each other.
         let aside = (key.at - self.key.at).signum() as f32;
-        let turn = turn.or_else(|| cx.motion.slide().filter(|_| !other && aside != 0.0).map(|spring| Turn { from: (aside, 0.0), spring }));
+        let turn = turn.or_else(|| Turn::new(cx.motion, (aside, 0.0)).filter(|_| !other && aside != 0.0));
+        // The glass goes along with what is in it.
+        let springs = match turn {
+            Some(t) if t.from.0 != 0.0 && change == views::Change::Page => t.path.into(),
+            _ => springs.into(),
+        };
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.
@@ -1061,7 +1078,7 @@ impl Surface {
         for s in [&mut next.slide].into_iter().chain(still) {
             s.x = self.page.slide.x.shifted(by.0);
             s.y = self.page.slide.y.shifted(by.1);
-            s.go(now, (0.0, 0.0), Some(t.spring))?;
+            s.go(now, (0.0, 0.0), t.path)?;
         }
         let way = (here.0 + by.0, here.1 + by.1);
         next.clip(&self.glass, true)?;
@@ -1070,7 +1087,7 @@ impl Surface {
         self.old.push(Old { what: before.0, at: before.1, page, until: now });
         for o in &mut self.old {
             let at = o.page.slide.at(now);
-            o.page.slide.go(now, (at.0 - way.0, at.1 - way.1), Some(t.spring))?;
+            o.page.slide.go(now, (at.0 - way.0, at.1 - way.1), t.path)?;
             o.until = now + o.page.slide.left(now);
         }
         self.slides = true;

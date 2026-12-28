@@ -374,6 +374,8 @@ impl Overlay {
         let unseen = std::mem::take(&mut self.unseen);
 
         let mut old = std::mem::take(&mut self.bar);
+        // Another panel in the same island: its neighbours keep their distance on the way.
+        let switches = grown.zip(panel.as_ref()).is_some_and(|((owner, _), p)| old.iter().any(|(i, s)| *i == owner && !matches!(s.what, What::Island(_)) && s.what != p.what));
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
@@ -389,7 +391,13 @@ impl Overlay {
                         _ if held || unseen => Pair::default(),
                         // Only pushed aside: that swings when something opens, and not on the way back.
                         true if (r.w, r.h) == (s.rect.w, s.rect.h) => motion.retreat().into(),
-                        false if (r.w, r.h) == (s.rect.w, s.rect.h) => motion.panel().into(),
+                        false if (r.w, r.h) == (s.rect.w, s.rect.h) => {
+                            if switches {
+                                motion.switch().into()
+                            } else {
+                                motion.panel().into()
+                            }
+                        }
                         true => motion.close((dw, r.w), (dh, r.h)),
                         false if opens => motion.open(dw, dh),
                         // An open panel that only changes its size stays on its edge.
@@ -405,7 +413,7 @@ impl Overlay {
                         _ if s.what != what && !matches!(what, What::Island(_)) => Some((comes_from(&s.what, &what, &places), 0.0)),
                         _ => None,
                     };
-                    let turn = motion.slide().filter(|_| !unseen).zip(from).map(|(spring, from)| Turn { from, spring });
+                    let turn = from.filter(|_| !unseen).and_then(|from| Turn::new(motion, from));
                     s.update(&cx, &what, *r, dirty, springs, turn)?;
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
@@ -482,7 +490,7 @@ impl Overlay {
                     // From one island to the next, the content comes from the side that one is on.
                     let side = p.from.cx() - s.owner;
                     let beside = side.abs() > 1.0 && !in_the_middle(&p.what) && !matches!(p.what, What::Menu(_) | What::Tip(_));
-                    let turn = spring.filter(|_| beside).map(|spring| Turn { from: (side.signum(), 0.0), spring });
+                    let turn = spring.filter(|_| beside).and_then(|_| Turn::new(motion, (side.signum(), 0.0)));
                     s.owner = p.from.cx();
                     s.update(&cx, &p.what, r, dirty, spring, turn)?;
                 }

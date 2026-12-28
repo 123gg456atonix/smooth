@@ -102,6 +102,11 @@ impl From<Option<Spring>> for Path {
         s.map_or(Path::Jump, Path::Spring)
     }
 }
+impl From<Path> for Pair {
+    fn from(p: Path) -> Self {
+        Pair { across: p, down: p, heave: None }
+    }
+}
 impl Path {
     /// The part of the way that is done, every `STEP`, for somebody who is in a hurry by `haste`.
     fn steps(&self, haste: f32) -> Vec<f32> {
@@ -146,7 +151,7 @@ pub struct Pair {
 }
 impl From<Option<Spring>> for Pair {
     fn from(s: Option<Spring>) -> Self {
-        Pair { across: s.into(), down: s.into(), heave: None }
+        Path::from(s).into()
     }
 }
 
@@ -357,6 +362,13 @@ impl Motion {
     pub fn slide(&self) -> Option<Spring> {
         self.spring(22.0, 0.85)
     }
+    /// One panel, or one page of it, takes the place of the one beside it. All that moves then moves like this.
+    pub fn switch(&self) -> Path {
+        if self.reduced {
+            return Path::Jump;
+        }
+        Path::Drawn { curve: &SWITCH, pace: self.k(), swing: 1.0 }
+    }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)
     }
@@ -494,6 +506,7 @@ mod tests {
             (62.0, 424.5, o.down, [226.6, 376.8, 411.6, 427.0, 431.2, 430.0]),
             (552.0, 340.0, c.across, [501.0, 351.9, 326.1, 326.6, 336.2, 342.3]),
             (424.5, 62.0, c.down, [338.9, 122.4, 72.7, 51.6, 48.2, 52.2]),
+            (359.5, 139.0, m.switch(), [336.2, 272.4, 197.5, 166.6, 153.8, 146.2]),
             (340.0, 552.0, po.across, [417.4, 525.0, 539.7, 545.0, 548.2, 550.1]),
             (62.0, 424.5, po.down, [124.2, 303.8, 392.3, 408.4, 416.0, 420.5]),
             (552.0, 340.0, pc.across, [468.0, 366.4, 354.3, 348.3, 344.6, 342.2]),
@@ -641,15 +654,23 @@ mod tests {
     #[test]
     fn a_strip_does_not_come_apart() {
         let (m, t0) = (Motion::default(), Instant::now());
-        let mut a = Moving::new(0.0);
-        let mut b = a.shifted(300.0);
-        let mut now = t0;
-        for to in [-300.0, 0.0, -300.0, 0.0] {
-            send(&mut a, now, to, m.panel());
-            send(&mut b, now, to + 300.0, m.panel());
-            for _ in 0..70 {
-                now += Duration::from_millis(1);
-                assert!((b.value(now) - a.value(now) - 300.0).abs() < 0.2);
+        for path in [m.panel().into(), m.switch()] {
+            let mut a = Moving::new(0.0);
+            let mut b = a.shifted(300.0);
+            let mut now = t0;
+            for to in [-300.0, 0.0, -300.0, 0.0] {
+                {
+                    let how = a.turning(now, to, 12.0);
+                    a.go(now, to, path, how, None)
+                };
+                {
+                    let how = b.turning(now, to + 300.0, 12.0);
+                    b.go(now, to + 300.0, path, how, None)
+                };
+                for _ in 0..70 {
+                    now += Duration::from_millis(1);
+                    assert!((b.value(now) - a.value(now) - 300.0).abs() < 0.2);
+                }
             }
         }
     }
