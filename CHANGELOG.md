@@ -7,11 +7,13 @@ those who use Smooth: what they will notice, in plain words.
 
 ### New
 
+- **Settings in groups**: Look, Bar and panels, Apps and connections, System. Music, Steam, devices and the AI have pages
+  of their own. Every setting is still there.
 - **New animations**, by Darkmuzishn0001. Islands open, close and switch along drawn curves, content slides instead of fading, app
   icons grow together with their island, and windows minimise into their icon. Springs can be switched off.
 - **The search is at the bottom of Start**, and with several screens you choose which islands the others show.
 - **Chat with T3 Code** in the panel of the AI limits, by adame: your threads, new ones, dictation and pictures of the screen. It needs
-  T3 Code on the same PC, and can be switched off under *AI limits*.
+  T3 Code on the same PC, and can be switched off under *AI and T3 Code*.
 
 ### Fixed
 

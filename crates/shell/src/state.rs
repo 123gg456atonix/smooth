@@ -128,20 +128,45 @@ pub enum Menu {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    General,
     Look,
+    Motion,
     Bar,
+    Islands,
+    Icons,
     Home,
     Search,
-    Alerts,
-    Keys,
+    Music,
+    Steam,
+    Devices,
     Ai,
     Feeds,
+    General,
+    Alerts,
+    Keys,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    /// In the order of the menu.
+    pub const ALL: [Page; 17] = [
+        Page::Look,
+        Page::Motion,
+        Page::Bar,
+        Page::Islands,
+        Page::Icons,
+        Page::Home,
+        Page::Search,
+        Page::Music,
+        Page::Steam,
+        Page::Devices,
+        Page::Ai,
+        Page::Feeds,
+        Page::General,
+        Page::Alerts,
+        Page::Keys,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

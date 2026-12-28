@@ -26,7 +26,7 @@ If you used `--install`, run `smooth.exe --install` again with the new file.
 - **Speeds in MB/s or Mbps**, for downloads and the network.
 - **Choose what stands beside the song**: the sound wave, the buttons, or the buttons with a progress bar.
 - **Drag the playback bar in the pill or in quick settings** to move through a song, or turn the mouse wheel on it for five seconds at a time.
-- **A music player in quick settings** (Win+A), with a button to switch between players. Off at first: *Home panel* → *Player in
+- **A music player in quick settings** (Win+A), with a button to switch between players. Off at first: *Music* → *Player in
   quick settings*.
 - **Lyrics keep the pill at one width**, which you can set.
 
@@ -60,7 +60,7 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
 2. Run `smooth.exe --try` to see it beside your normal taskbar, or `smooth.exe` for the real thing.
    `--quit` ends it, and `--restore` brings the Windows taskbar back.
 3. Live glass, notifications at the top and Steam downloads are **off at first**. In the settings: *Appearance* → *Material*,
-   *Notifications* → *Notification island*, and *Bar* → *Islands* → *Steam downloads*.
+   *Notifications* → *Notification island*, and *Steam and network* → *Steam downloads*.
 
 **Windows will probably warn you**, because the file is not signed. Compare it with `SHA256SUMS.txt`, or build it from the source.
 
