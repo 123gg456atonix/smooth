@@ -12,7 +12,7 @@ in MB/s or Mbps, a choice of what stands beside the song, a music player in quic
 pill at one width. [RELEASE_NOTES.md](RELEASE_NOTES.md)
 has the details and the measurements.
 
-![Steam downloads, notifications at the top, the player in quick settings, three kinds of music pill, and the list that ends programs in the background](docs/images/light-features.webp)
+![Steam downloads, notifications at the top, the player in quick settings and three kinds of music pill](docs/images/light-features.webp)
 
 *Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
 
@@ -107,8 +107,7 @@ whether each shows all open apps or only those with a window on that screen.
 Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
 Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
 
-To keep a notification-area icon on the bar, open quick settings and choose *Manage* beside *In the background*.
-The × there ends a program that has no way to quit in its own menu.
+To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
