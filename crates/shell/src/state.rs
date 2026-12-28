@@ -498,6 +498,10 @@ pub struct State {
     pub autostart: bool,
     pub glass_open: bool,
     pub accent_open: bool,
+    /// True while the pointer is hovering over the center pill.
+    pub pill_hover: bool,
+    /// Animated opacity (0.0 – 1.0) for the hover-only music buttons on the pill.
+    pub pill_btn_alpha: f32,
     /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
     pub force_blur: bool,
     /// True while a background RAM + standby cleanup pass is running.
@@ -597,6 +601,8 @@ impl State {
             autostart: false,
             glass_open: false,
             accent_open: false,
+            pill_hover: false,
+            pill_btn_alpha: 0.0,
             force_blur: false,
             cleaning_memory: false,
         }
