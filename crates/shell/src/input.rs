@@ -91,6 +91,10 @@ impl App {
         if self.screens[n].side == Side::Here || self.waiting(Tick::Reveal) || self.covered.contains(&self.screens[n].m.id) {
             return;
         }
+        // It has been called already and only waits for its picture. Another light would be seen as a flicker.
+        if self.revealed == Some(self.screens[n].m.id) {
+            return;
+        }
         // While the bar is away, a panel in the middle of the screen hears the pointer too.
         if !self.at_edge(&self.screens[n]) {
             return;
