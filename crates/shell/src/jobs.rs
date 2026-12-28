@@ -600,7 +600,7 @@ static GLASS_SOON: Mutex<Option<Instant>> = Mutex::new(None);
 /// Something is ready to look at what is behind a panel.
 static GLASS_READY: AtomicBool = AtomicBool::new(false);
 /// So long that is kept after it was last of use. It takes some 50 MB.
-const PANEL_LINGER: Duration = Duration::from_secs(30);
+pub const PANEL_LINGER: Duration = Duration::from_secs(30);
 static GLASS_STIR: AtomicU64 = AtomicU64::new(0);
 /// Since when a window is dragged. Nobody drags one for minutes, but the end of it may go unheard.
 static GLASS_DRAG: Mutex<Option<Instant>> = Mutex::new(None);
@@ -665,6 +665,10 @@ pub fn set_glass_areas(areas: Vec<(isize, GlassAreas)>) -> bool {
     glass_look();
     opened && GLASS_RUNNING.load(SeqCst)
 }
+/// Whether anybody looks at what is behind the glass.
+pub fn glass_running() -> bool {
+    GLASS_RUNNING.load(SeqCst)
+}
 /// Whether notifications can start with the right picture.
 pub fn top_ready() -> bool {
     TOP_READY.load(SeqCst)
@@ -673,7 +677,7 @@ pub fn top_ready() -> bool {
 pub fn await_glass() {
     let since = Instant::now();
     // Opened with a key, when there was no sign of it before, it takes a moment longer.
-    let most = Duration::from_millis(if GLASS_READY.load(SeqCst) { 30 } else { 100 });
+    let most = Duration::from_millis(if GLASS_READY.load(SeqCst) { 50 } else { 140 });
     while !GLASS_FRESH.load(SeqCst) && since.elapsed() < most {
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -951,6 +955,7 @@ fn glass_loop(link: &Link) {
         }
     }
     TOP_READY.store(false, SeqCst);
+    GLASS_READY.store(false, SeqCst);
     *GLASS_WHOLE.lock().unwrap() = (epoch, whole.into_iter().collect());
     if exact {
         unsafe {

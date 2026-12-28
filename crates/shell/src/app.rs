@@ -217,6 +217,8 @@ pub struct App {
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    /// When a panel with live glass was last open, or about to be.
+    glass_used: Option<Instant>,
     pub game: bool,
     visible: bool,
     /// The player whose sound moves the bars.
@@ -330,6 +332,7 @@ impl App {
             covered: vec![],
             reached: vec![],
             revealed: None,
+            glass_used: None,
             game: false,
             visible: true,
             listening: None,
@@ -479,7 +482,15 @@ impl App {
             self.dirty |= topic::VIEW;
         }
         if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live {
-            let opened = jobs::set_glass_areas(self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, now))).collect());
+            let areas: Vec<_> = self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, now))).collect();
+            if areas.iter().any(|a| a.1[1].is_some()) {
+                self.glass_used = Some(now);
+                if self.visible && !self.game && !jobs::glass_running() {
+                    // Opened while the bar was hidden. It must not start with what was there the last time.
+                    self.watch_glass();
+                }
+            }
+            let opened = jobs::set_glass_areas(areas);
             if opened {
                 // Nothing of it is on the screen before the next message, so it can start with the right picture.
                 jobs::await_glass();
@@ -812,25 +823,7 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Wallpaper => self.wallpaper(),
-            Tick::Glass => {
-                if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
-                    let live = self.visible && !self.game;
-                    let live_apps = self.st.cfg.look.glass == Glass::Live;
-                    let coords: Vec<_> = {
-                        for s in &mut self.screens {
-                            // The pointer touched the edge and went away again.
-                            s.awaited = s.awaited.filter(|a| a.0.elapsed() < Duration::from_millis(1500));
-                        }
-                        let told = !self.st.notif_waiting.is_empty();
-                        self.screens.iter().filter(|s| s.side != Side::Gone || s.awaited.is_some() || told).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect()
-                    };
-                    let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
-                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude);
-                    self.after(Tick::Glass, 500);
-                } else {
-                    jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
-                }
-            }
+            Tick::Glass => self.watch_glass(),
             Tick::Display => self.rebuild(),
             Tick::Seek => self.seek(),
             Tick::Trim => {
@@ -2234,6 +2227,35 @@ impl App {
     }
     fn live_glass(&self) -> bool {
         self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live
+    }
+    /// Have what is behind the glass looked at for as long as there is any to be seen, and look into that again soon.
+    fn watch_glass(&mut self) {
+        if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
+            let live = self.visible && !self.game;
+            let live_apps = self.st.cfg.look.glass == Glass::Live;
+            let coords: Vec<_> = {
+                for s in &mut self.screens {
+                    // The pointer touched the edge and went away again.
+                    s.awaited = s.awaited.filter(|a| a.0.elapsed() < Duration::from_millis(1500));
+                }
+                let told = !self.st.notif_waiting.is_empty();
+                let soon = self.glass_used.is_some_and(|t| t.elapsed() < jobs::PANEL_LINGER);
+                self.screens.iter().filter(|s| s.side != Side::Gone || s.awaited.is_some() || told || soon).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect()
+            };
+            let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
+            jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude);
+            self.after(Tick::Glass, 500);
+        } else {
+            jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
+        }
+    }
+    /// A panel is about to open. With the bar hidden nobody looks behind the glass, and it takes a moment to begin.
+    pub fn expect_panel(&mut self) {
+        if self.live_glass() {
+            self.glass_used = Some(Instant::now());
+            jobs::glass_soon();
+            self.watch_glass();
+        }
     }
     /// The bar is about to come back. Nobody has looked behind it since it left, so have that done now.
     pub fn expect_bar(&mut self, monitor: isize) {
