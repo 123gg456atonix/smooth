@@ -7,10 +7,11 @@
 > [123gg456atonix/smooth](https://github.com/123gg456atonix/smooth) v0.6.0-fork.2, changed in December 2026. Please do not take problems
 > with it to those projects. It has been tested on one computer. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
-**Only in this edition:** live glass at a fraction of the cost, Steam downloads on the bar, notifications at the top of the screen, speeds
-in MB/s or Mbps, a choice of what stands beside the song, a music player in quick settings, and lyrics that keep the
-pill at one width. [RELEASE_NOTES.md](RELEASE_NOTES.md)
-has the details and the measurements.
+**Only in this edition:** live glass at a fraction of the cost, new animations, Steam downloads and the graphics card on the bar,
+notifications at the top of the screen, a choice of what stands beside the song, a music player in quick settings, a chat with T3 Code,
+a button to close windows in Alt+Tab, and settings in groups. [RELEASE_NOTES.md](RELEASE_NOTES.md) has the whole list and the measurements.
+
+![New in light.3: settings in groups, the graphics card on the bar and its panel, closing windows from Alt+Tab, the T3 Code chat](docs/images/light-3.webp)
 
 ![Steam downloads, notifications at the top, the player in quick settings and three kinds of music pill](docs/images/light-features.webp)
 
@@ -30,7 +31,7 @@ while a window reaches it: touch the edge of the screen and it comes out from un
 sides.
 
 Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
-player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
+player offers to Windows when it can match the app to a single media session. Turn off *Settings → Music*
 to hide these controls.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
@@ -56,7 +57,7 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
-**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close. Previews stay available for
+**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete or the button on a window to close it. Previews stay available for
 minimized windows (including after <kbd>Win</kbd>+<kbd>D</kbd>) in both the bar hover popover and Alt+Tab, open
 immediately on frame 0 with a dark backing tile, show the app icon in the top-left corner of bar previews, cross-fade
 and track the moving glass as you switch between apps, and fall back to the app icon (or album art for minimized media

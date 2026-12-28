@@ -606,7 +606,7 @@ impl App {
             }
             Act::EnableLiquidGlass => {
                 self.st.glass_open = true;
-                self.set(|c| c.look.material = smooth_core::config::Material::Glass);
+                self.set(|c| c.look.enable_liquid());
                 self.dirty |= topic::VIEW;
             }
             Act::ToggleGlassOptions => {

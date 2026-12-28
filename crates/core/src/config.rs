@@ -470,7 +470,7 @@ impl Default for Look {
             theme: Theme::Auto,
             material: Material::Blur,
             glass: Glass::Live,
-            tint: 0.66,
+            tint: 0.62,
             shadow: true,
             shadow_radius: 34.0,
             shadow_opacity: 1.0,
@@ -491,6 +491,15 @@ impl Default for Look {
             press: PressStyle::Bubbly,
             marquee: true,
             album_colour: true,
+        }
+    }
+}
+impl Look {
+    /// Switch Liquid Glass on. It looks best with a tint of its own, but one that somebody chose stays.
+    pub fn enable_liquid(&mut self) {
+        self.material = Material::Glass;
+        if self.tint == Look::default().tint {
+            self.tint = 0.66;
         }
     }
 }
@@ -665,7 +674,7 @@ impl Config {
         // The pill is where the news and most panels appear.
         let mut seen = std::collections::HashSet::from([Island::Pill]);
         self.bar.main_only.retain(|i| seen.insert(*i));
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.66 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 34.0 };
         self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
         self.look.blur = self.look.blur.min(24);
@@ -757,9 +766,19 @@ mod tests {
         assert_eq!(Config::parse("[general]\nlanguage = \"unknown\"\n").general.language, "auto");
     }
     #[test]
+    fn liquid_glass_brings_its_tint_unless_one_was_chosen() {
+        let mut l = Look::default();
+        assert_eq!((l.material, l.tint), (Material::Blur, 0.62));
+        l.enable_liquid();
+        assert_eq!((l.material, l.tint), (Material::Glass, 0.66));
+        let mut l = Look { tint: 0.4, ..Default::default() };
+        l.enable_liquid();
+        assert_eq!(l.tint, 0.4);
+    }
+    #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
-        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.66, "Ola", Size::Normal));
+        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", Size::Normal));
         for must in [Island::Pill, Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }

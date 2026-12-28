@@ -16,7 +16,8 @@ those who use Smooth: what they will notice, in plain words.
   T3 Code on the same PC, and can be switched off under *AI and T3 Code*.
 - **How busy the graphics card is**, on the bar and with the programs that use it most: *Islands* → *GPU*.
 - **A button to close a window** in Alt+Tab.
-- Liquid Glass starts clearer: a narrower edge, less colour split and no glare. Settings you already have stay.
+- Liquid Glass looks clearer when you switch it on for the first time: a narrower edge, less colour split and no glare. It is
+  still off at first, and settings you already have stay.
 
 ### Fixed
 
