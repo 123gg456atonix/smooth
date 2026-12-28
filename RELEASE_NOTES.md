@@ -1,4 +1,4 @@
-# Smooth Light 0.6.0-light.1 (beta)
+# Smooth Light 0.6.0-light.2 (beta)
 
 An unofficial edition of [Smooth](https://github.com/fursonek/smooth), the taskbar and Start replacement for Windows 11. It is built on
 [123gg456atonix's Liquid Glass fork](https://github.com/123gg456atonix/smooth/releases/tag/v0.6.0-fork.2) and keeps the glass live,
@@ -6,7 +6,18 @@ at much less cost.
 
 **This is a beta, tested on one PC.** Problems with it belong here, not with the original projects.
 
-## New
+## Fixed since 0.6.0-light.1
+
+- With the bar set to always hide, the light at the edge of the screen flickered twice when you brought it back.
+
+To update, quit Smooth, put the new `smooth.exe` in place of the old one and start it. Your settings stay.
+If you used `--install`, run `smooth.exe --install` again with the new file.
+
+![Steam downloads, notifications at the top, the player in quick settings and three kinds of music pill](docs/images/light-features.webp)
+
+*Drawn by Smooth itself with sample content; the live glass looks different on a real desktop.*
+
+## New in this edition
 
 - **Live Liquid Glass that costs much less.** It only looks at what is behind the glass, slows down when nothing moves, and stops
   when a full-screen program hides the bar.
@@ -19,7 +30,7 @@ at much less cost.
   quick settings*.
 - **Lyrics keep the pill at one width**, which you can set.
 
-## Fixed
+## Fixed in this edition
 
 - Notifications could make Windows write to the disk without end. Based on work by avram-florin.
 - Window previews flickered, most of all while a video was playing.

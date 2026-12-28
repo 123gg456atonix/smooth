@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0-light.2
+
+### Fixed
+
+- With the bar set to always hide, the light at the edge of the screen flickered twice when you brought it back.
+
 ## 0.6.0-light.1
 
 The first version of Smooth Light. What is below this one is from the official Smooth.
