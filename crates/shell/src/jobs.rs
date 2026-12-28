@@ -62,7 +62,7 @@ pub enum Msg {
     Lyrics(String, Option<Lyrics>),
     Readings(Vec<Reading>),
     Mouse(Option<os::mouse::Mouse>),
-    Steam(Option<smooth_core::steam::Progress>, Option<Arc<Pixels>>),
+    Download(Option<smooth_core::download::Progress>, Option<Arc<Pixels>>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -1186,17 +1186,17 @@ pub fn mouse(link: &Link) {
 }
 
 /// How far Steam is with a download.
-pub fn steam(link: &Link) {
-    static WATCH: Mutex<Option<os::steam::Watch>> = Mutex::new(None);
+pub fn download(link: &Link) {
+    static WATCH: Mutex<Option<os::download::Watch>> = Mutex::new(None);
     let link = link.clone();
-    thread("steam", move || {
+    thread("download", move || {
         let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
         if w.is_none() {
-            *w = os::steam::Watch::new();
+            *w = os::download::Watch::new();
         }
         let p = w.as_mut().and_then(|w| w.look());
         let picture = w.as_ref().filter(|_| p.is_some()).and_then(|w| w.picture());
-        link.send(Msg::Steam(p, picture));
+        link.send(Msg::Download(p, picture));
     });
 }
 

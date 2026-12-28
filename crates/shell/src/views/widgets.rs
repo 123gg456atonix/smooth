@@ -43,7 +43,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
-            Island::Steam => (340.0, (PAD * 2.0 + 30.0 + 72.0 + 116.0 + 66.0 + 46.0 + if st.steam_picture.is_some() { BANNER + 14.0 } else { 0.0 }).min(max)),
+            Island::Steam => (340.0, (PAD * 2.0 + 30.0 + 72.0 + 116.0 + 66.0 + 46.0 + if st.download_picture.is_some() { BANNER + 14.0 } else { 0.0 }).min(max)),
             Island::Custom => (380.0, (PAD * 2.0 + 34.0 + st.cfg.widgets.len().max(1) as f32 * 58.0).min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -66,19 +66,19 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
 fn steam(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut keys = a.cut_bottom(34.0);
-    if let Some(p) = &st.steam {
+    if let Some(p) = &st.download {
         let (glyph, label) = if p.paused { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
         ui.button(keys.cut_left((keys.w - 10.0) / 2.0), Some(glyph), label, if p.paused { Kind::Primary } else { Kind::Normal }, Act::SteamHold(!p.paused));
         keys.cut_left(10.0);
     }
-    ui.button(keys, None, "Open Steam", Kind::Normal, Act::Steam);
+    ui.button(keys, None, "Open Steam", Kind::Normal, Act::Downloads);
     a.cut_bottom(12.0);
-    let Some(p) = &st.steam else {
+    let Some(p) = &st.download else {
         title(ui, &mut a, "Steam", "");
         ui.center("Nothing is downloading", a, 13.0, 400, c.dim);
         return;
     };
-    if let Some((_, b)) = &st.steam_picture {
+    if let Some((_, b)) = &st.download_picture {
         ui.p.image(b, a.cut_top(BANNER), 14.0, 1.0);
         a.cut_top(14.0);
     }
@@ -94,8 +94,8 @@ fn steam(ui: &mut Ui, mut a: Rect) {
     let r = a.cut_top(104.0);
     a.cut_top(12.0);
     ui.card(r);
-    let peak = st.steam_speeds.iter().copied().fold(64.0 * 1024.0, f32::max);
-    let mut h: Vec<f32> = st.steam_speeds.iter().map(|v| v / peak).collect();
+    let peak = st.download_speeds.iter().copied().fold(64.0 * 1024.0, f32::max);
+    let mut h: Vec<f32> = st.download_speeds.iter().map(|v| v / peak).collect();
     while h.len() < 60 {
         h.insert(0, 0.0);
     }

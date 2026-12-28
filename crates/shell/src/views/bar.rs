@@ -187,7 +187,7 @@ fn detail(st: &State, i: Island) -> String {
             let what = if st.cfg.ai.count == Count::Left && !all.is_empty() { format!("{} ", tr("Left:")) } else { String::new() };
             what + &all.join(", ")
         }
-        Island::Steam => st.steam.as_ref().map_or(String::new(), |p| {
+        Island::Steam => st.download.as_ref().map_or(String::new(), |p| {
             let mut v = vec![format!("{} / {}", bytes(p.done), bytes(p.total))];
             if p.paused {
                 v.push(tr("Paused").into());
@@ -389,7 +389,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st, ctx.monitor),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
-        Island::Steam if st.steam.is_none() => return,
+        Island::Steam if st.download.is_none() => return,
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(EDGE);
@@ -651,7 +651,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
         Island::Steam => {
-            let Some(p) = &st.steam else { return };
+            let Some(p) = &st.download else { return };
             f.icon(if p.paused { g::PAUSE } else { g::DOWNLOAD }, 14.0, c.dim);
             f.gap(8.0);
             let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;

@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
-        if let Some(p) = st.steam.as_mut().filter(|_| has("paused")) {
+        if let Some(p) = st.download.as_mut().filter(|_| has("paused")) {
             (p.paused, p.speed) = (true, 0.0);
         }
         if has("bits") {
@@ -623,9 +623,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
     }
     st.active = 21;
-    st.steam = Some(smooth_core::steam::Progress { app: 1, name: "Super Space Garden".into(), done: 6_800_000_000, total: 15_800_000_000, paused: false, speed: 28_600_000.0 });
-    st.steam_picture = wall.and_then(|f| os::image::load(f, 460).ok()).map(|p| (Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra)));
-    st.steam_speeds = (0..70).map(|i| 24e6 + 6e6 * (i as f32 * 0.35).sin() + i as f32 * 8e4).collect();
+    st.download = Some(smooth_core::download::Progress { app: 1, name: "Super Space Garden".into(), done: 6_800_000_000, total: 15_800_000_000, paused: false, speed: 28_600_000.0 });
+    st.download_picture = wall.and_then(|f| os::image::load(f, 460).ok()).map(|p| (Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra)));
+    st.download_speeds = (0..70).map(|i| 24e6 + 6e6 * (i as f32 * 0.35).sin() + i as f32 * 8e4).collect();
     st.attention.insert(61);
     st.switch = st.wins.iter().map(|w| w.hwnd).collect();
     st.selected = 1;

@@ -1,7 +1,7 @@
 //! Follows a download of Steam by the files it writes. Only reads.
 use crate::apps::steam_libs;
 use crate::image::Pixels;
-use smooth_core::steam::{Log, Meter, Progress, Weights, ENTRY};
+use smooth_core::download::{Log, Meter, Progress, Weights, ENTRY};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -128,7 +128,7 @@ impl Watch {
         }
         let depots = &self.depots;
         let arrived = |id: u32| depots.iter().find(|(k, _)| k.0 == id).and_then(|(_, a)| a.bytes);
-        let whole = |d: &smooth_core::steam::Depot| depots.get(&(d.id, d.manifest)).and_then(|a| a.weights.as_ref()).map(|w| w.bytes);
+        let whole = |d: &smooth_core::download::Depot| depots.get(&(d.id, d.manifest)).and_then(|a| a.weights.as_ref()).map(|w| w.bytes);
         let p = self.meter.step(&self.log, self.begun.elapsed().as_secs_f64(), arrived, whole);
         Some(Progress { name: self.name.clone(), ..p })
     }

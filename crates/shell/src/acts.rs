@@ -59,7 +59,7 @@ impl App {
                 let island = own.then_some(Island::Status);
                 if self.is_open(&w, at.monitor) && !self.soft && self.shown.panel.as_ref().is_some_and(|p| p.at == island) {
                     if w == What::Widget(smooth_core::config::Island::Steam) {
-                        return self.act(Act::Steam, at);
+                        return self.act(Act::Downloads, at);
                     }
                     self.close(true)
                 } else {
@@ -528,15 +528,15 @@ impl App {
             }
             Act::SteamHold(on) => {
                 // It does so within a second; the next look shows what has come of it.
-                if let Some(p) = &mut self.st.steam {
+                if let Some(p) = &mut self.st.download {
                     (p.paused, p.speed) = (on, 0.0);
                 }
                 self.dirty |= topic::STEAM;
-                util::thread("steam hold", move || smooth_platform::steam::hold(on));
-                self.cancel(Tick::Steam);
-                self.after(Tick::Steam, 2000);
+                util::thread("steam hold", move || smooth_platform::download::hold(on));
+                self.cancel(Tick::Download);
+                self.after(Tick::Download, 2000);
             }
-            Act::Steam => {
+            Act::Downloads => {
                 // Steam takes a moment to answer a link, but its window can come at once.
                 let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
                 let window = self.st.wins.iter().find(own).map(|w| w.hwnd);
