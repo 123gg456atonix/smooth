@@ -439,6 +439,55 @@ unsafe fn lend_tasks(h: HWND) -> isize {
     }
 }
 
+/// Broadcasts `TaskbarCreated` to both top-level windows (`HWND_BROADCAST`) and message-only
+/// (`HWND_MESSAGE`) windows — apps such as NVIDIA Container (`NotificationIconWindowClass`)
+/// host their tray icon on an `HWND_MESSAGE` window that `HWND_BROADCAST` never reaches.
+fn broadcast_taskbar_created(msg: u32) {
+    if msg == 0 {
+        return;
+    }
+    unsafe {
+        let _ = SendNotifyMessageW(HWND_BROADCAST, msg, WPARAM(0), LPARAM(0));
+        let me = std::process::id();
+        let mut prev: Option<HWND> = None;
+        let mut buf = [0u16; 128];
+        for _ in 0..4096 {
+            let Ok(cur) = FindWindowExW(Some(HWND_MESSAGE), prev, None, None) else { break };
+            if cur.is_invalid() {
+                break;
+            }
+            prev = Some(cur);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(cur, Some(&mut pid));
+            if pid == 0 || pid == me {
+                continue;
+            }
+            let n = GetClassNameW(cur, &mut buf);
+            if n <= 0 {
+                continue;
+            }
+            let cls = String::from_utf16_lossy(&buf[..n as usize]);
+            if matches!(
+                cls.as_str(),
+                "OleMainThreadWndClass"
+                    | "CicMarshalWndClass"
+                    | "Chrome_MessageWindow"
+                    | "SystemUserAdapterWindowClass"
+                    | "XCPTimerClass"
+                    | "XAMLMessageWindowClass"
+                    | "WorkerW"
+                    | "CLIPBRDWNDCLASS"
+                    | "DcppUserAdapterWindowClass"
+                    | "MITMessageOnlyWindowClass"
+                    | "raw_input"
+            ) {
+                continue;
+            }
+            let _ = PostMessageW(Some(cur), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 const RAISE: usize = 1;
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -538,7 +587,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     p(Event::Icons(i));
                 }
                 if rebroadcast != 0 {
-                    let _ = SendNotifyMessageW(HWND_BROADCAST, rebroadcast, WPARAM(0), LPARAM(0));
+                    broadcast_taskbar_created(rebroadcast);
                 } else {
                     for owner in ask {
                         let msg = HOST.with_borrow(|host| host.as_ref().map_or(0, |x| x.taskbar_created));
@@ -593,7 +642,7 @@ pub fn start(post: Post<Event>) {
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
         if in_front && taskbar_created != 0 {
-            let _ = SendNotifyMessageW(HWND_BROADCAST, taskbar_created, WPARAM(0), LPARAM(0));
+            broadcast_taskbar_created(taskbar_created);
         }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
