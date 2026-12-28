@@ -3,13 +3,15 @@ use crate::sqlite::Db;
 use smooth_core::steam::{classify_partial, Progress, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
 /// Ignore partial files that have not changed in this long.
 const STALE: Duration = Duration::from_secs(120);
 /// Retry reading browser metadata at most this often while size, browser, or final filename is unknown.
-const META_RETRY: Duration = Duration::from_secs(4);
+const META_RETRY: Duration = Duration::from_secs(2);
+/// Seconds between Windows FILETIME epoch (1601-01-01) and Unix epoch (1970-01-01).
+const FILETIME_EPOCH_OFFSET_SECS: u64 = 11_644_473_600;
 
 struct SeenFile {
     at: Instant,
@@ -19,6 +21,8 @@ struct SeenFile {
     browser: String,
     display_name: String,
     meta_at: Option<Instant>,
+    /// Avoids re-copying large browser History DBs whose modified timestamp hasn't changed.
+    db_mtimes: HashMap<PathBuf, SystemTime>,
 }
 
 #[derive(Default)]
@@ -40,7 +44,7 @@ impl Watch {
         let now_sys = SystemTime::now();
         let now = Instant::now();
         let entries = std::fs::read_dir(&dir).ok()?;
-        let mut best: Option<(SystemTime, PathBuf, String, String, u64)> = None;
+        let mut best: Option<(SystemTime, Option<SystemTime>, PathBuf, String, String, u64)> = None;
         for entry in entries.flatten() {
             let path = entry.path();
             if !path.is_file() {
@@ -54,24 +58,27 @@ impl Watch {
             if now_sys.duration_since(modified).is_ok_and(|age| age > STALE) {
                 continue;
             }
+            let created = meta.created().ok();
             let size = meta.len();
             if best.as_ref().is_none_or(|b| modified > b.0) {
-                best = Some((modified, path, display, browser, size));
+                best = Some((modified, created, path, display, browser, size));
             }
         }
-        let Some((_, path, fallback_name, default_browser, done)) = best else {
+        let Some((_, created, path, fallback_name, default_browser, done)) = best else {
             self.seen.clear();
             return None;
         };
         self.seen.retain(|p, _| p == &path);
+        let initial_name = friendly_fallback_name(&fallback_name);
         let state = self.seen.entry(path.clone()).or_insert_with(|| SeenFile {
             at: now,
             bytes: done,
             speed: 0.0,
             total: 0,
             browser: default_browser.clone(),
-            display_name: fallback_name.clone(),
+            display_name: initial_name.clone(),
             meta_at: None,
+            db_mtimes: HashMap::new(),
         });
         let dt = now.duration_since(state.at).as_secs_f64();
         if dt >= 0.5 {
@@ -79,12 +86,13 @@ impl Watch {
             state.bytes = done;
             state.at = now;
         }
-        let needs_meta = state.total == 0 || is_generic_browser(&state.browser) || state.display_name.starts_with("Unconfirmed ");
+        let needs_meta = state.total == 0 || is_generic_browser(&state.browser) || state.display_name == "Download";
         if needs_meta && state.meta_at.is_none_or(|t| now.duration_since(t) >= META_RETRY) {
             state.meta_at = Some(now);
             let is_firefox = default_browser == "Firefox";
             let raw_name = path.file_name().and_then(|s| s.to_str()).unwrap_or(&fallback_name);
-            let meta = if is_firefox { lookup_firefox_meta(&fallback_name) } else { lookup_chromium_meta(raw_name, &fallback_name) };
+            let created_us = created.and_then(to_chromium_micros);
+            let meta = if is_firefox { lookup_firefox_meta(&fallback_name, &mut state.db_mtimes) } else { lookup_chromium_meta(raw_name, &fallback_name, created_us, &mut state.db_mtimes) };
             if let Some((total, label, real_name)) = meta {
                 if total > 0 {
                     state.total = total;
@@ -114,6 +122,19 @@ impl Watch {
             disk_speed: state.speed,
         })
     }
+}
+
+fn friendly_fallback_name(name: &str) -> String {
+    if name.to_ascii_lowercase().starts_with("unconfirmed ") {
+        "Download".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn to_chromium_micros(t: SystemTime) -> Option<u64> {
+    let unix = t.duration_since(UNIX_EPOCH).ok()?;
+    Some((unix.as_secs() + FILETIME_EPOCH_OFFSET_SECS) * 1_000_000 + unix.subsec_micros() as u64)
 }
 
 fn is_generic_browser(label: &str) -> bool {
@@ -222,29 +243,73 @@ fn chromium_histories() -> Vec<(&'static str, PathBuf)> {
 }
 
 /// Queries temporary snapshots of Chromium `History` databases for browser name, total bytes, and final filename.
-fn lookup_chromium_meta(raw_name: &str, target_name: &str) -> Option<(u64, String, Option<String>)> {
+fn lookup_chromium_meta(raw_name: &str, target_name: &str, created_us: Option<u64>, db_mtimes: &mut HashMap<PathBuf, SystemTime>) -> Option<(u64, String, Option<String>)> {
     let raw_needle = raw_name.to_ascii_lowercase();
     let target_needle = target_name.to_ascii_lowercase();
+    let is_unconfirmed = raw_needle.starts_with("unconfirmed ");
+    let mut histories: Vec<_> = chromium_histories()
+        .into_iter()
+        .filter_map(|(b, h)| {
+            let mtime = std::fs::metadata(&h).ok()?.modified().ok()?;
+            Some((mtime, b, h))
+        })
+        .collect();
+    // Check the most recently modified browser databases first.
+    histories.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     let tmp = std::env::temp_dir().join(format!("smooth-dl-ch-{}.db", std::process::id()));
-    for (browser, hist) in chromium_histories() {
+    for (mtime, browser, hist) in histories {
+        // Skip profiles whose History DB hasn't changed since we last scanned them.
+        if db_mtimes.get(&hist).is_some_and(|prev| *prev == mtime) {
+            continue;
+        }
+        // Only inspect History files touched recently when resolving an unconfirmed download.
+        if is_unconfirmed && SystemTime::now().duration_since(mtime).is_ok_and(|age| age > Duration::from_secs(600)) {
+            db_mtimes.insert(hist, mtime);
+            continue;
+        }
         if std::fs::copy(&hist, &tmp).is_err() {
             continue;
         }
-        let found = Db::open(&tmp).and_then(|db| db.rows(c"SELECT target_path, current_path, total_bytes, state FROM downloads ORDER BY start_time DESC LIMIT 12", 0)).and_then(|rows| {
-            rows.into_iter().find_map(|r| {
+        db_mtimes.insert(hist, mtime);
+        let found = Db::open(&tmp).and_then(|db| db.rows(c"SELECT target_path, current_path, total_bytes, state, start_time FROM downloads ORDER BY start_time DESC LIMIT 12", 0)).and_then(|rows| {
+            // 1) Exact match on current_path or target_path.
+            let exact = rows.iter().find_map(|r| {
                 let target = r.first()?;
                 let current = r.get(1)?;
                 let total = r.get(2)?.parse::<u64>().unwrap_or(0);
-                let state = r.get(3)?.parse::<i64>().unwrap_or(-1);
                 let tl = target.to_ascii_lowercase();
                 let cl = current.to_ascii_lowercase();
-                let matches_file = cl.ends_with(&raw_needle) || tl.ends_with(&target_needle);
-                if !matches_file && !(state == 0 && cl.contains(&raw_needle)) {
-                    return None;
+                if cl.ends_with(&raw_needle) || (!is_unconfirmed && tl.ends_with(&target_needle)) {
+                    let real_name = Path::new(target).file_name().and_then(|s| s.to_str()).map(str::to_string);
+                    return Some((total, browser.to_string(), real_name));
                 }
-                let real_name = Path::new(target).file_name().and_then(|s| s.to_str()).map(str::to_string);
-                Some((total, browser.to_string(), real_name))
-            })
+                None
+            });
+            if exact.is_some() {
+                return exact;
+            }
+            // 2) Active `Unconfirmed *.crdownload`: Chromium often leaves `current_path` empty in History
+            //    until completion, so match by active state (0) + recent start_time.
+            if is_unconfirmed {
+                return rows.iter().find_map(|r| {
+                    let target = r.first()?;
+                    let current = r.get(1)?;
+                    let total = r.get(2)?.parse::<u64>().unwrap_or(0);
+                    let state = r.get(3)?.parse::<i64>().unwrap_or(-1);
+                    let start_us = r.get(4)?.parse::<u64>().unwrap_or(0);
+                    if state != 0 || target.is_empty() || !current.is_empty() {
+                        return None;
+                    }
+                    if let Some(c_us) = created_us {
+                        if start_us.abs_diff(c_us) > 120_000_000 {
+                            return None;
+                        }
+                    }
+                    let real_name = Path::new(target).file_name().and_then(|s| s.to_str()).map(str::to_string);
+                    Some((total, browser.to_string(), real_name))
+                });
+            }
+            None
         });
         let _ = std::fs::remove_file(&tmp);
         if found.is_some() {
@@ -255,7 +320,7 @@ fn lookup_chromium_meta(raw_name: &str, target_name: &str) -> Option<(u64, Strin
 }
 
 /// Queries temporary snapshots of Firefox-family `places.sqlite` databases for browser name and total bytes.
-fn lookup_firefox_meta(target_name: &str) -> Option<(u64, String, Option<String>)> {
+fn lookup_firefox_meta(target_name: &str, db_mtimes: &mut HashMap<PathBuf, SystemTime>) -> Option<(u64, String, Option<String>)> {
     let roaming = PathBuf::from(std::env::var_os("APPDATA")?);
     let needle = target_name.to_ascii_lowercase();
     let encoded_needle = needle.replace(' ', "%20");
@@ -265,9 +330,14 @@ fn lookup_firefox_meta(target_name: &str) -> Option<(u64, String, Option<String>
         let Ok(entries) = std::fs::read_dir(roaming.join(rel)) else { continue };
         for entry in entries.flatten() {
             let db_path = entry.path().join("places.sqlite");
-            if !db_path.is_file() || std::fs::copy(&db_path, &tmp).is_err() {
+            let Ok(mtime) = std::fs::metadata(&db_path).and_then(|m| m.modified()) else { continue };
+            if db_mtimes.get(&db_path).is_some_and(|prev| *prev == mtime) {
                 continue;
             }
+            if std::fs::copy(&db_path, &tmp).is_err() {
+                continue;
+            }
+            db_mtimes.insert(db_path, mtime);
             let found = Db::open(&tmp)
                 .and_then(|db| {
                     db.rows(
@@ -351,4 +421,21 @@ fn parse_json_u64(json: &str, key: &str) -> Option<u64> {
     let rest = json.split_once(key)?.1.trim_start();
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hides_unconfirmed_temp_names_until_resolved() {
+        assert_eq!(friendly_fallback_name("Unconfirmed 909369"), "Download");
+        assert_eq!(friendly_fallback_name("EpicGamesLauncherSetup.exe"), "EpicGamesLauncherSetup.exe");
+    }
+
+    #[test]
+    fn converts_system_time_to_chromium_epoch() {
+        let t = UNIX_EPOCH + Duration::from_secs(1);
+        assert_eq!(to_chromium_micros(t), Some((FILETIME_EPOCH_OFFSET_SECS + 1) * 1_000_000));
+    }
 }

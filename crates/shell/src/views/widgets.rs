@@ -103,7 +103,7 @@ fn steam(ui: &mut Ui, mut a: Rect) {
         ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(7.0), b.h), 3.5, if p.paused { c.faint } else { c.accent });
     } else {
         ui.text(&bytes(p.done), r.cut_left(160.0), 24.0, 600, c.text);
-        ui.right(src_label, r.inset(0.0, 14.0), 12.5, 400, c.dim);
+        ui.right(if p.paused { tr("Paused") } else { "Downloading" }, r.inset(0.0, 14.0), 12.5, 400, c.dim);
     }
     let r = a.cut_top(104.0);
     a.cut_top(12.0);
