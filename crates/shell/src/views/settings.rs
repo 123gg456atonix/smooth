@@ -233,7 +233,6 @@ fn rows(l: &mut List, p: Page) {
                 c.look.style = if c.look.style == MotionStyle::Calm { MotionStyle::Springy } else { MotionStyle::Calm };
             });
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
-            l.toggle(tr("Own window animation"), tr("They shrink into their icon and grow out of it; otherwise Windows does it"), cfg.look.windows, |c| c.look.windows ^= true);
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             if !st.look.animations {

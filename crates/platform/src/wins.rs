@@ -325,54 +325,6 @@ pub fn minimize(h: isize) {
         }
     }
 }
-pub fn minimized(h: isize) -> bool {
-    unsafe { IsIconic(hwnd(h)).as_bool() }
-}
-/// How a window lies on the desktop.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Frame {
-    /// What is to be seen of it.
-    pub seen: Rect,
-    /// How far that is from its real corner: the invisible edges that are there to be grabbed.
-    pub edge: (f32, f32),
-    pub maximized: bool,
-}
-/// Nothing while it is minimised.
-pub fn frame(h: isize) -> Option<Frame> {
-    let (w, mut r, mut all) = (hwnd(h), RECT::default(), RECT::default());
-    unsafe {
-        if IsIconic(w).as_bool() || DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() || GetWindowRect(w, &mut all).is_err() {
-            return None;
-        }
-        let edge = ((r.left - all.left).max(0) as f32, (r.top - all.top).max(0) as f32);
-        (r.right > r.left && r.bottom > r.top).then(|| Frame { seen: from(r), edge, maximized: IsZoomed(w).as_bool() })
-    }
-}
-/// Have Windows show the next change of a window without its own animation, or with it again. `false` when it
-/// does not allow it.
-pub fn still(h: isize, on: bool) -> bool {
-    let on = BOOL(on as i32);
-    unsafe { DwmSetWindowAttribute(hwnd(h), DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const _ as _, size_of::<BOOL>() as u32).is_ok() }
-}
-/// Is the pointer on the button that minimises this window? Programs that draw their own say nothing about it, but
-/// everybody has it in the same place.
-fn on_minimize(h: HWND) -> bool {
-    unsafe {
-        let (mut p, mut r) = (POINT::default(), RECT::default());
-        if GetCursorPos(&mut p).is_err() || GetWindowRect(h, &mut r).is_err() {
-            return false;
-        }
-        let k = GetDpiForWindow(h).max(96) as f32 / 96.0;
-        let (x, y) = ((r.right - p.x) as f32 / k, (p.y - r.top) as f32 / k);
-        if !(0.0..240.0).contains(&x) || !(0.0..64.0).contains(&y) || GetWindowLongW(h, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 == 0 {
-            return false;
-        }
-        let mut hit = 0usize;
-        let at = LPARAM(((p.y as u16 as u32) << 16 | p.x as u16 as u32) as isize);
-        SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG, 50, Some(&mut hit));
-        hit as u32 == HTMINBUTTON || hit as u32 == HTCLIENT && (64.0..160.0).contains(&x)
-    }
-}
 /// Win+Up and Win+Down, for a window that has the buttons for it.
 pub fn resize(h: isize, up: bool) {
     unsafe {
@@ -579,10 +531,6 @@ pub enum Change {
     Foreground,
     /// The window in front moved or changed size; only with `FOLLOW`.
     Moved,
-    /// The button that minimises this window is held down; only with `BUTTONS`.
-    Going(isize),
-    /// This window was minimised.
-    Gone(isize),
     /// A taskbar window of Explorer was shown.
     Taskbar,
     /// A window like the one Windows shows the volume in; which one.
@@ -591,8 +539,6 @@ pub enum Change {
 
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
-/// Report `Change::Going` as well.
-pub static BUTTONS: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
 const MOVES: Duration = Duration::from_millis(50);
 
@@ -616,15 +562,6 @@ pub fn watch(post: Post<Change>) {
             }
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,
-            EVENT_SYSTEM_MINIMIZESTART => Change::Gone(id(h)),
-            // Whoever presses a button of a window takes the pointer for it. That is some time before it is let go.
-            EVENT_SYSTEM_CAPTURESTART => {
-                let h = unsafe { GetAncestor(h, GA_ROOT) };
-                if !BUTTONS.load(Relaxed) || !on_minimize(h) {
-                    return;
-                }
-                Change::Going(id(h))
-            }
             EVENT_OBJECT_LOCATIONCHANGE => {
                 let now = Instant::now();
                 if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
@@ -679,7 +616,6 @@ pub fn watch(post: Post<Change>) {
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
-            (EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTURESTART),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
         ] {

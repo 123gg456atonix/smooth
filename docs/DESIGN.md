@@ -37,8 +37,6 @@ resized. With *Floating panels* enabled, the same pair draws the panel separatel
 Neither window ever takes part in Alt+Tab, Win+Tab or “show desktop”.
 
 Above the painted content come live window pictures from the window manager (`compose/thumbs.rs`).
-Windows on their way into their icon are such pictures too (`compose/flight.rs`, `shell/flights.rs`), in a window of their own that is only there
-meanwhile. Measured: Windows leaves its own animation out only if it is told before the window goes, so that happens when the button is pressed.
 
 ## Glass
 
