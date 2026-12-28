@@ -1,4 +1,4 @@
-//! Read-only watcher for active Chromium and Firefox downloads in the user's Downloads folder.
+//! Read-only watcher for active Chromium-based and Firefox-based browser downloads.
 use crate::sqlite::Db;
 use smooth_core::steam::{classify_partial, Progress, Source};
 use std::collections::HashMap;
@@ -8,8 +8,8 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
 /// Ignore partial files that have not changed in this long.
 const STALE: Duration = Duration::from_secs(120);
-/// Retry reading browser SQLite metadata at most this often while total size is unknown.
-const META_RETRY: Duration = Duration::from_secs(10);
+/// Retry reading browser metadata at most this often while size, browser, or final filename is unknown.
+const META_RETRY: Duration = Duration::from_secs(4);
 
 struct SeenFile {
     at: Instant,
@@ -17,6 +17,7 @@ struct SeenFile {
     speed: f64,
     total: u64,
     browser: String,
+    display_name: String,
     meta_at: Option<Instant>,
 }
 
@@ -58,36 +59,51 @@ impl Watch {
                 best = Some((modified, path, display, browser, size));
             }
         }
-        let Some((_, path, name, default_browser, done)) = best else {
+        let Some((_, path, fallback_name, default_browser, done)) = best else {
             self.seen.clear();
             return None;
         };
         self.seen.retain(|p, _| p == &path);
-        let state = self.seen.entry(path.clone()).or_insert_with(|| SeenFile { at: now, bytes: done, speed: 0.0, total: 0, browser: default_browser.clone(), meta_at: None });
+        let state = self.seen.entry(path.clone()).or_insert_with(|| SeenFile {
+            at: now,
+            bytes: done,
+            speed: 0.0,
+            total: 0,
+            browser: default_browser.clone(),
+            display_name: fallback_name.clone(),
+            meta_at: None,
+        });
         let dt = now.duration_since(state.at).as_secs_f64();
         if dt >= 0.5 {
             state.speed = done.saturating_sub(state.bytes) as f64 / dt;
             state.bytes = done;
             state.at = now;
         }
-        if state.total == 0 && state.meta_at.is_none_or(|t| now.duration_since(t) >= META_RETRY) {
+        let needs_meta = state.total == 0 || is_generic_browser(&state.browser) || state.display_name.starts_with("Unconfirmed ");
+        if needs_meta && state.meta_at.is_none_or(|t| now.duration_since(t) >= META_RETRY) {
             state.meta_at = Some(now);
-            let target_name = name.clone();
-            if default_browser == "Firefox" {
-                if let Some((total, label)) = lookup_firefox_total(&target_name) {
+            let is_firefox = default_browser == "Firefox";
+            let raw_name = path.file_name().and_then(|s| s.to_str()).unwrap_or(&fallback_name);
+            let meta = if is_firefox { lookup_firefox_meta(&fallback_name) } else { lookup_chromium_meta(raw_name, &fallback_name) };
+            if let Some((total, label, real_name)) = meta {
+                if total > 0 {
                     state.total = total;
-                    state.browser = label;
                 }
-            } else if let Some((total, label)) = lookup_chromium_total(&target_name) {
-                state.total = total;
                 state.browser = label;
+                if let Some(n) = real_name.filter(|s| !s.is_empty()) {
+                    state.display_name = n;
+                }
+            } else if is_generic_browser(&state.browser) {
+                if let Some(app) = detect_running_browser(is_firefox) {
+                    state.browser = app.to_string();
+                }
             }
         }
         // Stable synthetic ID per path so speed history resets cleanly on a new file.
         let app = path_id(&path);
         Some(Progress {
             app,
-            name,
+            name: state.display_name.clone(),
             label: state.browser.clone(),
             source: Source::Browser,
             path: path.to_string_lossy().into_owned(),
@@ -98,6 +114,10 @@ impl Watch {
             disk_speed: state.speed,
         })
     }
+}
+
+fn is_generic_browser(label: &str) -> bool {
+    matches!(label, "Chromium" | "Browser")
 }
 
 fn path_id(path: &Path) -> u32 {
@@ -137,32 +157,93 @@ fn expand_env(raw: &str) -> String {
     out
 }
 
-/// Queries a temporary snapshot of Chromium `History` databases for an active download's total bytes.
-fn lookup_chromium_total(target_name: &str) -> Option<(u64, String)> {
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
-    let mut candidates: Vec<(&str, PathBuf)> = vec![
-        ("Chrome", local.join(r"Google\Chrome\User Data\Default\History")),
-        ("Edge", local.join(r"Microsoft\Edge\User Data\Default\History")),
-        ("Brave", local.join(r"BraveSoftware\Brave-Browser\User Data\Default\History")),
-        ("Vivaldi", local.join(r"Vivaldi\User Data\Default\History")),
-        ("Chromium", local.join(r"Chromium\User Data\Default\History")),
-    ];
-    if let Some(roaming) = roaming {
-        candidates.push(("Opera", roaming.join(r"Opera Software\Opera Stable\History")));
+/// Enumerates `(browser_name, History_db_path)` across common Chromium browsers and profiles.
+fn chromium_histories() -> Vec<(&'static str, PathBuf)> {
+    let mut out = Vec::new();
+    let mut push_profiles = |name: &'static str, user_data: PathBuf| {
+        if !user_data.is_dir() {
+            return;
+        }
+        let default = user_data.join("Default").join("History");
+        if default.is_file() {
+            out.push((name, default));
+        }
+        let root_hist = user_data.join("History");
+        if root_hist.is_file() {
+            out.push((name, root_hist));
+        }
+        if let Ok(entries) = std::fs::read_dir(&user_data) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() && e.file_name().to_string_lossy().starts_with("Profile ") {
+                    let h = p.join("History");
+                    if h.is_file() {
+                        out.push((name, h));
+                    }
+                }
+            }
+        }
+    };
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        for (name, rel) in [
+            ("Chrome", r"Google\Chrome\User Data"),
+            ("Chrome Beta", r"Google\Chrome Beta\User Data"),
+            ("Chrome Dev", r"Google\Chrome Dev\User Data"),
+            ("Chrome Canary", r"Google\Chrome SxS\User Data"),
+            ("Edge", r"Microsoft\Edge\User Data"),
+            ("Edge Beta", r"Microsoft\Edge Beta\User Data"),
+            ("Edge Dev", r"Microsoft\Edge Dev\User Data"),
+            ("Edge Canary", r"Microsoft\Edge SxS\User Data"),
+            ("Brave", r"BraveSoftware\Brave-Browser\User Data"),
+            ("Vivaldi", r"Vivaldi\User Data"),
+            ("Arc", r"Arc\User Data"),
+            ("Helium", r"imput\Helium\User Data"),
+            ("Thorium", r"Thorium\User Data"),
+            ("Comet", r"Perplexity\Comet\User Data"),
+            ("Dia", r"Dia\User Data"),
+            ("Chromium", r"Chromium\User Data"),
+        ] {
+            push_profiles(name, local.join(rel));
+        }
+        // Store-packaged Arc puts User Data under Packages\TheBrowserCompany.Arc_*.
+        if let Ok(pkgs) = std::fs::read_dir(local.join("Packages")) {
+            for e in pkgs.flatten() {
+                if e.file_name().to_string_lossy().starts_with("TheBrowserCompany.Arc_") {
+                    push_profiles("Arc", e.path().join(r"LocalCache\Local\Arc\User Data"));
+                }
+            }
+        }
     }
-    let needle = target_name.to_ascii_lowercase();
+    if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        push_profiles("Opera GX", roaming.join(r"Opera Software\Opera GX Stable"));
+        push_profiles("Opera", roaming.join(r"Opera Software\Opera Stable"));
+    }
+    out
+}
+
+/// Queries temporary snapshots of Chromium `History` databases for browser name, total bytes, and final filename.
+fn lookup_chromium_meta(raw_name: &str, target_name: &str) -> Option<(u64, String, Option<String>)> {
+    let raw_needle = raw_name.to_ascii_lowercase();
+    let target_needle = target_name.to_ascii_lowercase();
     let tmp = std::env::temp_dir().join(format!("smooth-dl-ch-{}.db", std::process::id()));
-    for (browser, hist) in candidates {
-        if !hist.is_file() || std::fs::copy(&hist, &tmp).is_err() {
+    for (browser, hist) in chromium_histories() {
+        if std::fs::copy(&hist, &tmp).is_err() {
             continue;
         }
-        let found = Db::open(&tmp).and_then(|db| db.rows(c"SELECT target_path, current_path, total_bytes FROM downloads WHERE state = 0 ORDER BY start_time DESC LIMIT 10", 0)).and_then(|rows| {
+        let found = Db::open(&tmp).and_then(|db| db.rows(c"SELECT target_path, current_path, total_bytes, state FROM downloads ORDER BY start_time DESC LIMIT 12", 0)).and_then(|rows| {
             rows.into_iter().find_map(|r| {
-                let target = r.first()?.to_ascii_lowercase();
-                let current = r.get(1)?.to_ascii_lowercase();
-                let total = r.get(2)?.parse::<u64>().ok()?;
-                (total > 0 && (target.ends_with(&needle) || current.contains(&needle))).then_some((total, browser.to_string()))
+                let target = r.first()?;
+                let current = r.get(1)?;
+                let total = r.get(2)?.parse::<u64>().unwrap_or(0);
+                let state = r.get(3)?.parse::<i64>().unwrap_or(-1);
+                let tl = target.to_ascii_lowercase();
+                let cl = current.to_ascii_lowercase();
+                let matches_file = cl.ends_with(&raw_needle) || tl.ends_with(&target_needle);
+                if !matches_file && !(state == 0 && cl.contains(&raw_needle)) {
+                    return None;
+                }
+                let real_name = Path::new(target).file_name().and_then(|s| s.to_str()).map(str::to_string);
+                Some((total, browser.to_string(), real_name))
             })
         });
         let _ = std::fs::remove_file(&tmp);
@@ -173,46 +254,97 @@ fn lookup_chromium_total(target_name: &str) -> Option<(u64, String)> {
     None
 }
 
-/// Queries a temporary snapshot of Firefox `places.sqlite` for an active download's total bytes.
-fn lookup_firefox_total(target_name: &str) -> Option<(u64, String)> {
+/// Queries temporary snapshots of Firefox-family `places.sqlite` databases for browser name and total bytes.
+fn lookup_firefox_meta(target_name: &str) -> Option<(u64, String, Option<String>)> {
     let roaming = PathBuf::from(std::env::var_os("APPDATA")?);
-    let profiles = roaming.join(r"Mozilla\Firefox\Profiles");
-    let entries = std::fs::read_dir(profiles).ok()?;
     let needle = target_name.to_ascii_lowercase();
+    let encoded_needle = needle.replace(' ', "%20");
     let tmp = std::env::temp_dir().join(format!("smooth-dl-ff-{}.db", std::process::id()));
-    for entry in entries.flatten() {
-        let db_path = entry.path().join("places.sqlite");
-        if !db_path.is_file() || std::fs::copy(&db_path, &tmp).is_err() {
-            continue;
-        }
-        let found = Db::open(&tmp)
-            .and_then(|db| {
-                db.rows(
-                    c"SELECT a.content, b.content FROM moz_annos a \
-                      JOIN moz_anno_attributes na ON na.id = a.anno_attribute_id AND na.name = 'downloads/metaData' \
-                      JOIN moz_annos b ON b.place_id = a.place_id \
-                      JOIN moz_anno_attributes nb ON nb.id = b.anno_attribute_id AND nb.name = 'downloads/destinationFileURI' \
-                      ORDER BY a.dateAdded DESC LIMIT 10",
-                    0,
-                )
-            })
-            .and_then(|rows| {
-                rows.into_iter().find_map(|r| {
-                    let meta = r.first()?;
-                    let uri = r.get(1)?.to_ascii_lowercase();
-                    if !uri.ends_with(&needle) && !uri.contains(&needle.replace(' ', "%20")) {
-                        return None;
-                    }
-                    let total = parse_json_u64(meta, "\"fileSize\":")?;
-                    (total > 0).then_some((total, "Firefox".to_string()))
+    for (browser, rel) in [("Firefox", r"Mozilla\Firefox\Profiles"), ("Zen", r"zen\Profiles"), ("LibreWolf", r"LibreWolf\Profiles"), ("Floorp", r"Floorp\Profiles"), ("Waterfox", r"Waterfox\Profiles")]
+    {
+        let Ok(entries) = std::fs::read_dir(roaming.join(rel)) else { continue };
+        for entry in entries.flatten() {
+            let db_path = entry.path().join("places.sqlite");
+            if !db_path.is_file() || std::fs::copy(&db_path, &tmp).is_err() {
+                continue;
+            }
+            let found = Db::open(&tmp)
+                .and_then(|db| {
+                    db.rows(
+                        c"SELECT a.content, b.content FROM moz_annos a \
+                          JOIN moz_anno_attributes na ON na.id = a.anno_attribute_id AND na.name = 'downloads/metaData' \
+                          JOIN moz_annos b ON b.place_id = a.place_id \
+                          JOIN moz_anno_attributes nb ON nb.id = b.anno_attribute_id AND nb.name = 'downloads/destinationFileURI' \
+                          ORDER BY a.dateAdded DESC LIMIT 10",
+                        0,
+                    )
                 })
-            });
-        let _ = std::fs::remove_file(&tmp);
-        if found.is_some() {
-            return found;
+                .and_then(|rows| {
+                    rows.into_iter().find_map(|r| {
+                        let meta = r.first()?;
+                        let uri = r.get(1)?.to_ascii_lowercase();
+                        if !uri.ends_with(&needle) && !uri.contains(&encoded_needle) {
+                            return None;
+                        }
+                        let total = parse_json_u64(meta, "\"fileSize\":").unwrap_or(0);
+                        Some((total, browser.to_string(), None))
+                    })
+                });
+            let _ = std::fs::remove_file(&tmp);
+            if found.is_some() {
+                return found;
+            }
         }
     }
     None
+}
+
+/// Fallback when no browser history database matched yet: if exactly one browser family app is running, return its name.
+fn detect_running_browser(is_firefox: bool) -> Option<&'static str> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let table: &[(&str, &str)] = if is_firefox {
+        &[("firefox.exe", "Firefox"), ("zen.exe", "Zen"), ("librewolf.exe", "LibreWolf"), ("floorp.exe", "Floorp"), ("waterfox.exe", "Waterfox")]
+    } else {
+        &[
+            ("chrome.exe", "Chrome"),
+            ("msedge.exe", "Edge"),
+            ("brave.exe", "Brave"),
+            ("vivaldi.exe", "Vivaldi"),
+            ("opera.exe", "Opera"),
+            ("opera_gx.exe", "Opera GX"),
+            ("arc.exe", "Arc"),
+            ("helium.exe", "Helium"),
+            ("thorium.exe", "Thorium"),
+            ("comet.exe", "Comet"),
+            ("dia.exe", "Dia"),
+        ]
+    };
+    let mut found: Option<&'static str> = None;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let exe = crate::util::text(&entry.szExeFile).to_ascii_lowercase();
+                if let Some((_, label)) = table.iter().find(|(p, _)| *p == exe) {
+                    match found {
+                        None => found = Some(*label),
+                        Some(prev) if prev != *label => {
+                            let _ = CloseHandle(snap);
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    found
 }
 
 fn parse_json_u64(json: &str, key: &str) -> Option<u64> {
