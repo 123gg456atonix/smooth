@@ -268,6 +268,8 @@ pub enum Act {
     ColorPicker,
     /// Confirms enabling Liquid Glass after the resource warning.
     EnableLiquidGlass,
+    /// Opens the Windows Sound settings directly on the Sounds tab.
+    OpenSoundSettings,
     /// Expands or collapses the Liquid Glass tuning sliders in Settings.
     ToggleGlassOptions,
     /// Expands or collapses the inline Accent colour wheel in Settings.
