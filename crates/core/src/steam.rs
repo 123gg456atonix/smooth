@@ -156,26 +156,49 @@ fn fields<'a>(mut b: &'a [u8], mut f: impl FnMut(u64, u64, &'a [u8])) -> Option<
     Some(())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    Steam,
+    Browser,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Progress {
     pub app: u32,
     pub name: String,
+    /// Where the download came from (e.g. `"Steam"`, `"Chrome"`, `"Firefox"`).
+    pub label: String,
+    pub source: Source,
+    /// Local path for browser downloads so the panel can reveal it in Explorer.
+    pub path: String,
     pub done: u64,
     pub total: u64,
     pub paused: bool,
     /// Bytes a second downloaded, once that is known.
     pub speed: f64,
-    /// Bytes a second written to disk by Steam, once that is known.
+    /// Bytes a second written to disk, once that is known.
     pub disk_speed: f64,
 }
 impl Progress {
     pub fn part(&self) -> f32 {
         (self.done as f64 / self.total.max(1) as f64).clamp(0.0, 1.0) as f32
     }
-    /// Seconds.
+    /// Seconds remaining when both total size and speed are known.
     pub fn left(&self) -> Option<i64> {
-        (self.speed >= 1000.0).then(|| (self.total.saturating_sub(self.done) as f64 / self.speed) as i64)
+        (self.total > 0 && self.speed >= 1000.0).then(|| (self.total.saturating_sub(self.done) as f64 / self.speed) as i64)
     }
+}
+
+/// Identifies a partial browser download file by extension and returns `(display_name, default_browser)`.
+pub fn classify_partial(file_name: &str) -> Option<(&str, &'static str)> {
+    let lower = file_name.to_ascii_lowercase();
+    for (ext, browser) in [(".crdownload", "Chromium"), (".opdownload", "Opera"), (".part", "Firefox")] {
+        if lower.ends_with(ext) && file_name.len() > ext.len() {
+            return Some((&file_name[..file_name.len() - ext.len()], browser));
+        }
+    }
+    None
 }
 
 /// Turns pieces into bytes and a speed.
@@ -207,7 +230,18 @@ impl Meter {
         }
         let ((from, was), (to, is)) = (self.seen[0], self.seen[self.seen.len() - 1]);
         let speed = if to - from >= 3.0 { (is - was) as f64 / (to - from) } else { 0.0 };
-        Progress { app: log.app, name: String::new(), done: self.done, total: log.total, paused: log.paused, speed: if log.paused { 0.0 } else { speed }, disk_speed: 0.0 }
+        Progress {
+            app: log.app,
+            name: String::new(),
+            label: "Steam".into(),
+            source: Source::Steam,
+            path: String::new(),
+            done: self.done,
+            total: log.total,
+            paused: log.paused,
+            speed: if log.paused { 0.0 } else { speed },
+            disk_speed: 0.0,
+        }
     }
 }
 
@@ -359,5 +393,13 @@ mod tests {
         // The next depot begins; the one before is complete and its list may be gone.
         let l = log("[x] AppID 10 update started : download 0/10000, store 0/0\n[x] Downloading 40 chunks for depot 11 (5)\n[x] Downloading 60 chunks for depot 12 (6)");
         assert_eq!(Meter::default().step(&l, 0.0, |d| (d == 12).then_some(1000), of).done, 5000);
+    }
+    #[test]
+    fn classifies_browser_partial_files() {
+        assert_eq!(classify_partial("game.zip.crdownload"), Some(("game.zip", "Chromium")));
+        assert_eq!(classify_partial("ISO.part"), Some(("ISO", "Firefox")));
+        assert_eq!(classify_partial("setup.exe.opdownload"), Some(("setup.exe", "Opera")));
+        assert_eq!(classify_partial(".crdownload"), None);
+        assert_eq!(classify_partial("done.zip"), None);
     }
 }

@@ -202,7 +202,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Batteries => "Device batteries",
         Island::ShowDesktop => tr("Show desktop"),
         Island::Custom => "Custom widgets",
-        Island::Steam => "Steam downloads",
+        Island::Steam => "Download notifier",
     }
 }
 
@@ -343,7 +343,7 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                let sub = if i == Island::Steam { "Only there while there is a download" } else { "" };
+                let sub = if i == Island::Steam { "Shows active Steam, Chromium, and Firefox downloads" } else { "" };
                 l.switch(island_name(i), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
             if cfg.bar.order.contains(&Island::Disk) {

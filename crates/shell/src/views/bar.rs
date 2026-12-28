@@ -136,11 +136,16 @@ fn detail(st: &State, i: Island) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Island::Steam => st.steam.as_ref().map_or(String::new(), |p| {
-            let mut v = vec![format!("{} / {}", bytes(p.done), bytes(p.total))];
+            let mut v = vec![p.label.clone()];
+            if p.total > 0 {
+                v.push(format!("{} / {}", bytes(p.done), bytes(p.total)));
+            } else {
+                v.push(bytes(p.done));
+            }
             if p.paused {
                 v.push(tr("Paused").into());
             } else if p.speed > 0.0 {
-                v.push(speed(p.speed));
+                v.push(mbps(p.speed));
             }
             v.join(" · ")
         }),
@@ -225,6 +230,16 @@ pub fn limit(ai: &Ai, used: f32) -> String {
 }
 pub fn speed(v: f64) -> String {
     format!("{}{}", bytes(v as u64), tr("/s"))
+}
+pub fn mbps(bytes_per_sec: f64) -> String {
+    let bits = (bytes_per_sec.max(0.0)) * 8.0;
+    if bits >= 1_000_000.0 {
+        format!("{:.1} Mbps", bits / 1_000_000.0)
+    } else if bits >= 1_000.0 {
+        format!("{:.0} Kbps", bits / 1_000.0)
+    } else {
+        format!("{:.0} bps", bits)
+    }
 }
 
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
@@ -549,14 +564,20 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(8.0);
             let w = f.sh.measure(&p.name, 12.5, 400, None).0.ceil().min(130.0) + 1.0;
             f.add(w, |ui, r| ui.text(&p.name, r, 12.5, 400, c.dim));
-            f.gap(9.0);
-            f.add(64.0, |ui, r| {
-                let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
-                ui.p.fill(b, 2.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
-            });
-            f.gap(9.0);
-            f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+            if p.total > 0 {
+                f.gap(9.0);
+                f.add(64.0, |ui, r| {
+                    let b = rect(r.x, r.cy() - 2.5, r.w, 5.0);
+                    ui.p.fill(b, 2.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(5.0), b.h), 2.5, if p.paused { c.faint } else { c.accent });
+                });
+                f.gap(9.0);
+                f.sized(&percent(p.part()), "88%", 13.0, 600, c.text);
+            } else {
+                f.gap(9.0);
+                let label = if p.speed > 0.0 { mbps(p.speed) } else { bytes(p.done) };
+                f.sized(&label, "888.8 Mbps", 12.5, 600, c.text);
+            }
         }
         Island::Custom => {
             f.icon(g::BOLT, 14.0, c.dim);

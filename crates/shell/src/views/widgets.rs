@@ -59,33 +59,52 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
 }
 
 fn steam(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::steam::Source;
     let (st, c) = (ui.st, ui.c);
     let mut keys = a.cut_bottom(34.0);
     if let Some(p) = &st.steam {
-        let (glyph, label) = if p.paused { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-        ui.button(keys.cut_left((keys.w - 10.0) / 2.0), Some(glyph), label, if p.paused { Kind::Primary } else { Kind::Normal }, Act::SteamHold(!p.paused));
-        keys.cut_left(10.0);
+        match p.source {
+            Source::Steam => {
+                let (glyph, label) = if p.paused { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
+                ui.button(keys.cut_left((keys.w - 10.0) / 2.0), Some(glyph), label, if p.paused { Kind::Primary } else { Kind::Normal }, Act::SteamHold(!p.paused));
+                keys.cut_left(10.0);
+                ui.button(keys, None, "Open Steam", Kind::Normal, Act::Steam);
+            }
+            Source::Browser => {
+                let act = if !p.path.is_empty() { Act::Reveal(p.path.clone()) } else { Act::Open(What::Settings(Page::Bar)) };
+                ui.button(keys, Some(g::FOLDER), "Show in folder", Kind::Normal, act);
+            }
+        }
+    } else {
+        ui.button(keys, None, "Open Steam", Kind::Normal, Act::Steam);
     }
-    ui.button(keys, None, "Open Steam", Kind::Normal, Act::Steam);
     a.cut_bottom(12.0);
     let Some(p) = &st.steam else {
-        title(ui, &mut a, "Steam", "");
+        title(ui, &mut a, "Download notifier", "");
         ui.center("Nothing is downloading", a, 13.0, 400, c.dim);
         return;
     };
-    if let Some((_, b)) = &st.steam_picture {
-        ui.p.image(b, a.cut_top(BANNER), 14.0, 1.0);
-        a.cut_top(14.0);
+    if p.source == Source::Steam {
+        if let Some((_, b)) = &st.steam_picture {
+            ui.p.image(b, a.cut_top(BANNER), 14.0, 1.0);
+            a.cut_top(14.0);
+        }
     }
-    title(ui, &mut a, &p.name, "Steam");
+    let src_label = if p.label.is_empty() { "Download" } else { p.label.as_str() };
+    title(ui, &mut a, &p.name, src_label);
     let mut r = a.cut_top(60.0);
     a.cut_top(12.0);
-    ui.text(&percent(p.part()), r.cut_left(86.0), 26.0, 600, c.text);
-    let mut q = r.inset(0.0, 11.0);
-    ui.right(&format!("{} / {}", bytes(p.done), bytes(p.total)), q.cut_top(20.0), 12.5, 400, c.dim);
-    let b = rect(q.x, q.bottom() - 9.0, q.w, 7.0);
-    ui.p.fill(b, 3.5, c.track);
-    ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(7.0), b.h), 3.5, if p.paused { c.faint } else { c.accent });
+    if p.total > 0 {
+        ui.text(&percent(p.part()), r.cut_left(86.0), 26.0, 600, c.text);
+        let mut q = r.inset(0.0, 11.0);
+        ui.right(&format!("{} / {}", bytes(p.done), bytes(p.total)), q.cut_top(20.0), 12.5, 400, c.dim);
+        let b = rect(q.x, q.bottom() - 9.0, q.w, 7.0);
+        ui.p.fill(b, 3.5, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * p.part()).max(7.0), b.h), 3.5, if p.paused { c.faint } else { c.accent });
+    } else {
+        ui.text(&bytes(p.done), r.cut_left(160.0), 24.0, 600, c.text);
+        ui.right(src_label, r.inset(0.0, 14.0), 12.5, 400, c.dim);
+    }
     let r = a.cut_top(104.0);
     a.cut_top(12.0);
     ui.card(r);
@@ -107,7 +126,7 @@ fn steam(ui: &mut Ui, mut a: Rect) {
     }
     let dl_col = smooth_core::color::rgb(0x1A9FFF).alpha(0.75);
     let dk_col = smooth_core::color::rgb(0x76C927);
-    // Legend row: blue bar = Network, green line = Disk, peak on the right.
+    // Legend row: blue bar = Network, green line = Disk, peak on the right (in Mbps).
     let mut lx = r.x + 12.0;
     ui.p.fill(rect(lx, r.y + 8.0, 6.0, 9.0), 1.5, dl_col);
     lx += 10.0;
@@ -115,9 +134,9 @@ fn steam(ui: &mut Ui, mut a: Rect) {
     lx += 49.0;
     ui.p.fill(rect(lx, r.y + 11.5, 10.0, 2.5), 1.0, dk_col);
     lx += 14.0;
-    let dk_label = if !p.paused && p.disk_speed > 0.0 { format!("Disk {}", speed(p.disk_speed)) } else { "Disk".into() };
+    let dk_label = if !p.paused && p.disk_speed > 0.0 { format!("Disk {}", mbps(p.disk_speed)) } else { "Disk".into() };
     ui.text(&dk_label, rect(lx, r.y + 5.0, 120.0, 15.0), 10.5, 400, c.dim);
-    ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
+    ui.right(&mbps(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
     let plot = rect(r.x + 12.0, r.y + 24.0, r.w - 24.0, r.h - 32.0);
     let slot = plot.w / BARS as f32;
     let bar_w = (slot * 0.58).max(2.0);
@@ -133,7 +152,7 @@ fn steam(ui: &mut Ui, mut a: Rect) {
     let now = if p.paused {
         tr("Paused").into()
     } else if p.speed > 0.0 {
-        speed(p.speed)
+        mbps(p.speed)
     } else {
         "–".into()
     };
