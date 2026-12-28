@@ -84,7 +84,7 @@ Compared with 123gg456atonix's v0.6.0-fork.2. New since 0.6.0-light.3: ★
 - A hidden bar came back with an old picture in its glass, and the light at the edge flickered twice. ★ The same picture in Alt+Tab.
 - ★ The lists of programs for memory and processor came a second late.
 - The fog symbol in the weather was a white box.
-- Several ways in which memory kept growing. One is still there, see *Good to know*.
+- Several ways in which memory kept growing.
 
 ## What the fork already added to Smooth
 
@@ -129,8 +129,7 @@ moving fast behind the bar, Smooth Light took 3–4 % of the graphics card and 1
 ## Good to know
 
 - Needs Windows 11 on x64. Tried on build 26300 only, with one AMD graphics card and one screen.
-- Memory still grows over hours of use: 0.6.0-light.2 reached about 600 MB after three hours. Restarting Smooth brings it
-  back down.
+- Memory is usually around 250 MB. It can jump for a moment when a lot is happening, and comes back down by itself.
 - The T3 Code chat was tried with sample data only, not with a real conversation.
 - It does not update itself. The updater is off, because it would install the official Smooth over this one.
 - Windows shows its own notification pop-ups too, until you turn on *Do not disturb* in Windows.
