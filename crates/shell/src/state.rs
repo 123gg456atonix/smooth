@@ -131,6 +131,7 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    AccentHex,
     Filter,
     /// The search in what was copied.
     Clips,

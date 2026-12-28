@@ -501,7 +501,11 @@ impl App {
             }
             Act::ToggleAccentWheel => {
                 self.st.accent_open = !self.st.accent_open;
-                self.dirty |= topic::VIEW;
+                if self.st.accent_open {
+                    let cur = smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
+                    self.st.drafts.insert(Field::AccentHex, smooth_core::edit::TextBox::new(&cur.hex().to_uppercase()));
+                }
+                self.dirty |= topic::VIEW | topic::EDIT;
             }
             Act::AccentWheel => {}
             Act::Quit => self.quit(),
@@ -701,7 +705,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::AccentHex | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -711,6 +715,16 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::AccentHex => {
+                if let Some(col) = smooth_core::color::Color::parse(&t) {
+                    let hex = col.hex();
+                    self.st.drafts.insert(Field::AccentHex, smooth_core::edit::TextBox::new(&hex.to_uppercase()));
+                    self.set(|c| c.look.accent = hex);
+                } else {
+                    let cur = smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
+                    self.st.drafts.insert(Field::AccentHex, smooth_core::edit::TextBox::new(&cur.hex().to_uppercase()));
+                }
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

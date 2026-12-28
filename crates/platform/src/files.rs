@@ -20,31 +20,16 @@ pub struct Hit {
     pub content: bool,
 }
 
-/// Noise paths that clutter results or duplicate installed apps.
-/// Top-level `AppData\Roaming` folders (like `.minecraft`, `Code`, `discord`) ARE kept!
-const OF_NO_USE: [&str; 8] = [
-    r"\appdata\local\temp\",
-    r"\appdata\local\packages\",
-    r"\appdata\local\microsoft\windows\",
-    r"\appdata\local\programs\",
-    r"\appdata\roaming\microsoft\windows\",
-    r"\start menu\",
-    r"\$recycle.bin\",
-    r"\desktop.ini",
-];
+/// Noise paths that clutter results, duplicate installed apps, or live inside AppData.
+const OF_NO_USE: [&str; 4] = [r"\appdata\", r"\start menu\", r"\$recycle.bin\", r"\desktop.ini"];
 
-/// Directories skipped during the bounded unindexed fallback scan (pure caches/build/temp junk).
-/// Dot-folders like `.minecraft`, `.feather`, `.vscode`, `.config` are intentionally ALLOWED.
-const SKIP_DIRS: [&str; 22] = [
+/// Directories skipped during the bounded unindexed fallback scan.
+const SKIP_DIRS: [&str; 19] = [
+    "appdata",
     "node_modules",
-    ".git",
     "target",
-    ".cargo",
-    ".rustup",
-    ".venv",
     "venv",
     "__pycache__",
-    ".cache",
     "dist",
     "build",
     "winsxs",
@@ -58,7 +43,11 @@ const SKIP_DIRS: [&str; 22] = [
     "shadercache",
     "logs",
     "local",
+    "roaming",
 ];
+
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 
 const FALLBACK_MAX_DEPTH: usize = 4;
 const FALLBACK_MAX_ENTRIES: usize = 16_000;
@@ -198,10 +187,10 @@ pub fn scan_fallback(query: &str, max: usize, seen: &HashSet<String>, cancel: &d
     let mut visited = 0usize;
     let mut local_seen = HashSet::new();
     let mut found: Vec<(i32, Hit)> = Vec::new();
-    let mut queue: VecDeque<(PathBuf, usize, usize)> = roots.iter().map(|p| (p.clone(), 0, if is_roaming_root(p) { 1 } else { FALLBACK_MAX_DEPTH })).collect();
+    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().map(|p| (p.clone(), 0)).collect();
     let mut folded = Vec::with_capacity(64);
 
-    while let Some((dir, depth, max_d)) = queue.pop_front() {
+    while let Some((dir, depth)) = queue.pop_front() {
         if cancel() || visited >= FALLBACK_MAX_ENTRIES || Instant::now() >= deadline {
             break;
         }
@@ -219,8 +208,14 @@ pub fn scan_fallback(query: &str, max: usize, seen: &HashSet<String>, cancel: &d
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
 
-            if is_dir && is_skipped_name(&name) {
+            // Skip hidden/dot files & folders and everything inside them.
+            if name.starts_with('.') || (is_dir && is_skipped_name(&name)) {
                 continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if is_hidden_attrs(meta_attrs(&meta)) {
+                    continue;
+                }
             }
 
             // Fast zero-allocation pre-check: check folded chars contain query words (or short fuzzy word).
@@ -238,11 +233,11 @@ pub fn scan_fallback(query: &str, max: usize, seen: &HashSet<String>, cancel: &d
                         found.push((s, Hit { name: name.into_owned(), path: path_str, folder: is_dir, content: false }));
                     }
                 }
-                if is_dir && depth < max_d && !ft.is_symlink() {
-                    queue.push_back((path, depth + 1, max_d));
+                if is_dir && depth < FALLBACK_MAX_DEPTH && !ft.is_symlink() {
+                    queue.push_back((path, depth + 1));
                 }
-            } else if is_dir && depth < max_d && !ft.is_symlink() {
-                queue.push_back((entry.path(), depth + 1, max_d));
+            } else if is_dir && depth < FALLBACK_MAX_DEPTH && !ft.is_symlink() {
+                queue.push_back((entry.path(), depth + 1));
             }
         }
     }
@@ -323,26 +318,39 @@ pub fn build_content_sql(query: &str, max: usize) -> Option<String> {
     ))
 }
 
+fn is_hidden_attrs(attrs: u32) -> bool {
+    attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+fn meta_attrs(meta: &std::fs::Metadata) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes()
+}
+
+fn has_dot_segment(path: &str) -> bool {
+    path.split(['\\', '/']).any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
+}
+
 fn is_noisy_path(path: &str) -> bool {
     let low = path.to_ascii_lowercase();
-    OF_NO_USE.iter().any(|p| low.contains(p))
+    has_dot_segment(path) || OF_NO_USE.iter().any(|p| low.contains(p))
+}
+
+fn is_hidden_on_disk(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| is_hidden_attrs(meta_attrs(&m)))
 }
 
 fn fallback_roots() -> &'static [PathBuf] {
     static PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
     PATHS.get_or_init(|| {
-        let mut roots = Vec::new();
-        // Prioritize AppData\Roaming first (depth-capped separately) so `.minecraft`, `discord`, `Code`, etc. are always found immediately.
-        if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_dir()) {
-            roots.push(roaming);
-        }
         let Some(home) = std::env::var("USERPROFILE").ok().filter(|h| !h.is_empty()) else {
-            return roots;
+            return vec![];
         };
         let home = PathBuf::from(home);
+        let mut roots = Vec::new();
         for sub in ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "OneDrive"] {
             let p = home.join(sub);
-            if p.is_dir() && !roots.contains(&p) {
+            if p.is_dir() && !is_hidden_on_disk(&p.to_string_lossy()) {
                 roots.push(p);
             }
         }
@@ -351,17 +359,13 @@ fn fallback_roots() -> &'static [PathBuf] {
                 let p = e.path();
                 let name = e.file_name();
                 let s = name.to_string_lossy();
-                if p.is_dir() && !s.eq_ignore_ascii_case("appdata") && !is_skipped_name(&s) && !roots.contains(&p) {
+                if p.is_dir() && !s.starts_with('.') && !is_skipped_name(&s) && !roots.contains(&p) && !e.metadata().is_ok_and(|m| is_hidden_attrs(meta_attrs(&m))) {
                     roots.push(p);
                 }
             }
         }
         roots
     })
-}
-
-fn is_roaming_root(p: &Path) -> bool {
-    std::env::var_os("APPDATA").is_some_and(|r| p == Path::new(&r))
 }
 
 // -----------------------------------------------------------------------------
@@ -399,7 +403,7 @@ unsafe fn run_sql(conn: &IDispatch, id_exec: i32, sql: &str, max: usize, content
                 let name = field_string(&fields, item_id, &mut id_value, 0);
                 let path = field_string(&fields, item_id, &mut id_value, 1);
                 let item_type = field_string(&fields, item_id, &mut id_value, 2);
-                if !path.is_empty() && !name.is_empty() && !is_noisy_path(&path) {
+                if !path.is_empty() && !name.is_empty() && !is_noisy_path(&path) && !is_hidden_on_disk(&path) {
                     let key = path.to_ascii_lowercase();
                     if seen.insert(key) {
                         let folder = item_type.eq_ignore_ascii_case("Directory") || (item_type.is_empty() && Path::new(&path).is_dir());
@@ -565,18 +569,21 @@ mod tests {
     fn noise_and_skip_filters_work() {
         assert!(is_noisy_path(r"C:\Users\me\AppData\Local\Temp\foo.txt"));
         assert!(is_noisy_path(r"C:\Users\me\AppData\Local\Packages\x\foo.txt"));
-        assert!(!is_noisy_path(r"C:\Users\me\AppData\Roaming\.minecraft"));
-        assert!(!is_noisy_path(r"C:\Users\me\AppData\Roaming\.minecraft\mods"));
+        assert!(is_noisy_path(r"C:\Users\me\AppData\Roaming\.minecraft"));
+        assert!(is_noisy_path(r"C:\Users\me\AppData\Roaming\.minecraft\mods"));
+        assert!(is_noisy_path(r"C:\Users\me\Desktop\.hidden\secret.txt"));
         assert!(is_noisy_path(r"C:\ProgramData\Microsoft\Windows\Start Menu\foo.lnk"));
         assert!(is_noisy_path(r"C:\$Recycle.Bin\S-1-5\item"));
         assert!(is_noisy_path(r"C:\Users\me\Desktop\desktop.ini"));
         assert!(!is_noisy_path(r"C:\Users\me\Documents\notes.txt"));
+        assert!(is_hidden_attrs(FILE_ATTRIBUTE_HIDDEN));
+        assert!(is_hidden_attrs(FILE_ATTRIBUTE_SYSTEM));
+        assert!(!is_hidden_attrs(0x20));
         assert!(is_skipped_name("node_modules"));
         assert!(is_skipped_name("NODE_MODULES"));
-        assert!(is_skipped_name(".git"));
+        assert!(is_skipped_name("appdata"));
         assert!(is_skipped_name("target"));
         assert!(!is_skipped_name("documents"));
-        assert!(!is_skipped_name(".minecraft"));
     }
 
     #[test]
@@ -609,7 +616,8 @@ mod tests {
         let t2 = Instant::now();
         let fb = scan_fallback(".minecraft", 8, &HashSet::new(), &|| false);
         let fb_time = t2.elapsed();
+        assert!(fb.is_empty(), "hidden dot-folder .minecraft must not appear: {fb:?}");
 
-        eprintln!("cold={cold:?}, warm_avg={warm_avg:?}, fallback(.minecraft)={fb:?} in {fb_time:?}");
+        eprintln!("cold={cold:?}, warm_avg={warm_avg:?}, fallback(.minecraft)={} hits in {fb_time:?}", fb.len());
     }
 }

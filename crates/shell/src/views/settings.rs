@@ -697,14 +697,14 @@ fn accent(l: &mut List) {
             l.ui.spot(wheel, "Colour wheel", wheel_sz / 2.0, Act::AccentWheel).glow = None;
 
             r.cut_left(20.0);
-            // Right column: swatch + hex label + brightness slider.
+            // Right column: swatch + editable #RRGGBB hex field + brightness slider.
             let mut top = r.cut_top(38.0);
             let sw = top.cut_left(36.0).center(34.0, 34.0);
             l.ui.p.circle(sw.cx(), sw.cy(), 17.0, active);
             l.ui.p.ring(sw.cx(), sw.cy(), 17.0, 1.2, 1.0, c.line, c.line);
             top.cut_left(12.0);
-            l.ui.text(&active.hex().to_uppercase(), rect(top.x, top.y + 1.0, top.w, 20.0), 14.0, 600, c.text);
-            l.ui.text(if is_custom { "Custom accent" } else { "Click wheel to customize" }, rect(top.x, top.y + 20.0, top.w, 16.0), 11.5, 400, c.dim);
+            let hex_r = rect(top.x, top.cy() - 16.0, 128.0_f32.min(top.w), 32.0);
+            l.ui.field(hex_r, Field::AccentHex, "#RRGGBB", None, 13.5);
 
             r.cut_top(18.0);
             l.ui.text("Brightness", r.cut_top(20.0), 12.0, 600, c.dim);

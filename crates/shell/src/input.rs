@@ -582,6 +582,7 @@ impl App {
                 let (h, s, _) = base.hsv();
                 let val = 0.25 + 0.75 * v;
                 let hex = smooth_core::color::Color::from_hsv(h, s, val).hex();
+                self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex.to_uppercase()));
                 self.set(|c| c.look.accent = hex);
             }
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
@@ -595,6 +596,7 @@ impl App {
         let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
         let cur_v = smooth_core::color::Color::parse(&self.st.cfg.look.accent).map_or(0.95, |c| c.hsv().2.max(0.25));
         let hex = smooth_core::color::Color::from_hsv(hue, dist, cur_v).hex();
+        self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex.to_uppercase()));
         self.set(|c| c.look.accent = hex);
     }
 
@@ -824,6 +826,13 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::AccentHex => {
+                let t = self.st.draft(f).to_string();
+                if let Some(col) = smooth_core::color::Color::parse(&t) {
+                    let hex = col.hex();
+                    self.set(|c| c.look.accent = hex);
+                }
+            }
             _ => {}
         }
     }

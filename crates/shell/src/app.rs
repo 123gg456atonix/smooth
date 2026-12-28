@@ -2085,6 +2085,8 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                let hex = smooth_core::color::Color::parse(&c.look.accent).unwrap_or(self.st.accent).hex().to_uppercase();
+                self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex));
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }

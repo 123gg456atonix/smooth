@@ -396,7 +396,7 @@ pub fn launch(id: &str, admin: bool) -> bool {
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
 }
 
-/// What is pinned to the Windows taskbar, in its order.
+/// What is pinned to the Windows taskbar, including any `.lnk` present in `User Pinned\TaskBar`.
 pub fn taskbar_pins() -> Vec<Shortcut> {
     let blob = reg_bytes(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", "Favorites").unwrap_or_default();
     let mut out: Vec<Shortcut> = vec![];
@@ -411,6 +411,24 @@ pub fn taskbar_pins() -> Vec<Shortcut> {
             }
         }
         at += 5 + n;
+    }
+    // Also pick up shortcuts written directly to `User Pinned\TaskBar` before/without a Taskband flush.
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(roaming).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+                    let s = p.to_string_lossy().into_owned();
+                    let (target, args) = behind(&s);
+                    let id = if args.is_empty() && !target.is_empty() { target.clone() } else { s.clone() };
+                    let known = out.iter().any(|o| o.id.eq_ignore_ascii_case(&id) || (!o.program.is_empty() && o.program.eq_ignore_ascii_case(&target)) || o.file.eq_ignore_ascii_case(&s));
+                    if !known && !id.is_empty() {
+                        out.push(Shortcut { id, program: if args.is_empty() { target } else { String::new() }, file: s });
+                    }
+                }
+            }
+        }
     }
     out
 }
@@ -519,7 +537,7 @@ impl Source {
         unsafe {
             match *self {
                 Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
+                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME | windows::Win32::System::Registry::REG_NOTIFY_CHANGE_LAST_SET, Some(event), true).is_ok(),
             }
         }
     }
@@ -601,6 +619,8 @@ pub fn watch_pins(post: Post<Vec<Shortcut>>) {
             sources,
             None,
             std::sync::Arc::new(move |()| {
+                // Give Explorer a moment to finish updating both the `.lnk` and `Taskband\Favorites`.
+                std::thread::sleep(std::time::Duration::from_millis(250));
                 post(taskbar_pins());
             }),
         );
