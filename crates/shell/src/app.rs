@@ -208,9 +208,10 @@ pub struct App {
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
     // The world outside.
-    /// Screens covered by something that is full screen, and those where a window reaches the bar.
+    /// Screens covered by something that is full screen, those where a window reaches the bar, and those with a maximized window.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
+    maximized: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
     pub game: bool,
@@ -330,6 +331,7 @@ impl App {
             tray_menu: None,
             covered: vec![],
             reached: vec![],
+            maximized: vec![],
             revealed: None,
             game: false,
             visible: true,
@@ -569,13 +571,17 @@ impl App {
         } else {
             self.cancel(Tick::PeripheralBatteries);
         }
-        // The second hand: a running timer, or a song that is being looked at.
+        // The second hand: a running timer, seconds on the clock, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
+        let show_secs = self.st.cfg.general.clock_seconds && self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
+        } else if show_secs {
+            let ms = 1000 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis() as u64 + 10;
+            self.after(Tick::Second, ms);
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
@@ -620,6 +626,13 @@ impl App {
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
+                }
+                if self.st.cfg.general.clock_seconds {
+                    let now = util::local_now();
+                    if now != self.st.now {
+                        self.st.now = now;
+                        self.dirty |= topic::CLOCK;
+                    }
                 }
                 let lyrics_tick = self.st.cfg.home.lyrics && self.st.track.as_ref().is_some_and(|t| t.playing) && self.st.lyrics.is_some();
                 if lyrics_tick {
@@ -1178,6 +1191,15 @@ impl App {
                     st.net_apps = n;
                 }
                 self.dirty |= topic::STATS;
+            }
+            Msg::MemoryCleaned(res) => {
+                st.cleaning_memory = false;
+                st.stats.mem_used = res.mem_used;
+                st.stats.mem_total = res.mem_total;
+                self.dirty |= topic::STATS;
+                let msg = if res.freed > 0 { format!("Freed {}", crate::ui::bytes(res.freed)) } else { "Already optimized".to_string() };
+                self.say("Memory cleaned", &msg);
+                self.after(Tick::Stats, 100);
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -1822,6 +1844,7 @@ impl App {
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
+        let mut maximized: Vec<isize> = vec![];
         let on_desktop = wins::is_desktop(front);
         self.reached.clear();
         for s in &self.screens {
@@ -1836,6 +1859,10 @@ impl App {
             let top_covered = !desk_here && top.is_some_and(|h| !wins::desktop_above(h) && wins::fullscreen(h) == Some(s.m.id));
             if front_covered || top_covered {
                 covered.push(s.m.id);
+            } else if self.st.wins.iter().any(|w| w.monitor == s.m.id && !w.minimized && !wins::desktop_above(w.hwnd) && wins::maximized(w.hwnd, s.m.id)) {
+                // Rely on actual Z-order (`desktop_above`) instead of `desk_here`, so clicking the empty
+                // taskbar space (which focuses Explorer's Shell_TrayWnd) doesn't fade the backdrop back.
+                maximized.push(s.m.id);
             }
         }
         let front_is_game = !covered.is_empty() && {
@@ -1869,6 +1896,7 @@ impl App {
             }
         }
         self.covered = covered;
+        self.maximized = maximized;
         self.sync_fullscreen_material();
         // The settings stay open next to other windows, but not on top of a video.
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && wins::fullscreen(front) == Some(p.monitor)) {
@@ -1927,6 +1955,14 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+        }
+        self.sync_maximized_shade(false);
+    }
+    fn sync_maximized_shade(&mut self, instant: bool) {
+        let base = self.st.cfg.bar.maximized_shade.clamp(0.0, 1.0);
+        for s in &mut self.screens {
+            let on = base > 0.001 && s.side == Side::Here && !self.covered.contains(&s.m.id) && self.maximized.contains(&s.m.id);
+            s.set_maximized_shade(if on { base } else { 0.0 }, self.motion, instant);
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
@@ -2564,6 +2600,16 @@ impl App {
         }
         if was.games.blur_in_fullscreen != now.games.blur_in_fullscreen {
             self.sync_fullscreen_material();
+        }
+        if was.general.clock_seconds != now.general.clock_seconds {
+            self.st.now = util::local_now();
+            self.dirty |= topic::CLOCK;
+            if now.general.clock_seconds {
+                self.after(Tick::Second, 0);
+            }
+        }
+        if (was.bar.maximized_shade - now.bar.maximized_shade).abs() > f32::EPSILON {
+            self.sync_maximized_shade(true);
         }
         if was.home.prefer_spotify != now.home.prefer_spotify {
             let _ = self.to.media.send(media::Cmd::PreferSpotify(now.home.prefer_spotify));

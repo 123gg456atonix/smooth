@@ -113,6 +113,13 @@ impl IDropTarget_Impl for Target_Impl {
 
 /// Let things be dropped on a window.
 pub fn accept(win: isize) {
+    // When Smooth runs elevated (e.g. via the logon scheduled task), registering an OLE
+    // `IDropTarget` supersedes `DragAcceptFiles` and causes Medium-integrity drag sources
+    // (File Explorer, browsers) to hit UIPI and show a blocked cursor instead of delivering
+    // `WM_DROPFILES` (which `win::pair` explicitly allows through UIPI).
+    if smooth_platform::wins::elevated(std::process::id()) {
+        return;
+    }
     unsafe {
         let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
         let t: IDropTarget = Target { win, good: Cell::new(false), helper }.into();
@@ -120,6 +127,9 @@ pub fn accept(win: isize) {
     }
 }
 pub fn refuse(win: isize) {
+    if smooth_platform::wins::elevated(std::process::id()) {
+        return;
+    }
     unsafe {
         let _ = RevokeDragDrop(hwnd(win));
     }

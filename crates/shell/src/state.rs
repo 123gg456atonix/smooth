@@ -157,6 +157,7 @@ pub enum Slide {
     GlassBorder,
     AccentValue,
     IconSize,
+    MaximizedShade,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +275,8 @@ pub enum Act {
     ToggleAccentWheel,
     /// Pressed on the inline Accent HSV colour wheel.
     AccentWheel,
+    /// Runs Free up RAM + Clear Standby RAM.
+    CleanMemory,
     Quit,
     RestartExplorer,
 }
@@ -495,6 +498,8 @@ pub struct State {
     pub accent_open: bool,
     /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
     pub force_blur: bool,
+    /// True while a background RAM + standby cleanup pass is running.
+    pub cleaning_memory: bool,
 }
 
 impl State {
@@ -591,6 +596,7 @@ impl State {
             glass_open: false,
             accent_open: false,
             force_blur: false,
+            cleaning_memory: false,
         }
     }
     pub fn device_batteries(&self) -> &[smooth_core::battery::Peripheral] {
@@ -666,6 +672,13 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
+    }
+    pub fn clock_now(&self) -> String {
+        if self.cfg.general.clock_seconds {
+            smooth_core::date::clock_secs(self.now, self.h24())
+        } else {
+            self.clock(minutes(self.now))
+        }
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
