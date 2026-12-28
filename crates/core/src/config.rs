@@ -470,19 +470,19 @@ impl Default for Look {
             theme: Theme::Auto,
             material: Material::Blur,
             glass: Glass::Live,
-            tint: 0.62,
+            tint: 0.66,
             shadow: true,
             shadow_radius: 34.0,
             shadow_opacity: 1.0,
             blur: 9,
-            glass_refraction: 68.0,
-            glass_depth: 38.0,
-            glass_dispersion: 48.0,
+            glass_refraction: 70.0,
+            glass_depth: 23.0,
+            glass_dispersion: 24.0,
             glass_frost: 0.0,
-            glass_light_angle: -45.0,
-            glass_light_intensity: 54.0,
-            glass_splay: 76.0,
-            glass_border: 0.0,
+            glass_light_angle: -180.0,
+            glass_light_intensity: 0.0,
+            glass_splay: 40.0,
+            glass_border: 9.0,
             accent: String::new(),
             logo: String::new(),
             font: String::new(),
@@ -665,19 +665,19 @@ impl Config {
         // The pill is where the news and most panels appear.
         let mut seen = std::collections::HashSet::from([Island::Pill]);
         self.bar.main_only.retain(|i| seen.insert(*i));
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.66 };
         self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 34.0 };
         self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
         self.look.blur = self.look.blur.min(24);
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
-        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 68.0);
-        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 38.0);
-        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 48.0);
+        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 70.0);
+        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 23.0);
+        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 24.0);
         self.look.glass_frost = clamp(self.look.glass_frost, 0.0, 24.0, 0.0);
-        self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -45.0);
-        self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 54.0);
-        self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 76.0);
-        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 0.0);
+        self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -180.0);
+        self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 0.0);
+        self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 40.0);
+        self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 9.0);
         self.home.lyrics_width = clamp(self.home.lyrics_width, Home::LYRICS_MIN, Home::LYRICS_MAX, 210.0).round();
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -759,7 +759,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
-        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", Size::Normal));
+        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.66, "Ola", Size::Normal));
         for must in [Island::Pill, Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
