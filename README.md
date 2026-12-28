@@ -269,7 +269,7 @@ The film and the banner above are code too: see [`film`](film).
 
 ## Credits & Licence
 
-**Smooth** was originally created by **[fursonek](https://github.com/fursonek/smooth)** and Smooth contributors. This build is based on `v0.6.0` (`f8599a8`, current fork release `v0.6.0-fork.3.2`) and adds the features and PR integrations listed above under the GNU General Public License v3.0.
+**Smooth** was originally created by **[fursonek](https://github.com/fursonek/smooth)** and Smooth contributors. This build is based on `v0.6.0` (`f8599a8`, current fork release `v0.6.0-fork.3.3`) and adds the features and PR integrations listed above under the GNU General Public License v3.0.
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Liquid Glass refraction and dispersion shader model adapted from **[SaMaili/liquid-glass-renderer](https://github.com/SaMaili/liquid-glass-renderer)**.

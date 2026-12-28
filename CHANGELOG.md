@@ -3,6 +3,21 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.0-fork.3.3
+
+### New
+
+- **Live Liquid Glass performance overhaul** adapted from **[smooth-light](https://github.com/RuslanAdyghe/smooth-light)** by **RuslanAdyghe**: region-based Windows Magnification API (`MW_FILTERMODE_EXCLUDE`) capture, dirty-rect D3D11 GPU patching, adaptive pacing, and magnifier reuse.
+- **Fast Windows Search Indexing (`SYSTEMINDEX`)**: direct `Search.CollatorDSO` SQL queries over a persistent warm COM worker (`4.5 ms` warm avg, `43.9 ms` cold), `System.Search.Rank` + stem relevance scoring (`80..=460`), `FREETEXT` content search (`65`), strict dot/hidden/system-folder & `AppData` filtering, SQL/wildcard escaping, `45 ms` debounce, and a cancellable bounded user-folder fallback (`44.7 ms`).
+- **Interactive accent colour wheel**: replaces the 8 fixed presets with **Automatic** (`A`), **As in Windows** (`W`), and an expandable HSV colour wheel with **Brightness** slider, live swatch preview, and editable `#RRGGBB` hex input.
+- **Explorer drag-and-drop & live pin sync**: elevated-safe `WM_DROPFILES` drag-and-drop pinning across UIPI to the taskbar or Start (resolving `.lnk` shortcuts), live Explorer right-click *Pin to taskbar* sync (`Taskband\Favorites` + `User Pinned\TaskBar`), and live Windows 11 right-click *Pin to Start* sync (`start2.bin` watcher + `Export-StartLayout`).
+
+### Better
+
+- Fixed live apps disappearing behind glass menus (replaced the broken `mag_scaling_cb` HWND check with `MAG_ACTIVE` + exact `(width, height)` matching).
+- Fixed top-band flickering on still glass menus over acrylic/GPU-accelerated windows with a 1-frame `DwmFlush()` anti-tear confirmation guard for torn horizontal Magnification API tiles.
+- Reset glass epochs cleanly on live-mode/wallpaper changes, kept `MagCapture` `DOUBT = 4`, and added an accent-only fast path so colour edits no longer tear down glass layers.
+
 ## 0.6.0-fork.3.2
 
 ### Better
