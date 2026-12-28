@@ -271,7 +271,9 @@ fn games(st: &mut State) {
         ("Slow Rivers", "Wallpaper\\Windows\\img19", Some(Load { part: 0.8, step: Step::Paused })),
         ("Ember & Ash", "Screen\\img100", None),
     ];
-    st.steam = Library { exe: r"C:\Windows\explorer.exe".into(), status: Some(Status::Online), games: vec![] };
+    // Its own icon, where it is installed.
+    let exe = Some(os::steam::library().exe).filter(|e| !e.is_empty()).unwrap_or(r"C:\Windows\explorer.exe".into());
+    st.steam = Library { exe, status: Some(Status::Online), games: vec![] };
     for (i, (name, picture, load)) in list.into_iter().enumerate() {
         let id = (i + 1).to_string();
         if let Some(p) = Some(picture).filter(|p| !p.is_empty()).and_then(|p| os::image::load(&format!(r"C:\Windows\Web\{p}.jpg"), 900).ok()) {

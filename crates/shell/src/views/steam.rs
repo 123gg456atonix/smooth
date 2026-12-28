@@ -16,10 +16,11 @@ pub const TILE: (f32, f32) = (132.0, 198.0);
 const GAP: f32 = 12.0;
 const COLS: usize = 5;
 pub const ROUND: f32 = 12.0;
-/// The downloads, the library and the friends of the program itself.
+/// The downloads, the library, the friends and the full screen of the program itself.
 const DOWNLOADS: &str = "steam://open/downloads";
 const LIBRARY: &str = "steam://open/games";
 const FRIENDS: &str = "steam://open/friends";
+const BIG_PICTURE: &str = "steam://open/bigpicture";
 
 pub fn games(st: &State) -> Vec<&Game> {
     steam::arranged(&st.steam.games, &st.cfg.steam.order, st.cfg.steam.favourites_only)
@@ -97,7 +98,7 @@ pub fn draw(ui: &mut Ui) {
         ui.text("Steam", head, 15.0, 600, c.text);
         return ui.empty(a, g::GAME, tr("Steam is not on this computer"), "");
     }
-    for (glyph, label, to) in [(g::WINDOW, tr("Library"), LIBRARY), (g::DOWNLOAD, tr("Downloads"), DOWNLOADS)] {
+    for (glyph, label, to) in [(g::WINDOW, tr("Library"), LIBRARY), (g::GAME, "Big Picture", BIG_PICTURE), (g::DOWNLOAD, tr("Downloads"), DOWNLOADS)] {
         ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), glyph, label, Act::Url(to.into())).tip = Some(label.into());
     }
     let w = ui.p.measure("Steam", 15.0, 600).ceil() + 2.0;

@@ -103,6 +103,7 @@ Drag the group to move it. When space runs out, select the count to see the rest
 Turn on *Settings → Bar → Islands → Steam* for your installed games as covers. Click a cover to play, and drag it to put the games in your own order;
 until then the favourites come first. A game being downloaded shows how far it is, on its cover and on the bar.
 Below the islands you can choose to see only your favourites, and whether your own Steam status is shown.
+The buttons at the top of the panel open Steam's downloads, Big Picture and the library.
 Smooth reads all of this from Steam's own files on this computer. It does not sign in, and Steam decides how often it writes them.
 
 ## Your taskbar always comes back
