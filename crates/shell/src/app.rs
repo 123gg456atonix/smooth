@@ -642,6 +642,7 @@ impl App {
                         Some(Island::Cpu) => Some(false),
                         _ => None,
                     },
+                    net_apps: widget == Some(Island::Network),
                 };
                 let _ = self.to.stats.send(ask);
             }
@@ -1160,7 +1161,7 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top) => {
+            Msg::Stats(s, top, net_apps) => {
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 while st.cpu.len() > 60 {
@@ -1172,6 +1173,9 @@ impl App {
                 st.stats = s;
                 if let Some(t) = top {
                     st.top = t;
+                }
+                if let Some(n) = net_apps {
+                    st.net_apps = n;
                 }
                 self.dirty |= topic::STATS;
             }
@@ -2121,6 +2125,7 @@ impl App {
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
+                self.st.net_apps.clear();
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {

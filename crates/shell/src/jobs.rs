@@ -39,7 +39,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -213,6 +213,7 @@ pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
     pub top: Option<bool>,
+    pub net_apps: bool,
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
@@ -233,7 +234,13 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                     None
                 }
             };
-            link.send(Msg::Stats(now, list));
+            let net = if ask.net_apps {
+                Some(s.net_apps(6))
+            } else {
+                s.clear_net();
+                None
+            };
+            link.send(Msg::Stats(now, list, net));
         }
     });
     tx
