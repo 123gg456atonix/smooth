@@ -273,7 +273,12 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.order.contains(&Island::Steam) {
                 l.section("Steam");
                 l.toggle(tr("Only favourites"), tr("Only the games you marked as favourites in Steam"), cfg.steam.favourites_only, |c| c.steam.favourites_only ^= true);
+                l.toggle(tr("Recently played"), tr("A row below the other games"), cfg.steam.recent, |c| c.steam.recent ^= true);
                 l.toggle(tr("Show my status"), "", cfg.steam.status, |c| c.steam.status ^= true);
+                for g in l.ui.st.steam.games.iter().filter(|g| cfg.steam.hidden.contains(&g.id)) {
+                    let k = g.id.clone();
+                    l.button(&g.name, tr("Hidden from the Steam panel"), tr("Show again"), Act::Set(Rc::new(move |c| c.steam.hidden.retain(|x| *x != k))));
+                }
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);

@@ -218,10 +218,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Widget(Island::Steam)
         }
+        "menu-steam-status" => {
+            games(st);
+            What::Menu(Menu::Status)
+        }
+        "menu-game" => {
+            games(st);
+            What::Menu(Menu::Game("1".into()))
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "tip-game" => What::Tip(
+            [
+                String::from("Lantern Road"),
+                tr("Playtime: {}").replace("{}", &smooth_core::i18n::hours(7420)),
+                tr("Last played: {}").replace("{}", &smooth_core::i18n::long_date(smooth_core::date::Date::of(st.now))),
+            ]
+            .join("\n"),
+        ),
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
@@ -273,14 +289,29 @@ fn games(st: &mut State) {
     ];
     // Its own icon, where it is installed.
     let exe = Some(os::steam::library().exe).filter(|e| !e.is_empty()).unwrap_or(r"C:\Windows\explorer.exe".into());
-    st.steam = Library { exe, status: Some(Status::Online), games: vec![] };
+    st.steam = Library { exe, status: Some(Status::Online), ..Default::default() };
+    st.playing = vec!["4".into()];
     for (i, (name, picture, load)) in list.into_iter().enumerate() {
         let id = (i + 1).to_string();
         if let Some(p) = Some(picture).filter(|p| !p.is_empty()).and_then(|p| os::image::load(&format!(r"C:\Windows\Web\{p}.jpg"), 900).ok()) {
-            st.icons.borrow_mut().insert(format!("{}{id}", crate::icons::COVER), Some(Bitmap::new(p.w, p.h, p.bgra)));
+            let b = Bitmap::new(p.w, p.h, p.bgra);
+            for kind in [crate::icons::COVER, crate::icons::BANNER] {
+                st.icons.borrow_mut().insert(format!("{kind}{id}"), Some(b.clone()));
+            }
         }
         st.cfg.steam.order.push(id.clone());
-        st.steam.games.push(Game { id, name: name.into(), installed: load.is_none_or(|l| l.step == Step::Paused), favourite: i < 3, load });
+        st.steam.games.push(Game {
+            id,
+            name: name.into(),
+            installed: load.is_none_or(|l| l.step == Step::Paused),
+            favourite: i < 3,
+            load,
+            played: st.now - [40, 90, 3, 0, 70, 12, 1, 80, 99][i] * 86400,
+            dir: r"C:\Windows".into(),
+            added: (i == 6).then(|| r"C:\Windows\System32\mspaint.exe".into()),
+            minutes: [7420, 0, 2750, 640, 95, 8, 300, 0, 4000][i],
+            ..Default::default()
+        });
     }
 }
 

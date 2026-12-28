@@ -1,10 +1,10 @@
 //! The Steam library, read from the files Steam keeps on this computer. Nothing is asked of Steam or the network.
 use crate::apps::{steam_libs, wait_loop, Source};
 use crate::image::{self, Pixels};
-use crate::util::{reg_text, reg_u32};
+use crate::util::{reg_keys, reg_text, reg_u32};
 use crate::Post;
 use smooth_core::steam::{self, Library, Status};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 
 const KEY: &str = r"Software\Valve\Steam";
@@ -41,7 +41,22 @@ fn user(root: &Path, account: u32) -> Option<PathBuf> {
 
 /// Slow; for a worker thread.
 pub fn library() -> Library {
-    root().map_or(Library::default(), |r| read(&r, &steam_libs(), signed_in()))
+    let mut l = root().map_or(Library::default(), |r| read(&r, &steam_libs(), signed_in()));
+    l.running = running();
+    l
+}
+/// What Steam says is running. After a crash of Steam that may be wrong, so it only counts while Steam is there.
+fn running() -> Vec<String> {
+    if reg_u32(HKEY_CURRENT_USER, PROCESS, "pid").unwrap_or(0) == 0 {
+        return vec![];
+    }
+    let apps = format!(r"{KEY}\Apps");
+    let mut v = reg_keys(HKEY_CURRENT_USER, &apps);
+    v.retain(|id| reg_u32(HKEY_CURRENT_USER, &format!(r"{apps}\{id}"), "Running") == Some(1));
+    v.extend(reg_u32(HKEY_CURRENT_USER, KEY, "RunningAppID").filter(|id| *id != 0).map(|id| id.to_string()));
+    v.sort();
+    v.dedup();
+    v
 }
 fn read(root: &Path, libs: &[PathBuf], account: u32) -> Library {
     let exe = root.join("steam.exe");
@@ -57,29 +72,51 @@ fn read(root: &Path, libs: &[PathBuf], account: u32) -> Library {
         }
         let Some(mut g) = std::fs::read_to_string(&f).ok().and_then(|t| steam::game(&t)) else { continue };
         g.favourite = liked.contains(&g.id);
+        // The manifest names the folder only; it must not lead anywhere else.
+        let plain = Path::new(&g.dir).components().eq([Component::Normal(g.dir.as_ref())]);
+        let dir = f.with_file_name("common").join(&g.dir);
+        g.dir = if plain && dir.is_dir() { dir.to_string_lossy().replace('/', "\\") } else { String::new() };
         if !games.iter().any(|o| o.id == g.id) {
             games.push(g);
         }
+    }
+    for mut g in user.as_ref().and_then(|u| std::fs::read(u.join(r"config\shortcuts.vdf")).ok()).map(|f| steam::shortcuts(&f)).unwrap_or_default() {
+        g.favourite = liked.contains(&steam::Game::art(&g.id)) || liked.contains(&g.id);
+        if !Path::new(&g.dir).is_dir() {
+            g.dir.clear();
+        }
+        games.push(g);
+    }
+    let config = user.as_ref().and_then(|u| std::fs::read_to_string(u.join(r"config\localconfig.vdf")).ok()).unwrap_or_default();
+    let minutes = steam::minutes(&config);
+    for g in &mut games {
+        g.minutes = minutes.get(&steam::Game::art(&g.id)).copied().unwrap_or(0);
     }
     // The order of a folder means nothing, and must not look like a change.
     games.sort_by(|a, b| a.id.cmp(&b.id));
     let status = match (account, &user) {
         (0, _) | (_, None) => Some(Status::Offline),
-        (_, Some(u)) => std::fs::read_to_string(u.join(r"config\localconfig.vdf")).ok().and_then(|t| steam::status(&t, account)),
+        _ => steam::status(&config, account),
     };
-    Library { exe: exe.to_string_lossy().into_owned(), games, status }
+    Library { exe: exe.to_string_lossy().into_owned(), games, status, running: vec![] }
 }
 
 /// The upright cover of a game: the user's own, or the one Steam keeps for its library.
 pub fn cover(id: &str, px: u32) -> Option<Pixels> {
-    find_cover(&root()?, signed_in(), id).and_then(|p| image::load(&p.to_string_lossy(), px).ok())
+    find_cover(&root()?, signed_in(), id, false).and_then(|p| image::load(&p.to_string_lossy(), px).ok())
 }
-fn find_cover(root: &Path, account: u32, id: &str) -> Option<PathBuf> {
+/// The same, but wide.
+pub fn banner(id: &str, px: u32) -> Option<Pixels> {
+    find_cover(&root()?, signed_in(), id, true).and_then(|p| image::load(&p.to_string_lossy(), px).ok())
+}
+fn find_cover(root: &Path, account: u32, id: &str, wide: bool) -> Option<PathBuf> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    let id = &steam::Game::art(id);
     if let Some(u) = user(root, account) {
-        let own = ["png", "jpg", "jpeg"].iter().map(|e| u.join(format!(r"config\grid\{id}p.{e}"))).find(|p| p.is_file());
+        let up = if wide { "" } else { "p" };
+        let own = ["png", "jpg", "jpeg"].iter().map(|e| u.join(format!(r"config\grid\{id}{up}.{e}"))).find(|p| p.is_file());
         if own.is_some() {
             return own;
         }
@@ -88,10 +125,10 @@ fn find_cover(root: &Path, account: u32, id: &str) -> Option<PathBuf> {
     // Newer Steam keeps each picture in a folder named after its contents; older ones stay behind.
     let dir = cache.join(id);
     let all = entries(&dir).flat_map(|p| if p.is_dir() { entries(&p).collect() } else { vec![p] });
-    let rank = |p: &PathBuf| steam::cover(&p.file_name()?.to_string_lossy());
+    let rank = |p: &PathBuf| if wide { steam::banner(&p.file_name()?.to_string_lossy()) } else { steam::cover(&p.file_name()?.to_string_lossy()) };
     let age = |p: &PathBuf| p.metadata().and_then(|m| m.modified()).ok().map(std::cmp::Reverse);
     let best = all.filter_map(|p| Some((rank(&p)?, age(&p)?, p))).min().map(|b| b.2);
-    best.or_else(|| Some(cache.join(format!("{id}_library_600x900.jpg"))).filter(|p| p.is_file()))
+    best.or_else(|| Some(cache.join(format!("{id}_{}.jpg", if wide { "header" } else { "library_600x900" }))).filter(|p| p.is_file()))
 }
 
 /// Reports whenever Steam has written down something that matters here; sleeps in between.
@@ -103,7 +140,8 @@ pub fn watch(post: Post<()>) {
         if let Some(u) = user(&root, signed_in()) {
             sources.extend([Source::writes(&u.join("config")), Source::writes(&cloud(&u))].into_iter().flatten());
         }
-        // Whether Steam runs, and who is signed in.
+        // Whether Steam runs, who is signed in, and which game was started last.
+        sources.extend(Source::values(HKEY_CURRENT_USER, KEY));
         sources.extend(Source::values(HKEY_CURRENT_USER, PROCESS));
         wait_loop(sources, None, post);
     });
@@ -125,7 +163,8 @@ mod tests {
         assert_eq!(read(&root, &libs, 5), Library::default(), "no Steam here");
         put("steam.exe", "");
         let manifest = |id: u32, flags: u32| format!("\"appid\" \"{id}\"\n\"name\" \"Game {id}\"\n\"StateFlags\" \"{flags}\"\n\"BytesToDownload\" \"100\"\n\"BytesDownloaded\" \"40\"\n");
-        put(r"steamapps\appmanifest_20.acf", &manifest(20, 4));
+        put(r"steamapps\appmanifest_20.acf", &(manifest(20, 4) + "\"installdir\" \"Twenty\"\n"));
+        put(r"steamapps\common\Twenty\a.exe", "");
         put(r"steamapps\appmanifest_30.acf.tmp", &manifest(30, 4));
         put(r"other\steamapps\appmanifest_10.acf", &manifest(10, 1026));
         put(r"userdata\5\config\cloudstorage\cloud-storage-namespace-1.json", r#"[["user-collections.favorite",{"key":"user-collections.favorite","value":"{\"added\":[20]}"}]]"#);
@@ -133,19 +172,21 @@ mod tests {
         let l = read(&root, &libs, 5);
         assert_eq!(l.games.iter().map(|g| (g.id.as_str(), g.installed, g.favourite, g.load.map(|l| l.part))).collect::<Vec<_>>(), [("10", false, false, Some(0.4)), ("20", true, true, None)]);
         assert_eq!(l.status, Some(Status::Online));
+        assert_eq!((l.games[0].dir.as_str(), l.games[1].dir.clone()), ("", root.join(r"steamapps\common\Twenty").to_string_lossy().into_owned()));
         // Without Steam running the favourites are still known.
         let l = read(&root, &libs, 0);
         assert!(l.games[1].favourite && l.status == Some(Status::Offline));
 
-        assert_eq!(find_cover(&root, 5, "20"), None);
+        assert_eq!(find_cover(&root, 5, "20", false), None);
         let named = |p: Option<PathBuf>| p.map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
         put(r"appcache\librarycache\20\header.jpg", "");
-        assert_eq!(named(find_cover(&root, 5, "20")).as_deref(), Some("header.jpg"));
+        assert_eq!(named(find_cover(&root, 5, "20", false)).as_deref(), Some("header.jpg"));
         put(r"appcache\librarycache\20\0a1b\library_capsule.jpg", "");
-        assert_eq!(named(find_cover(&root, 5, "20")).as_deref(), Some("library_capsule.jpg"));
+        assert_eq!(named(find_cover(&root, 5, "20", false)).as_deref(), Some("library_capsule.jpg"));
         put(r"userdata\5\config\grid\20p.png", "");
-        assert_eq!(named(find_cover(&root, 5, "20")).as_deref(), Some("20p.png"));
-        assert_eq!(find_cover(&root, 5, r"..\20"), None);
+        assert_eq!(named(find_cover(&root, 5, "20", false)).as_deref(), Some("20p.png"));
+        assert_eq!(named(find_cover(&root, 5, "20", true)).as_deref(), Some("header.jpg"));
+        assert_eq!(find_cover(&root, 5, r"..\20", false), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

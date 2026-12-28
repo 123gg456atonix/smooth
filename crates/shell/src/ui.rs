@@ -141,8 +141,8 @@ pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
     /// Name to take a letter from while there is no icon.
     Letter(String),
-    /// The cover of a game, and its name while there is none.
-    Cover(Option<Rc<Bitmap>>, String),
+    /// The cover of a game, and its icon and name while there is none.
+    Cover(Option<Rc<Bitmap>>, Option<Rc<Bitmap>>, String),
     Dot(Color),
     /// The mark of Start.
     Mark,
@@ -152,7 +152,7 @@ impl PartialEq for Drawn {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
-            (Drawn::Cover(a, n), Drawn::Cover(b, m)) => a.as_ref().map(Rc::as_ptr) == b.as_ref().map(Rc::as_ptr) && n == m,
+            (Drawn::Cover(a, i, n), Drawn::Cover(b, j, m)) => [a, i].map(|x| x.as_ref().map(Rc::as_ptr)) == [b, j].map(|x| x.as_ref().map(Rc::as_ptr)) && n == m,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
@@ -411,7 +411,7 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
-        Drawn::Cover(b, n) => crate::views::steam::cover(p, c, b.as_deref(), n, r, 1.0),
+        Drawn::Cover(b, i, n) => crate::views::steam::cover(p, c, b.as_deref(), i.as_deref(), n, r, 1.0),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         // Four drops around a point.
         Drawn::Mark => {

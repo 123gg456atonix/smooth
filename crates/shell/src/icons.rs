@@ -14,6 +14,11 @@ pub const BIG: &str = "big:";
 
 /// Covers of games, by the number Steam knows them by. They go once the panel has been closed for a while.
 pub const COVER: &str = "cover:";
+/// The wide ones.
+pub const BANNER: &str = "banner:";
+pub fn of_game(key: &str) -> bool {
+    key.starts_with(COVER) || key.starts_with(BANNER)
+}
 
 /// Slow; runs on a worker thread. `window` is one of the app's, if it has any.
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
@@ -25,6 +30,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if let Some(id) = key.strip_prefix(COVER) {
         return smooth_platform::steam::cover(id, 450);
+    }
+    if let Some(id) = key.strip_prefix(BANNER) {
+        return smooth_platform::steam::banner(id, 460);
     }
     if let Some(p) = key.strip_prefix("wall:") {
         return image::load(p, 280).ok();

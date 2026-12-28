@@ -1059,6 +1059,7 @@ impl App {
                 if st.steam != l {
                     st.steam = l;
                     self.dirty |= topic::STEAM;
+                    self.see_games();
                 }
             }
             // During a download there are many of these, and one look a second is enough.
@@ -1420,6 +1421,16 @@ impl App {
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
     }
 
+    /// Which games are being played now.
+    fn see_games(&mut self) {
+        let exes: Vec<&str> = self.st.wins.iter().map(|w| w.exe.as_str()).collect();
+        let playing = self.st.steam.playing(&exes);
+        if playing != self.st.playing {
+            self.st.playing = playing;
+            self.dirty |= topic::STEAM;
+        }
+    }
+
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
         let list = self.lister.list();
@@ -1463,6 +1474,7 @@ impl App {
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.see_games();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -1759,7 +1771,7 @@ impl App {
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Steam) => {
                 // Steam may have fetched a cover since it was looked for.
-                self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !k.starts_with(crate::icons::COVER));
+                self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !crate::icons::of_game(k));
                 self.after(Tick::Steam, 0);
             }
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),

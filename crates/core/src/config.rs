@@ -283,11 +283,15 @@ pub struct Games {
 #[serde(default)]
 pub struct SteamCfg {
     pub favourites_only: bool,
+    /// A row of the games played last, above the others.
+    pub recent: bool,
     /// The user's own status, next to the name.
     pub status: bool,
     /// The order given to the games by dragging, by their numbers. Those that are gone keep their place; whoever is
     /// not in here comes last.
     pub order: Vec<String>,
+    /// Games that are not shown, by their numbers.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -400,7 +404,7 @@ impl Default for Games {
 }
 impl Default for SteamCfg {
     fn default() -> Self {
-        Self { favourites_only: false, status: true, order: vec![] }
+        Self { favourites_only: false, recent: true, status: true, order: vec![], hidden: vec![] }
     }
 }
 impl Default for Feeds {
@@ -545,7 +549,7 @@ mod tests {
         let mut c = Config::default();
         assert!(!c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
         c.bar.order.push(Island::Steam);
-        c.steam = SteamCfg { favourites_only: true, status: false, order: vec!["620".into(), "10".into()] };
+        c.steam = SteamCfg { favourites_only: true, recent: false, status: false, order: vec!["620".into(), "10".into()], hidden: vec!["7".into()] };
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]

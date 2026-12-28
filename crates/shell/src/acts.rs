@@ -348,6 +348,24 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::Game(id) => {
+                let open: Vec<(isize, &str)> = self.st.wins.iter().map(|w| (w.hwnd, w.exe.as_str())).collect();
+                match smooth_core::tasks::to_show(&self.st.steam.windows(&id, &open), self.st.active) {
+                    Some(w) => {
+                        self.close(false);
+                        wins::activate(w);
+                    }
+                    // Running without a window: Steam knows better what to do.
+                    None => self.launch(crate::views::steam::app(&id), false),
+                }
+            }
+            Act::SteamStatus(s) => {
+                if let Some(to) = crate::views::steam::status_link(s) {
+                    self.st.steam_status = Some((s, self.st.steam.status, Instant::now() + Duration::from_secs(180)));
+                    self.dirty |= topic::STEAM;
+                    self.act(Act::Url(to.into()), at);
+                }
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
