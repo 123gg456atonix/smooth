@@ -881,8 +881,11 @@ impl App {
             let _ = s.with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.poke(cx, id, p));
         }
     }
-    /// Tell Windows where the icon of each window is.
+    /// Tell Windows where the icon of each window is, unless its own taskbar is there to say so.
     fn seats(&self) {
+        if self.run.trial || !self.st.cfg.general.replace_taskbar {
+            return win::seats(vec![]);
+        }
         let on = |w: &wins::Win| self.screens.iter().find(|s| s.m.id == w.monitor).or(self.screens.first());
         let of = |w: &wins::Win| on(w).map(|s| (w.hwnd, s.seat(&self.st, self.st.owner.get(&w.hwnd).map_or("", |o| o))));
         win::seats(self.st.wins.iter().filter_map(of).collect());
