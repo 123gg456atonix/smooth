@@ -378,6 +378,12 @@ impl App {
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
+            Act::TrayTask(i) => {
+                let Some(icon) = self.st.tray.get(i) else { return };
+                let pid = tray::owner_pid(icon);
+                let end = (pid != 0 && !wins::is_shell(pid)).then_some(pid);
+                self.act(Act::Open(What::Menu(Menu::Tray(end, icon.pin_key.clone()))), at)
+            }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
 
             Act::Wallpaper(p) => {

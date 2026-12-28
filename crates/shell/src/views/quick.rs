@@ -226,9 +226,9 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let icons = tray(st);
     if !icons.is_empty() {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
-        let label = tr("Pin icons");
+        let label = tr("Manage");
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
-        ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
+        ui.button(heading.cut_right(width), Some(g::SETTINGS), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
         for row in icons.chunks(TRAY_COLS) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
@@ -448,10 +448,14 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 ui.p.fill(r, 13.0, c.card);
                 ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
+                // Not every program has a way to quit in its own menu.
+                let end = tr("End task");
+                let s = ui.icon_button(rect(r.right() - 88.0, r.cy() - 15.0, 30.0, 30.0), g::CLOSE, &format!("{end}: {label}"), Act::TrayTask(i));
+                s.tip = Some(end.into());
                 let mut row = r.inset(12.0, 0.0);
                 ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
                 row.cut_left(10.0);
-                row.cut_right(54.0);
+                row.cut_right(84.0);
                 ui.text(&label, row, 13.0, 500, c.text);
             }
         }

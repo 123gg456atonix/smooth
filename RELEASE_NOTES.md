@@ -12,6 +12,8 @@ at much less cost.
   when a full-screen program hides the bar.
 - **Steam downloads on the bar**, with the game's picture, a speed graph, pause and resume. A second click opens Steam.
 - **Notifications at the top of the screen**, in glass, with a countdown ring and stacking. By ChamathSadaru.
+- **End programs in the background** from quick settings: *Manage*, then the × beside a program. Not all of them have a way to quit in
+  their own menu.
 - **Speeds in MB/s or Mbps**, for downloads and the network.
 - **Choose what stands beside the song**: the sound wave, the buttons, or the buttons with a progress bar.
 - **Drag the playback bar in the pill or in quick settings** to move through a song, or turn the mouse wheel on it for five seconds at a time.

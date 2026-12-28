@@ -250,6 +250,8 @@ pub enum Act {
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
+    /// Our own menu for the program of an icon, which can end it.
+    TrayTask(usize),
     Wallpaper(String),
     WallTab(WallTab),
     WallEngine(WallCmd),
