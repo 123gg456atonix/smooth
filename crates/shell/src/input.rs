@@ -586,6 +586,7 @@ impl App {
                 self.set(|c| c.look.accent = hex);
             }
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::MaximizedShade => self.set(|c| c.bar.maximized_shade = v.clamp(0.0, 1.0)),
         }
     }
     fn pick_accent_wheel(&mut self, r: Rect, x: f32, y: f32) {

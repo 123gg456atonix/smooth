@@ -157,6 +157,7 @@ pub enum Slide {
     GlassBorder,
     AccentValue,
     IconSize,
+    MaximizedShade,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
