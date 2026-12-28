@@ -1175,6 +1175,15 @@ impl App {
                 }
                 self.dirty |= topic::STATS;
             }
+            Msg::MemoryCleaned(res) => {
+                st.cleaning_memory = false;
+                st.stats.mem_used = res.mem_used;
+                st.stats.mem_total = res.mem_total;
+                self.dirty |= topic::STATS;
+                let msg = if res.freed > 0 { format!("Freed {}", crate::ui::bytes(res.freed)) } else { "Already optimized".to_string() };
+                self.say("Memory cleaned", &msg);
+                self.after(Tick::Stats, 100);
+            }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),

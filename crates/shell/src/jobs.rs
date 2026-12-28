@@ -40,6 +40,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    MemoryCleaned(os::stats::CleanedMemory),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -1096,6 +1097,14 @@ pub fn lyrics(link: &Link, key: String, url: String) {
     thread("lyrics", move || {
         let found = os::web::get_limited(&url, 512 << 10).ok().and_then(|j| lyrics::from_lrclib(&j));
         link.send(Msg::Lyrics(key, found));
+    });
+}
+
+/// Runs both Free up RAM and Clear Standby RAM on a worker thread.
+pub fn clean_memory(link: &Link) {
+    let link = link.clone();
+    thread("mem-clean", move || {
+        link.send(Msg::MemoryCleaned(os::stats::clean_memory()));
     });
 }
 
