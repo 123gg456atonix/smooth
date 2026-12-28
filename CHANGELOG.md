@@ -34,6 +34,8 @@ those who use Smooth: what they will notice, in plain words.
 ### Fixed
 
 - Notifications could make Windows write to the disk without end. Based on work by avram-florin.
+- A click on a notification opens what it is about, such as the chat, when its app listens for clicks. Before, it mostly only
+  brought the app forward.
 - A Steam download that was called off stayed on the bar as paused.
 - Window previews flickered, most of all while a video was playing.
 - The colour picker flickered and could show the window underneath.

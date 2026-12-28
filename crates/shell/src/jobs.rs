@@ -46,6 +46,13 @@ pub enum Msg {
     Dragged,
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
+    /// The app behind a notification that was clicked, the window that was in front, and whether it could be told.
+    Clicked {
+        id: u32,
+        app: String,
+        front: isize,
+        told: bool,
+    },
     Icon(String, Option<Pixels>),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
@@ -1296,6 +1303,18 @@ pub fn mouse(link: &Link) {
 }
 
 /// How far Steam is with a download.
+/// Leave a click on a notification to the program that sent it.
+pub fn click(link: &Link, n: os::notify::Note, app: String, front: isize) {
+    let link = link.clone();
+    thread("click", move || {
+        let told = os::notify::click(&n.aumid, &app, n.words.as_deref().unwrap_or_default());
+        if told {
+            // It needs a moment to come forward, and forgets what the notification was about once that is gone.
+            std::thread::sleep(Duration::from_millis(900));
+        }
+        link.send(Msg::Clicked { id: n.id, app, front, told });
+    });
+}
 pub fn download(link: &Link) {
     static WATCH: Mutex<Option<os::download::Watch>> = Mutex::new(None);
     let link = link.clone();

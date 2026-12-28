@@ -1347,6 +1347,7 @@ impl App {
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
+            Msg::Clicked { id, app, front, told } => self.clicked(id, &app, front, told),
             Msg::Icon(k, p) => {
                 // Whatever is still in use will be asked for again.
                 if st.icons.borrow().len() > 500 {
@@ -2628,6 +2629,12 @@ impl App {
         if self.st.cfg.alerts.sound && !self.quiet() {
             notify::play_sound();
         }
+        if n.link.is_none() && n.words.is_some() && !n.aumid.is_empty() {
+            let (aumid, app) = (n.aumid.clone(), self.st.sender(&n));
+            util::thread("prepare", move || {
+                notify::prepare(&aumid, &app);
+            });
+        }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
@@ -2650,7 +2657,7 @@ impl App {
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, words: None };
         crate::uia::announce(self, &format!("{title} {body}"));
         if self.st.cfg.alerts.island {
             self.show_island(Toast { note: n, until: Instant::now() + secs, to: To::Sender }, secs);
@@ -2884,7 +2891,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, words: None });
                 }
             }
         }

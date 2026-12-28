@@ -2,12 +2,13 @@
 use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks};
-use smooth_core::toast::{face, lines, link, Face};
+use smooth_core::toast::{face, lines, link, words, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fs::File;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 use windows::core::*;
 use windows::UI::Notifications::Management::*;
@@ -25,6 +26,8 @@ pub struct Note {
     pub face: Option<Face>,
     /// Where a click leads, when the notification says so itself.
     pub link: Option<String>,
+    /// What to tell the program that sent it when it is clicked, if that is known.
+    pub words: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -81,10 +84,10 @@ fn read(known: &[Note]) -> Option<Vec<Note>> {
 }
 fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
     // One that has run out stays there for a while. Some are only good until Windows starts anew.
-    const ALL: &CStr = c"SELECT n.Id, n.Payload, h.PrimaryId, n.ArrivalTime, CASE WHEN n.ExpiresOnReboot IN (1, 'TRUE') THEN n.BootId END FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND (coalesce(n.ExpiryTime, 0) = 0 OR n.ExpiryTime > ?1)";
+    const ALL: &CStr = c"SELECT n.Id, n.Payload, h.PrimaryId, n.ArrivalTime, CASE WHEN n.ExpiresOnReboot IN (1, 'TRUE') THEN n.BootId END, coalesce(n.Tag, '') FROM Notification n JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND (coalesce(n.ExpiryTime, 0) = 0 OR n.ExpiryTime > ?1)";
     let mut out = vec![];
     for row in db.rows(ALL, (now + EPOCH) * SECOND)? {
-        let [id, xml, sender, at, boot] = <[String; 5]>::try_from(row).ok()?;
+        let [id, xml, sender, at, boot, tag] = <[String; 6]>::try_from(row).ok()?;
         // The clock may have been set a little since then.
         if boot.parse::<i64>().is_ok_and(|b| b != 0 && b.saturating_add(300 * SECOND) < booted) {
             continue;
@@ -100,6 +103,7 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
             at: at.parse::<i64>().unwrap_or(0) / SECOND - EPOCH,
             face: face(&xml),
             link: link(&xml),
+            words: words(&xml, &tag),
         });
     }
     Some(out)
@@ -127,6 +131,7 @@ fn ask(n: &UserNotification) -> Result<Note> {
         at: n.CreationTime()?.UniversalTime / SECOND - EPOCH,
         face: None,
         link: None,
+        words: None,
     })
 }
 
@@ -245,6 +250,33 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
     tx
 }
 
+/// Who hears about clicks, by the name of the sender. Looking for it takes too long to begin with it at the click.
+static LISTENERS: Mutex<Vec<(String, Option<GUID>)>> = Mutex::new(vec![]);
+/// A notification has come: find out who is to be told if it is clicked.
+pub fn prepare(aumid: &str, app: &str) -> Option<GUID> {
+    let c = crate::apps::listener(aumid).or_else(|| crate::apps::listener(app).filter(|_| app != aumid));
+    let mut all = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|l| l.0 != aumid);
+    all.push((aumid.into(), c));
+    c
+}
+/// Tell the program that sent it that it was clicked, as Windows does. It can then show what it is about, and is started
+/// first if need be. False if it cannot be told.
+pub fn click(aumid: &str, app: &str, words: &str) -> bool {
+    use windows::Win32::System::Com::{CoAllowSetForegroundWindow, CoCreateInstance, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::UI::Notifications::INotificationActivationCallback;
+    let known = LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|l| l.0 == aumid).map(|l| l.1);
+    let Some(class) = known.unwrap_or_else(|| prepare(aumid, app)) else { return false };
+    let told = || unsafe {
+        let l: INotificationActivationCallback = CoCreateInstance(&class, None, CLSCTX_LOCAL_SERVER)?;
+        // It may only come to the front if we let it.
+        let _ = CoAllowSetForegroundWindow(&l, None);
+        crate::wins::let_forward();
+        l.Activate(&HSTRING::from(aumid), &HSTRING::from(words), &[])
+    };
+    told().is_ok()
+}
+
 #[link(name = "winmm")]
 extern "system" {
     fn PlaySoundW(psz_sound: *const u16, hmod: *mut std::ffi::c_void, fdw_sound: u32) -> i32;
@@ -313,18 +345,19 @@ mod tests {
         assert!(notes(&db, 0, 0, &[]).is_none(), "a list that looks different is not an empty one");
         for sql in [
             c"CREATE TEMP TABLE NotificationHandler (RecordId, PrimaryId)",
-            c"CREATE TEMP TABLE Notification (Id, HandlerId, Type, Payload, ExpiryTime, ArrivalTime, ExpiresOnReboot, BootId)",
+            c"CREATE TEMP TABLE Notification (Id, HandlerId, Type, Payload, ExpiryTime, ArrivalTime, ExpiresOnReboot, BootId, Tag)",
             c"INSERT INTO NotificationHandler VALUES (1, 'Some.App')",
-            c"INSERT INTO Notification SELECT column1, 1, column2, '<toast><visual><binding><text>Hi</text><text>there</text></binding></visual></toast>', (column3 + 11644473600) * 10000000, (900 + 11644473600) * 10000000, column4, column5 * 10000000
+            c"INSERT INTO Notification SELECT column1, 1, column2, '<toast><visual><binding><text>Hi</text><text>there</text></binding></visual></toast>', (column3 + 11644473600) * 10000000, (900 + 11644473600) * 10000000, column4, column5 * 10000000, CASE column1 WHEN 1 THEN 'abc' END
               FROM (VALUES (1, 'toast', 1001, 0, 100), (2, 'toast', 1000, 0, 500), (3, 'toast', -11644473600, 1, 500), (4, 'toast', NULL, 'TRUE', 0), (5, 'badge', 1001, 0, 500),
                             (6, 'toast', NULL, 1, 100), (7, 'toast', NULL, 'TRUE', 100), (8, 'toast', NULL, 1, 450))",
         ] {
             db.rows(sql, 0).unwrap();
         }
-        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None };
+        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, link: None, words: None };
         let all = notes(&db, 1000, 500 * SECOND, std::slice::from_ref(&known)).unwrap();
         assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 4, 8], "2 has run out, 5 is no toast, 6 and 7 are from before the restart");
-        assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, ..known });
+        assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, words: Some("type=click&tag=abc".into()), ..known });
+        assert_eq!(all[1].words.as_deref(), Some(""), "without a tag");
     }
 
     #[test]

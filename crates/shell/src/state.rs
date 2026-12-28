@@ -1015,7 +1015,7 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(60);
         st.code = Some(Code { digits: "482913".into(), from: "Bank".into(), copied: false, until });
         assert_eq!((st.pill(1), st.pill(2)), (Pill::Code, Pill::Idle));
-        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hello".into(), body: String::new(), at: 0, face: None, link: None };
+        let note = os::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Hello".into(), body: String::new(), at: 0, face: None, link: None, words: None };
         st.toast = Some(Toast { note, until, to: To::Sender });
         assert_eq!((st.pill(1), st.pill(2)), (Pill::Toast, Pill::Idle));
         // The volume is no notification.
