@@ -12,6 +12,7 @@ Smooth Light is an unofficial, modified edition. Nearly all of it was made by ot
   ([proposal 779](https://github.com/fursonek/smooth/pull/779)).
 - **[Darkmuzishn0001](https://github.com/Darkmuzishn0001)**: the drawn animations of the islands and panels, sliding content, app icons that grow with
   their island, the search at the bottom of Start and islands per screen ([motion-1](https://github.com/Darkmuzishn0001/smooth/releases/tag/motion-1)).
+- **adame**: the T3 Code chat in the panel of the AI limits, with dictation and pictures of the screen.
 - **[Tanuj-Sood](https://github.com/Tanuj-Sood)**: lyrics, mouse battery, custom widgets and unit conversions
   ([proposal 11](https://github.com/fursonek/smooth/pull/11)), which came with the fork.
 - **[SinghZoren](https://github.com/SinghZoren)**: provider logos and the ring view for AI limits

@@ -419,6 +419,8 @@ impl Default for WidgetCfg {
 pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
+    /// Talk to T3 Code in the panel of the limits.
+    pub chat: bool,
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
@@ -580,6 +582,7 @@ impl Default for Ai {
     fn default() -> Self {
         Self {
             t3: true,
+            chat: true,
             claude: true,
             codex: true,
             antigravity: false,

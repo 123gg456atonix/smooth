@@ -237,6 +237,87 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::AiTab(tab) => {
+                self.st.t3_chat.tab = tab;
+                self.st.t3_chat.picked = true;
+                match tab {
+                    AiTab::Chat => {
+                        self.set_field(Some(Field::T3Chat));
+                        let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                        jobs::t3_load(&self.link, target);
+                        self.after(Tick::Agents, 500);
+                    }
+                    AiTab::Limits => {
+                        self.stop_dictation();
+                        self.set_field(None);
+                        self.after(Tick::Limits, 0);
+                    }
+                }
+                self.dirty |= topic::T3CHAT | topic::LIMITS | topic::VIEW;
+            }
+            Act::T3Thread(id) => {
+                self.st.t3_chat.composing_new = false;
+                self.st.t3_chat.active_thread = Some(id.clone());
+                self.st.t3_chat.error = None;
+                self.set_field(Some(Field::T3Chat));
+                jobs::t3_load(&self.link, Some(id));
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Act::T3New => {
+                self.st.t3_chat.composing_new = true;
+                self.st.t3_chat.messages.clear();
+                self.st.t3_chat.error = None;
+                if self.st.t3_chat.new_project.is_none() {
+                    self.st.t3_chat.new_project = self.st.t3_chat.projects.first().map(|p| p.id.clone());
+                }
+                self.set_field(Some(Field::T3Chat));
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Act::T3Project(pid) => {
+                self.st.t3_chat.new_project = Some(pid);
+                self.dirty |= topic::T3CHAT;
+            }
+            Act::T3Provider(pid) => {
+                self.st.t3_chat.new_provider = pid;
+                self.dirty |= topic::T3CHAT;
+            }
+            Act::T3Capture => {
+                let mon = self.screens.iter().find(|s| s.m.id == at.monitor).or_else(|| self.screens.first());
+                if let Some(s) = mon {
+                    let exclude: Vec<isize> = self.screens.iter().map(|sc| sc.show).collect();
+                    jobs::t3_capture(&self.link, s.m.x, s.m.y, s.m.w, s.m.h, exclude);
+                }
+            }
+            Act::T3ClearAttach => {
+                self.st.t3_chat.attached_shot = None;
+                self.dirty |= topic::T3CHAT;
+            }
+            Act::T3Dictate => {
+                if self.dictation.is_some() || self.st.t3_chat.listening {
+                    self.stop_dictation();
+                } else {
+                    self.set_field(Some(Field::T3Chat));
+                    self.st.t3_chat.error = None;
+                    self.st.t3_chat.listening = true;
+                    self.st.t3_chat.partial_speech.clear();
+                    self.dictation = Some(smooth_platform::speech::Dictation::start(self.link.post(jobs::Msg::T3Speech)));
+                    self.dirty |= topic::T3CHAT;
+                }
+            }
+            Act::T3Copy(idx, text) => {
+                if self.copy(&text) {
+                    self.st.t3_chat.copied = Some((idx, Instant::now() + Duration::from_millis(1600)));
+                    self.after(Tick::Agents, 1650);
+                    self.dirty |= topic::T3CHAT;
+                }
+            }
+            Act::T3OpenExternal => {
+                if let Some(id) = self.st.t3_chat.active_thread.clone() {
+                    self.act(Act::Agent(id), at);
+                } else if let Some(t3) = self.st.t3().cloned() {
+                    self.app(&t3.id, at.monitor);
+                }
+            }
             Act::NoteOpen(id) => {
                 let note = self
                     .st
@@ -734,6 +815,42 @@ impl App {
                 }
             }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::T3Chat => {
+                if self.st.t3_chat.sending {
+                    return;
+                }
+                let interim = std::mem::take(&mut self.st.t3_chat.partial_speech);
+                self.stop_dictation();
+                let text = match (text.is_empty(), interim.trim().is_empty()) {
+                    (false, false) => format!("{text} {}", interim.trim()),
+                    (true, false) => interim.trim().to_string(),
+                    _ => text,
+                };
+                let shot = self.st.t3_chat.attached_shot.take();
+                if text.is_empty() && shot.is_none() {
+                    return;
+                }
+                let payload = match (&shot, text.is_empty()) {
+                    (Some(p), true) => format!("Look at this picture of my screen: {p}"),
+                    (Some(p), false) => format!("{text}\n\n[Picture of my screen: {p}]"),
+                    (None, _) => text.clone(),
+                };
+                let shown = match (&shot, text.is_empty()) {
+                    (Some(_), true) => "📎 Picture of the screen".to_string(),
+                    (Some(_), false) => format!("{text}\n📎 Picture of the screen"),
+                    (None, _) => text,
+                };
+                self.st.t3_chat.messages.push(smooth_core::agents::ChatMessage { id: "pending".into(), role: smooth_core::agents::ChatRole::User, text: shown, streaming: false });
+                self.st.t3_chat.sending = true;
+                self.st.t3_chat.error = None;
+                let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                let proj = self.st.t3_chat.new_project.clone();
+                let prov = self.st.t3_chat.new_provider.as_deref().and_then(|pid| self.st.t3_chat.providers.iter().find(|p| p.id == pid).map(|p| (p.id.clone(), p.model.clone())));
+                clear(self);
+                jobs::t3_send(&self.link, target, proj, prov, payload);
+                self.after(Tick::Agents, 450);
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
         }
     }
     /// Fields that hold a setting take effect when they are left.

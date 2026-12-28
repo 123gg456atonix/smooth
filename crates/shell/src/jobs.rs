@@ -1,5 +1,5 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
-use smooth_core::agents::Agent;
+use smooth_core::agents::{Agent, ChatMessage, Project, ProviderOption};
 use smooth_core::color::Color;
 use smooth_core::config::WidgetCfg;
 use smooth_core::date::{self, Date};
@@ -71,6 +71,21 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
+    /// Snapshot for the attached T3 Code taskbar chat drawer.
+    T3Snapshot {
+        threads: Vec<Agent>,
+        projects: Vec<Project>,
+        providers: Vec<ProviderOption>,
+        thread_id: Option<String>,
+        messages: Vec<ChatMessage>,
+        server_online: bool,
+    },
+    /// Outcome of sending a message or starting a new thread via `t3`.
+    T3Sent(Result<Option<String>, String>),
+    /// Captured desktop screenshot path ready to attach to the next T3 Code message.
+    T3Captured(Option<String>),
+    /// Live WinRT speech dictation event (no OS popup).
+    T3Speech(os::speech::Event),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     /// A small picture of the desktop, its colour, blurred ones for glass, and sharper unblurred ones for Liquid Glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, Pixels)>),
@@ -422,6 +437,69 @@ pub fn agents(link: &Link) {
     thread("agents", move || {
         let rows = os::agents::root().and_then(|r| os::agents::read(&r));
         link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+    });
+}
+pub fn t3_load(link: &Link, active_thread: Option<String>) {
+    let link = link.clone();
+    thread("t3-load", move || {
+        let Some(root) = os::agents::root() else {
+            link.send(Msg::T3Snapshot { threads: vec![], projects: vec![], providers: vec![], thread_id: None, messages: vec![], server_online: false });
+            return;
+        };
+        let server_online = os::agents::server_running(&root);
+        let threads = os::agents::read_recent(&root, 8).map(|r| smooth_core::agents::agents(&r)).unwrap_or_default();
+        let projects = os::agents::read_projects(&root).unwrap_or_default();
+        let providers = os::agents::read_providers(&root);
+        let chosen = active_thread.filter(|id| threads.iter().any(|t| &t.id == id)).or_else(|| threads.first().map(|t| t.id.clone()));
+        let messages = chosen.as_deref().and_then(|id| os::agents::read_messages(&root, id, 24)).unwrap_or_default();
+        link.send(Msg::T3Snapshot { threads, projects, providers, thread_id: chosen, messages, server_online });
+    });
+}
+pub fn t3_send(link: &Link, thread_id: Option<String>, project_id: Option<String>, provider: Option<(String, String)>, message: String) {
+    let link = link.clone();
+    thread("t3-send", move || {
+        let Some(root) = os::agents::root() else {
+            link.send(Msg::T3Sent(Err("T3 Code was not found on this PC".into())));
+            return;
+        };
+        let res = match thread_id {
+            Some(id) => os::agents::send_message(&root, &id, &message).map(|()| None),
+            None => {
+                let proj = project_id.or_else(|| os::agents::read_projects(&root).and_then(|v| v.into_iter().next().map(|p| p.id))).unwrap_or_else(|| ".".into());
+                let prov_ref = provider.as_ref().map(|(id, m)| (id.as_str(), m.as_str()));
+                os::agents::start_thread(&root, &proj, prov_ref, &message).map(Some)
+            }
+        };
+        link.send(Msg::T3Sent(res));
+    });
+}
+/// Pictures for T3 Code stay for a day: it reads them after they are sent.
+fn old_pictures() {
+    for f in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        let ours = f.file_name().to_str().is_some_and(|n| n.starts_with("smooth-t3-screen-") && n.ends_with(".png"));
+        let old = || f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(86400)));
+        if ours && old() {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+pub fn t3_capture(link: &Link, x: i32, y: i32, w: i32, h: i32, exclude: Vec<isize>) {
+    let link = link.clone();
+    thread("t3-capture", move || {
+        let pixels = os::wallpaper::MagCapture::new(w, h, &exclude)
+            .and_then(|cap| {
+                let mut bgra = Vec::new();
+                cap.capture_into(x, y, &mut bgra).then_some(Pixels { w: w as u32, h: h as u32, bgra })
+            })
+            .or_else(|| os::wallpaper::capture_screen(x, y, w, h));
+        old_pictures();
+        let saved = pixels.and_then(|p| {
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let path = std::env::temp_dir().join(format!("smooth-t3-screen-{ts}.png"));
+            os::image::save_png(&path, &p).ok()?;
+            Some(path.to_string_lossy().into_owned())
+        });
+        link.send(Msg::T3Captured(saved));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

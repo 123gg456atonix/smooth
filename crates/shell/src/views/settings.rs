@@ -509,6 +509,7 @@ fn rows(l: &mut List, p: Page) {
                     l.row("T3 Code", tr("Not on this PC. It knows the limits of all accounts you use in it"), 0.0);
                 }
             }
+            l.toggle("Chat with T3 Code", "In the panel of the AI limits. T3 Code has to be installed and open", cfg.ai.chat, |c| c.ai.chat ^= true);
             let (now, sub) = match (cfg.ai.claude, st.claude_ready, st.found.claude) {
                 (true, true, _) => (Claude::Code, tr("Connected: limits update while you use it")),
                 (true, _, true) => (Claude::App, tr("Claude Code also tells when limits start over")),
@@ -623,6 +624,7 @@ fn rows(l: &mut List, p: Page) {
             } else {
                 l.note("Nothing, unless you switch it on: weather (Open-Meteo), lyrics (LRCLIB), calendars and other addresses you add, public contributions from GitHub. Web searches open in your browser.");
             }
+            l.note("What you write or attach in the T3 Code chat goes to T3 Code, and from there to the AI you chose. If you dictate, Windows sends the sound to Microsoft.");
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -642,7 +644,7 @@ fn rows(l: &mut List, p: Page) {
                 l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
             } else {
                 l.row(&format!("{} {}", tr("Version"), smooth_core::EDITION_VERSION), "An unofficial edition; it does not look for new versions", 0.0);
-                l.note("Made from Smooth by fursonek and contributors, and the Liquid Glass fork by 123gg456atonix. New notifications by ChamathSadaru, reading them by avram-florin. Animations by Darkmuzishn0001.");
+                l.note("Made from Smooth by fursonek and contributors, and the Liquid Glass fork by 123gg456atonix. New notifications by ChamathSadaru, reading them by avram-florin. Animations by Darkmuzishn0001, T3 Code chat by adame.");
             }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
