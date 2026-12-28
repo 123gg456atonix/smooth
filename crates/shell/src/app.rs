@@ -144,6 +144,7 @@ pub struct Services {
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
     pub loader: Loader,
+    pub frames: jobs::Frames,
 }
 impl Services {
     pub fn notes(&self, c: notify::Cmd) {
@@ -294,6 +295,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
+            frames: jobs::Frames::new(&link),
         };
         let mut a = App {
             gfx,
@@ -511,6 +513,9 @@ impl App {
                     next = Some(now);
                 }
             }
+        }
+        if next.is_some_and(|t| t > now && t <= now + Duration::from_millis(8)) {
+            self.to.frames.next();
         }
         self.timers.iter().map(|t| t.1).chain(next).min()
     }

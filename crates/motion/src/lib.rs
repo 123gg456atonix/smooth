@@ -113,6 +113,24 @@ impl From<Path> for Pair {
         Pair { across: p, down: p, heave: None }
     }
 }
+/// Where two parts of a drawing meet the speed jumps, and that is seen as a hitch. This evens it out, while the
+/// beginning, the end and the speed it sets out with stay.
+fn even(mut v: Vec<f32>) -> Vec<f32> {
+    const NEAR: isize = 4;
+    if v.len() < 2 {
+        return v;
+    }
+    let (first, last) = (v[0], v[v.len() - 1]);
+    v.extend([last; 4 * NEAR as usize]);
+    for _ in 0..3 {
+        let at = |i: isize| if i < 0 { 2.0 * v[0] - v[(-i) as usize] } else { v[(i as usize).min(v.len() - 1)] };
+        v = (0..v.len() as isize).map(|i| (i - NEAR..=i + NEAR).map(at).sum::<f32>() / (2 * NEAR + 1) as f32).collect();
+    }
+    let end = v.len() - 1;
+    (v[0], v[end]) = (first, last);
+    v
+}
+
 impl Path {
     /// How long it takes from beginning to end.
     pub fn time(&self) -> Duration {
@@ -142,7 +160,11 @@ impl Path {
                         *x = 1.0 + (*x - 1.0) * (1.0 + (swing - 1.0) * k * k * (3.0 - 2.0 * k));
                     }
                 }
-                v
+                if curve.even {
+                    even(v)
+                } else {
+                    v
+                }
             }
         }
     }
@@ -452,6 +474,22 @@ impl Motion {
 mod tests {
     use super::*;
     #[test]
+    fn a_calm_panel_does_not_hitch() {
+        let calm = Motion { style: Style::Calm, ..Default::default() };
+        for way in [150.0, 400.0, 600.0] {
+            let (o, c) = (calm.open(way, way), calm.close((way, 200.0), (way, 46.0)));
+            for path in [o.across, o.down, c.across, c.down] {
+                let v = path.steps(1.0);
+                let speed: Vec<f32> = v.windows(2).map(|w| w[1] - w[0]).collect();
+                let top = (0..speed.len()).max_by(|a, b| speed[*a].total_cmp(&speed[*b])).unwrap();
+                // Once it slows down it never hurries again, and at no point does it brake hard.
+                assert!(speed[top..].windows(2).all(|w| w[1] <= w[0] + 1e-4), "{path:?}");
+                assert!(speed[top..].windows(2).all(|w| w[0] - w[1] < 0.2 * speed[top]), "{path:?}");
+                assert!(v[0].abs() < 1e-3 && (v[v.len() - 1] - 1.0).abs() < 1e-3);
+            }
+        }
+    }
+    #[test]
     fn without_a_turn_it_arrives() {
         let now = Instant::now();
         for style in [Style::Springy, Style::Calm] {
@@ -556,11 +594,13 @@ mod tests {
         ];
         for (from, to, path, want) in drawn {
             let v = run(from, to, path);
+            // What is evened out may be a little beside the drawing where its parts meet.
+            let near = if matches!(path, Path::Drawn { curve, .. } if curve.even) { (to - from).abs() * 0.04 } else { 0.15 };
             let mut x = Moving::new(from);
             x.go(x.start, to, path, x.turning(x.start, to, 0.0), None);
             for (i, w) in want.iter().enumerate() {
                 let is = x.value(x.start + Duration::from_secs_f32((i + 1) as f32 / 15.0));
-                assert!((is - w).abs() < 0.15, "{from} to {to}, step {i}: {is}, not {w}");
+                assert!((is - w).abs() < near, "{from} to {to}, step {i}: {is}, not {w}");
             }
             assert!((v[1499] - to).abs() < 0.01);
         }

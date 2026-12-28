@@ -12,6 +12,7 @@ use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
@@ -477,6 +478,9 @@ impl Slide {
     }
 }
 
+/// Frames of the monitor, counted while something moves.
+pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -516,6 +520,8 @@ pub struct Glass {
     settling: Cell<bool>,
     /// When its picture was last made.
     baked: Cell<Option<Instant>>,
+    /// The frame of the monitor that was for.
+    frame: Cell<u64>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -644,6 +650,7 @@ impl Glass {
             liquid_cache: RefCell::new(None),
             settling: Cell::new(false),
             baked: Cell::new(None),
+            frame: Cell::new(0),
         })
     }
 
@@ -1063,6 +1070,7 @@ impl Glass {
         // open/close transitions (like the Win/Start menu) never stretch the glass texture.
         let cur = self.seen(now);
         let _ = self.bake_liquid(cur, false);
+        self.frame.set(FRAMES.load(Relaxed));
         Ok(())
     }
     /// Where it is on screen right now.
@@ -1147,11 +1155,15 @@ impl Glass {
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
         if self.visible() && self.liquid_cache.borrow().is_some() && !self.still(now) {
             self.settling.set(true);
-            // Everything that happens asks for a look here, and more than one picture for a frame of the monitor is a waste.
+            // Everything that happens asks for a look here. One picture for each frame of the monitor is what it takes:
+            // fewer, and the glass is stretched in between; more are a waste. The wait is for when nobody counts them.
             const FRAME: Duration = Duration::from_millis(6);
-            if let Some(t) = self.baked.get().map(|t| t + FRAME).filter(|t| now < *t) {
-                return Ok(Some(t));
+            const LOST: Duration = Duration::from_millis(16);
+            let frame = FRAMES.load(Relaxed);
+            if self.frame.get() == frame && self.baked.get().is_some_and(|t| now < t + LOST) {
+                return Ok(Some(now + FRAME));
             }
+            self.frame.set(frame);
             let _ = self.bake_liquid(self.seen(now), true);
             return Ok(Some(now + FRAME));
         }

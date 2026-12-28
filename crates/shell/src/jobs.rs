@@ -112,6 +112,9 @@ impl Link {
     }
     pub fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
+        self.wake();
+    }
+    pub fn wake(&self) {
         // One wake-up is enough for any number of messages.
         if !self.woken.swap(true, SeqCst) {
             unsafe {
@@ -126,6 +129,50 @@ impl Link {
     pub fn post<T: 'static>(&self, wrap: fn(T) -> Msg) -> Post<T> {
         let me = Mutex::new(self.clone());
         Arc::new(move |v| me.lock().unwrap().send(wrap(v)))
+    }
+}
+
+/// How many handles, the handles, and how long at most in milliseconds. 0 is the next frame.
+type Clock = unsafe extern "system" fn(u32, *const isize, u32) -> u32;
+/// Only Windows 11 has it, so it cannot be linked.
+fn compositor_clock() -> Option<Clock> {
+    use windows::core::{s, w};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    unsafe {
+        let lib = LoadLibraryExW(w!("dcomp.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let f = GetProcAddress(lib, s!("DCompositionWaitForCompositorClock"))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Clock>(f))
+    }
+}
+
+/// Wakes the interface once for every frame of the monitor while something moves. The timers of Windows are too coarse
+/// for that: they come 64 times a second.
+pub struct Frames(Sender<()>);
+impl Frames {
+    pub fn new(link: &Link) -> Frames {
+        let (tx, rx) = channel::<()>();
+        let link = link.clone();
+        thread("frames", move || {
+            let clock = compositor_clock();
+            while rx.recv().is_ok() {
+                let start = Instant::now();
+                // `DwmFlush` waits for the next time that something is drawn, and that may be a frame later.
+                let ok = clock.is_some_and(|wait| unsafe { wait(0, std::ptr::null(), 100) } == 0) || unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok();
+                // It returns at once when there is nothing to wait for.
+                if !ok || start.elapsed() < Duration::from_micros(50) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                // However often it was asked for meanwhile.
+                while rx.try_recv().is_ok() {}
+                smooth_compose::glass::FRAMES.fetch_add(1, SeqCst);
+                link.wake();
+            }
+        });
+        Frames(tx)
+    }
+    /// The next one matters.
+    pub fn next(&self) {
+        let _ = self.0.send(());
     }
 }
 

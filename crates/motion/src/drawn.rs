@@ -44,6 +44,8 @@ pub struct Curve {
     keys: &'static [(f32, f32, Ease)],
     /// The last frame and the value there.
     end: (f32, f32),
+    /// Its parts do not go over into each other without a jolt, so that has to be evened out.
+    pub(crate) even: bool,
 }
 impl Curve {
     /// How long it takes, in seconds.
@@ -73,32 +75,34 @@ impl Curve {
 /// The island of the drawing is 62 high. What it is moved by is a part of that, away from its edge.
 const PLACE: (f32, f32) = (458.0, 458.0 - 62.0);
 
-pub static OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0, 340.0, Cubic(0.5887, 0.3996, 0.6189, 0.7924)), (6.0, 481.593, Elastic(1.25, 0.8))], end: (60.0, 552.0) };
-pub static OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.5887, 0.3996, 0.3736, 0.8058)), (9.0, 390.0, Elastic(1.25, 0.8))], end: (60.0, 424.5) };
+pub static OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0, 340.0, Cubic(0.5887, 0.3996, 0.6189, 0.7924)), (6.0, 481.593, Elastic(1.25, 0.8))], end: (60.0, 552.0), even: false };
+pub static OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.5887, 0.3996, 0.3736, 0.8058)), (9.0, 390.0, Elastic(1.25, 0.8))], end: (60.0, 424.5), even: false };
 pub static OPEN_PLACE: Curve = Curve {
     unit: PLACE,
     keys: &[(0.0, 458.0, Cubic(0.7411, 0.0, 0.7434, 0.8728)), (15.0, 456.2058, Cubic(0.5925, -0.2254, 0.8528, 0.2516)), (29.0, 456.7807, Elastic(1.0, 0.78))],
     end: (80.0, 458.0),
+    even: false,
 };
-pub static CLOSE_ACROSS: Curve = Curve { unit: (552.0, 340.0), keys: &[(0.0, 552.0, Cubic(0.8714, 0.0, 0.7708, 0.7596)), (6.0, 375.333, Elastic(1.37, 0.47))], end: (60.0, 340.0) };
-pub static CLOSE_DOWN: Curve = Curve { unit: (424.5, 62.0), keys: &[(0.0, 424.5, Cubic(0.6187, 0.0, 0.6213, 0.8135)), (8.0, 122.417, Elastic(1.37, 0.81))], end: (60.0, 62.0) };
+pub static CLOSE_ACROSS: Curve = Curve { unit: (552.0, 340.0), keys: &[(0.0, 552.0, Cubic(0.8714, 0.0, 0.7708, 0.7596)), (6.0, 375.333, Elastic(1.37, 0.47))], end: (60.0, 340.0), even: false };
+pub static CLOSE_DOWN: Curve = Curve { unit: (424.5, 62.0), keys: &[(0.0, 424.5, Cubic(0.6187, 0.0, 0.6213, 0.8135)), (8.0, 122.417, Elastic(1.37, 0.81))], end: (60.0, 62.0), even: false };
 pub static CLOSE_PLACE: Curve = Curve {
     unit: PLACE,
     keys: &[(0.0, 458.0, Cubic(0.3787, 0.1442, 0.7375, 0.5365)), (8.0, 459.7352, Cubic(0.2126, 2.1767, 0.7276, 2.6768)), (22.0, 460.2238, Elastic(0.92, 0.74))],
     end: (80.0, 458.0),
+    even: false,
 };
 
 /// The same without a spring: straight there, and slower and slower at the end. The island stays where it is.
 const OUT: Ease = Cubic(0.0, 0.0, 0.0, 1.0);
-pub static PLAIN_OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0, 340.0, Cubic(0.719, 0.3155, 0.4635, 0.8047)), (8.0, 525.0, OUT)], end: (35.0, 552.0) };
-pub static PLAIN_OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.8139, 0.3069, 0.4891, 0.7575)), (11.0, 380.0, OUT)], end: (35.0, 424.5) };
-pub static PLAIN_CLOSE_ACROSS: Curve = Curve { unit: (552.0, 340.0), keys: &[(0.0, 552.0, Cubic(0.6599, 0.0957, 0.4916, 0.7598)), (7.0, 375.333, OUT)], end: (35.0, 340.0) };
-pub static PLAIN_CLOSE_DOWN: Curve = Curve { unit: (424.5, 62.0), keys: &[(0.0, 424.5, Cubic(0.70707, 0.084, 0.5017, 0.7324)), (10.0, 122.417, OUT)], end: (35.0, 62.0) };
+pub static PLAIN_OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0, 340.0, Cubic(0.719, 0.3155, 0.4635, 0.8047)), (8.0, 525.0, OUT)], end: (35.0, 552.0), even: true };
+pub static PLAIN_OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.8139, 0.3069, 0.4891, 0.7575)), (11.0, 380.0, OUT)], end: (35.0, 424.5), even: true };
+pub static PLAIN_CLOSE_ACROSS: Curve = Curve { unit: (552.0, 340.0), keys: &[(0.0, 552.0, Cubic(0.6599, 0.0957, 0.4916, 0.7598)), (7.0, 375.333, OUT)], end: (35.0, 340.0), even: true };
+pub static PLAIN_CLOSE_DOWN: Curve = Curve { unit: (424.5, 62.0), keys: &[(0.0, 424.5, Cubic(0.70707, 0.084, 0.5017, 0.7324)), (10.0, 122.417, OUT)], end: (35.0, 62.0), even: true };
 
 /// One thing takes the place of another, side by side.
-pub static SWITCH: Curve = Curve { unit: (359.5, 139.0), keys: &[(0.0, 359.5, Cubic(0.6446, 0.1768, 0.4948, 0.6728)), (12.0, 177.204, Cubic(0.0, 0.0, 0.2258, 1.0))], end: (30.0, 139.0) };
+pub static SWITCH: Curve = Curve { unit: (359.5, 139.0), keys: &[(0.0, 359.5, Cubic(0.6446, 0.1768, 0.4948, 0.6728)), (12.0, 177.204, Cubic(0.0, 0.0, 0.2258, 1.0))], end: (30.0, 139.0), even: false };
 
 /// An island comes over the edge of the screen, and goes back. It is `AWAY` from its place then.
 pub const AWAY: f32 = 76.5;
-pub static REVEAL: Curve = Curve { unit: (534.5, 458.0), keys: &[(0.0, 534.5, Cubic(0.1589, 0.9654, 0.5698, 1.0576)), (15.0, 454.234, Elastic(1.0, 0.83))], end: (80.0, 458.0) };
-pub static HIDE: Curve = Curve { unit: (458.0, 534.5), keys: &[(0.0, 458.0, Cubic(0.571, 0.0, 0.7405, 0.3246))], end: (12.0, 534.5) };
+pub static REVEAL: Curve = Curve { unit: (534.5, 458.0), keys: &[(0.0, 534.5, Cubic(0.1589, 0.9654, 0.5698, 1.0576)), (15.0, 454.234, Elastic(1.0, 0.83))], end: (80.0, 458.0), even: false };
+pub static HIDE: Curve = Curve { unit: (458.0, 534.5), keys: &[(0.0, 458.0, Cubic(0.571, 0.0, 0.7405, 0.3246))], end: (12.0, 534.5), even: false };

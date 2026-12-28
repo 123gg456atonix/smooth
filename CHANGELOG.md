@@ -18,6 +18,8 @@ those who use Smooth: what they will notice, in plain words.
 ### Fixed
 
 - With a hidden bar, Alt+Tab began with an old picture in its glass.
+- Glass that moves is drawn once for every frame of the monitor. Before, it could not keep up above 60 Hz.
+- Without springs, panels no longer hitch halfway while they open and close.
 
 ## 0.6.0-light.2
 
