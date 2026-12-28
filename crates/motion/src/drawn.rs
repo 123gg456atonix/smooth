@@ -73,8 +73,8 @@ impl Curve {
 /// The island of the drawing is 62 high. What it is moved by is a part of that, away from its edge.
 const PLACE: (f32, f32) = (458.0, 458.0 - 62.0);
 
-pub static OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0, 340.0, Cubic(0.0, 0.0, 0.5811, 0.7567)), (5.0, 481.593, Elastic(1.25, 0.8))], end: (60.0, 552.0) };
-pub static OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.0, 0.0, 0.6302, 0.7835)), (8.0, 360.0, Elastic(1.25, 0.8))], end: (60.0, 424.5) };
+pub static OPEN_ACROSS: Curve = Curve { unit: (340.0, 552.0), keys: &[(0.0, 340.0, Cubic(0.5887, 0.3996, 0.6189, 0.7924)), (6.0, 481.593, Elastic(1.25, 0.8))], end: (60.0, 552.0) };
+pub static OPEN_DOWN: Curve = Curve { unit: (62.0, 424.5), keys: &[(0.0, 62.0, Cubic(0.5887, 0.3996, 0.3736, 0.8058)), (9.0, 390.0, Elastic(1.25, 0.8))], end: (60.0, 424.5) };
 pub static OPEN_PLACE: Curve = Curve {
     unit: PLACE,
     keys: &[(0.0, 458.0, Cubic(0.7411, 0.0, 0.7434, 0.8728)), (15.0, 456.2058, Cubic(0.5925, -0.2254, 0.8528, 0.2516)), (29.0, 456.7807, Elastic(1.0, 0.78))],

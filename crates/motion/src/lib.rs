@@ -489,8 +489,8 @@ mod tests {
         let m = Motion::default();
         let (o, c) = (m.open(212.0, 362.5), m.close((-212.0, 340.0), (-362.5, 62.0)));
         let drawn = [
-            (340.0, 552.0, o.across, [461.4, 523.1, 554.6, 565.2, 564.5, 559.8]),
-            (62.0, 424.5, o.down, [230.9, 360.0, 409.5, 432.2, 437.1, 434.0]),
+            (340.0, 552.0, o.across, [437.9, 511.5, 549.8, 564.3, 565.1, 560.7]),
+            (62.0, 424.5, o.down, [226.6, 376.8, 411.6, 427.0, 431.2, 430.0]),
             (552.0, 340.0, c.across, [501.0, 351.9, 326.1, 326.6, 336.2, 342.3]),
             (424.5, 62.0, c.down, [338.9, 122.4, 72.7, 51.6, 48.2, 52.2]),
         ];
@@ -620,8 +620,8 @@ mod tests {
             let top = (0..200).max_by(|a, b| w[*a].total_cmp(&w[*b])).unwrap() * 4;
             assert!((25..=75).contains(&top), "{after}: turns after {top} ms");
             assert!(w[0] <= most(&w) && most(&w) < 520.0, "{after}: {}", most(&w));
-            // Against a stop at once.
-            assert!(w.windows(3).all(|s| ((s[2] - s[1]) - (s[1] - s[0])).abs() < v.abs() * 0.004 * 0.3), "{after}");
+            // Against a stop at once. The drawn way back picks up speed too, however slow it was before.
+            assert!(w.windows(3).all(|s| ((s[2] - s[1]) - (s[1] - s[0])).abs() < v.abs().max(2000.0) * 0.004 * 0.3), "{after}");
         }
     }
     #[test]
