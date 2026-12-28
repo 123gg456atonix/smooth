@@ -330,6 +330,8 @@ pub struct Home {
     /// That width, of the words alone.
     pub lyrics_width: f32,
     pub beside: Beside,
+    /// The player also stands at the top of the quick settings, while there is something to play.
+    pub in_quick: bool,
     /// Prefer Spotify when several media apps expose Windows SMTC sessions.
     pub prefer_spotify: bool,
     pub focus_minutes: i64,
@@ -521,6 +523,7 @@ impl Default for Home {
             steady_lyrics: true,
             beside: Beside::Wave,
             lyrics_width: 210.0,
+            in_quick: false,
             prefer_spotify: true,
             focus_minutes: 25,
         }

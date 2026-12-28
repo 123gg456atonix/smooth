@@ -15,6 +15,8 @@ The first version of Smooth Light. What is below this one is from the official S
 - **Notifications at the top of the screen**, in glass, with a countdown ring and stacking. By ChamathSadaru.
 - **Speeds in MB/s or Mbps**, for downloads and the network.
 - **Choose what stands beside the song**: the sound wave, the buttons, or the buttons with a progress bar.
+- **A music player in quick settings** (Win+A), with a button to switch between players. Off at first: *Home panel* → *Player in
+  quick settings*.
 - **Lyrics keep the pill at one width**, which you can set.
 
 ### Fixed

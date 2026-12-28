@@ -371,6 +371,7 @@ fn rows(l: &mut List, p: Page) {
                 "What the pill shows while music plays",
                 picks!(cfg.home.beside, home.beside; "Sound" => Beside::Wave, "Buttons" => Beside::Buttons, "Buttons + bar" => Beside::Playback),
             );
+            l.toggle("Player in quick settings", "The song and its buttons at the top of Win+A, while there is something to play", cfg.home.in_quick, |c| c.home.in_quick ^= true);
             l.toggle("Lyrics", "Synced words from LRCLIB; sends the song title and artist", cfg.home.lyrics, |c| c.home.lyrics ^= true);
             if cfg.home.lyrics {
                 l.toggle("Keep the pill one width", "It does not grow and shrink with every line of the lyrics", cfg.home.steady_lyrics, |c| c.home.steady_lyrics ^= true);

@@ -8,7 +8,8 @@
 > with it to those projects. It has been tested on one computer. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
 **Only in this edition:** live glass at a fraction of the cost, Steam downloads on the bar, notifications at the top of the screen, speeds
-in MB/s or Mbps, a choice of what stands beside the song, and lyrics that keep the pill at one width. [RELEASE_NOTES.md](RELEASE_NOTES.md)
+in MB/s or Mbps, a choice of what stands beside the song, a music player in quick settings, and lyrics that keep the
+pill at one width. [RELEASE_NOTES.md](RELEASE_NOTES.md)
 has the details and the measurements.
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
