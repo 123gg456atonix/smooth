@@ -285,6 +285,14 @@ fn rows(l: &mut List, p: Page) {
                     l.ui.slider(r, cfg.look.shadow_opacity, None, "Shadow opacity", Slide::ShadowOpacity);
                 }
             }
+            if let Some(q) = l.row("Darken when maximized", "Darkens the empty space along the bar when an app is maximized", 250.0) {
+                let op = cfg.bar.maximized_shade.clamp(0.0, 1.0);
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                l.ui.slider(slider, op, None, "Darken when maximized", Slide::MaximizedShade);
+                let label = if op <= 0.005 { "Off".to_string() } else { format!("{}%", (op * 100.0).round() as u32) };
+                let color = l.ui.c.text;
+                l.ui.right(&label, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
             accent(l);
             if cfg.look.logo.is_empty() {
                 l.button("Logo", "Replace the Smooth logo with your own image", "Choose…", Act::ChooseLogo);
@@ -327,14 +335,6 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
-            }
-            if let Some(q) = l.row("Darken when maximized", "Darkens the empty space along the bar when an app is maximized", 250.0) {
-                let op = cfg.bar.maximized_shade.clamp(0.0, 1.0);
-                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
-                l.ui.slider(slider, op, None, "Darken when maximized", Slide::MaximizedShade);
-                let label = if op <= 0.005 { "Off".to_string() } else { format!("{}%", (op * 100.0).round() as u32) };
-                let color = l.ui.c.text;
-                l.ui.right(&label, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));

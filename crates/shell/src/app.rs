@@ -1835,7 +1835,9 @@ impl App {
             let top_covered = !desk_here && top.is_some_and(|h| !wins::desktop_above(h) && wins::fullscreen(h) == Some(s.m.id));
             if front_covered || top_covered {
                 covered.push(s.m.id);
-            } else if !desk_here && self.st.wins.iter().any(|w| w.monitor == s.m.id && !w.minimized && !wins::desktop_above(w.hwnd) && wins::maximized(w.hwnd, s.m.id)) {
+            } else if self.st.wins.iter().any(|w| w.monitor == s.m.id && !w.minimized && !wins::desktop_above(w.hwnd) && wins::maximized(w.hwnd, s.m.id)) {
+                // Rely on actual Z-order (`desktop_above`) instead of `desk_here`, so clicking the empty
+                // taskbar space (which focuses Explorer's Shell_TrayWnd) doesn't fade the backdrop back.
                 maximized.push(s.m.id);
             }
         }

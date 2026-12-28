@@ -1000,19 +1000,19 @@ impl Overlay {
         if (self.shade_opacity - to).abs() < 0.001 && !instant {
             return;
         }
-        let from = self.shade_opacity;
         self.shade_opacity = to;
         if to > 0.001 {
             let _ = self.shade.SetIsVisible(true);
         }
-        let dur = if instant || motion.reduced { Duration::ZERO } else { motion.popover().min(Duration::from_millis(180)) };
+        let dur = if instant || motion.reduced { Duration::ZERO } else { Duration::from_millis(200) };
         if dur.is_zero() {
             let _ = self.shade.SetOpacity(to);
             if to <= 0.001 {
                 let _ = self.shade.SetIsVisible(false);
             }
         } else {
-            let _ = smooth_compose::glass::fade(&self.shade, Some(from), to, dur, Duration::ZERO);
+            // Animate from current live opacity (`None`) so rapid toggles stay smooth without snapping.
+            let _ = smooth_compose::glass::fade(&self.shade, None, to, dur, Duration::ZERO);
         }
     }
     /// The pointer touches the edge where the bar is hidden: answer at once.
