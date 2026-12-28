@@ -35,6 +35,8 @@ pub enum Grab {
     },
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
+    /// Dragging inside the HSV accent colour wheel.
+    AccentWheel(Rect),
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
@@ -166,6 +168,10 @@ impl App {
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
                 self.slide(&s, r, thick, x);
+            }
+            Grab::AccentWheel(r) => {
+                let r = *r;
+                self.pick_accent_wheel(r, x, y);
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
@@ -387,6 +393,10 @@ impl App {
                 self.slide(s, r, thick, x);
                 Grab::Slide(s.clone(), r, thick)
             }
+            (Act::AccentWheel, Button::Left) => {
+                self.pick_accent_wheel(r, x, y);
+                Grab::AccentWheel(r)
+            }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
@@ -478,6 +488,7 @@ impl App {
                 self.feel(n, slot, place, None);
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::AccentWheel(..) => {}
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Island(..) => {
                 self.shown.held = None;
@@ -502,6 +513,7 @@ impl App {
                 }
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::AccentWheel(..) => {}
             Grab::App(id, win) => {
                 if let Some(n) = self.index(win) {
                     self.drop_app(n, &id);
@@ -565,9 +577,27 @@ impl App {
             Slide::GlassLightIntensity => self.set(|c| c.look.glass_light_intensity = (v * 100.0).round()),
             Slide::GlassSplay => self.set(|c| c.look.glass_splay = (v * 100.0).round()),
             Slide::GlassBorder => self.set(|c| c.look.glass_border = (v * 100.0).round()),
+            Slide::AccentValue => {
+                let base = smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
+                let (h, s, _) = base.hsv();
+                let val = 0.25 + 0.75 * v;
+                let hex = smooth_core::color::Color::from_hsv(h, s, val).hex();
+                self.set(|c| c.look.accent = hex);
+            }
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
+    fn pick_accent_wheel(&mut self, r: Rect, x: f32, y: f32) {
+        let radius = (r.w.min(r.h) / 2.0).max(1.0);
+        let dx = x - r.cx();
+        let dy = y - r.cy();
+        let dist = (dx.hypot(dy) / radius).clamp(0.0, 1.0);
+        let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+        let cur_v = smooth_core::color::Color::parse(&self.st.cfg.look.accent).map_or(0.95, |c| c.hsv().2.max(0.25));
+        let hex = smooth_core::color::Color::from_hsv(hue, dist, cur_v).hex();
+        self.set(|c| c.look.accent = hex);
+    }
+
     fn slide_end(&mut self, s: &Slide) {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {

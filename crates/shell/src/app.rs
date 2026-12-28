@@ -247,6 +247,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Last Explorer `Taskband` pin snapshot, used to sync live Explorer "Pin to taskbar" changes.
+    explorer_pins: Option<Vec<String>>,
     quit: bool,
 }
 
@@ -348,6 +350,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            explorer_pins: None,
             quit: false,
         };
         a.tidy();
@@ -365,6 +368,7 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        os::apps::watch_pins(a.link.post(Msg::Pins));
         os::wallpaper_engine::watch(a.link.post(|()| Msg::WallpaperChanged));
         let _ = a.to.media.send(media::Cmd::PreferSpotify(a.st.cfg.home.prefer_spotify));
         a.refresh_apps();
@@ -1221,9 +1225,43 @@ impl App {
                 self.say(&tr("{} is uninstalled").replace("{}", &name), "");
             }
             Msg::Pins(v) => {
+                let raw_new: Vec<String> = v.iter().map(|p| p.id.clone()).collect();
+                let prev_explorer = self.explorer_pins.replace(raw_new);
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
                 st.shortcuts = v;
                 self.mend_pins();
+                // Sync newly added/removed Explorer right-click "Pin to taskbar" changes into custom pins.
+                if let (Some(prev), Some(mut cur)) = (prev_explorer, self.st.cfg.bar.pins.clone()) {
+                    let apps: Vec<(&str, &str)> = self.st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+                    let mend_one = |id: &str| smooth_core::tasks::mend(&[id.to_string()], &self.st.shortcuts, &apps).into_iter().next().unwrap_or_else(|| id.to_string());
+                    let prev_mended: Vec<String> = smooth_core::tasks::mend(&prev, &self.st.shortcuts, &apps);
+                    let now_mended: Vec<String> = self.st.taskbar_pins.clone();
+                    let mut changed = false;
+                    let mut last_added = String::new();
+                    for id in &now_mended {
+                        if !prev_mended.contains(id) && !cur.contains(id) {
+                            let m = mend_one(id);
+                            if !cur.contains(&m) {
+                                last_added = self.st.app_name(&m);
+                                cur.push(m);
+                                changed = true;
+                            }
+                        }
+                    }
+                    for id in &prev_mended {
+                        if !now_mended.contains(id) {
+                            let before = cur.len();
+                            cur.retain(|x| x != id);
+                            changed |= cur.len() != before;
+                        }
+                    }
+                    if changed {
+                        self.set(|c| c.bar.pins = Some(cur));
+                        if !last_added.is_empty() {
+                            self.say(tr("Pin to the bar"), &last_added);
+                        }
+                    }
+                }
                 self.windows();
             }
             Msg::Name(exe, name) => {

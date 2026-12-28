@@ -589,37 +589,129 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+fn hue_wheel_bitmap(size: u32) -> std::rc::Rc<smooth_compose::Bitmap> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<u32, std::rc::Rc<smooth_compose::Bitmap>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    CACHE.with(|cache| {
+        if let Some(b) = cache.borrow().get(&size) {
+            return b.clone();
+        }
+        let s = size as usize;
+        let mut bgra = vec![0u8; s * s * 4];
+        let half = (size as f32) / 2.0;
+        let radius = half - 1.0;
+        for y in 0..s {
+            for x in 0..s {
+                let dx = x as f32 + 0.5 - half;
+                let dy = y as f32 + 0.5 - half;
+                let dist = dx.hypot(dy);
+                if dist <= radius + 1.0 {
+                    let aa = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                    let sat = (dist / radius).clamp(0.0, 1.0);
+                    let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                    let col = smooth_core::color::Color::from_hsv(hue, sat, 1.0);
+                    let i = (y * s + x) * 4;
+                    // Premultiplied BGRA.
+                    bgra[i] = (col.b * aa * 255.0).round() as u8;
+                    bgra[i + 1] = (col.g * aa * 255.0).round() as u8;
+                    bgra[i + 2] = (col.r * aa * 255.0).round() as u8;
+                    bgra[i + 3] = (aa * 255.0).round() as u8;
+                }
+            }
+        }
+        let bmp = smooth_compose::Bitmap::new(size, size, bgra);
+        cache.borrow_mut().insert(size, bmp.clone());
+        bmp
+    })
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
-    let c = l.ui.c;
-    let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
-    let mut x = q.right();
-    for hex in choices.iter().rev() {
-        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
-        x -= 31.0;
-        let letter = match *hex {
-            "" => "A",
-            "windows" => "W",
-            _ => "",
-        };
-        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
-        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        if !letter.is_empty() {
-            l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));
+    let is_custom = !cur.is_empty() && cur != "windows";
+    let custom_col = smooth_core::color::Color::parse(&cur).unwrap_or(st.accent);
+    let wheel_open = st.accent_open;
+
+    if let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 132.0) {
+        let c = l.ui.c;
+        let mut x = q.right();
+
+        // 1. Custom colour wheel toggle button (rainbow wheel ring + live swatch center).
+        let wr = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 34.0;
+        let mini = hue_wheel_bitmap(64);
+        l.ui.p.image(&mini, wr.center(22.0, 22.0), 11.0, 1.0);
+        if is_custom {
+            l.ui.p.circle(wr.cx(), wr.cy(), 5.5, custom_col);
+            l.ui.p.ring(wr.cx(), wr.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        } else if wheel_open {
+            l.ui.p.ring(wr.cx(), wr.cy(), 12.6, 1.8, 1.0, c.accent, c.accent);
         }
-        if *hex == cur {
-            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        l.ui.spot(wr, "Custom colour wheel", 13.0, Act::ToggleAccentWheel).role = Role::Radio(is_custom);
+
+        // 2. Windows system accent (`W`).
+        let win_r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 34.0;
+        let win_col = st.look.accent.map(|v| smooth_core::color::readable(smooth_core::color::rgb(v))).unwrap_or(st.accent);
+        l.ui.p.circle(win_r.cx(), win_r.cy(), 10.0, win_col);
+        l.ui.center("W", win_r, 11.0, 600, smooth_core::color::rgb(0x101014));
+        if cur == "windows" {
+            l.ui.p.ring(win_r.cx(), win_r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
-        let v = hex.to_string();
-        let name = match *hex {
-            "" => tr("Automatic"),
-            "windows" => tr("As in Windows"),
-            _ => hex,
-        };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+        l.ui.spot(win_r, tr("As in Windows"), 13.0, Act::Set(Rc::new(|c| c.look.accent = "windows".into()))).role = Role::Radio(cur == "windows");
+
+        // 3. Automatic wallpaper accent (`A`).
+        let auto_r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        l.ui.p.circle(auto_r.cx(), auto_r.cy(), 10.0, st.accent);
+        l.ui.center("A", auto_r, 11.0, 600, smooth_core::color::rgb(0x101014));
+        if cur.is_empty() {
+            l.ui.p.ring(auto_r.cx(), auto_r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        }
+        l.ui.spot(auto_r, tr("Automatic"), 13.0, Act::Set(Rc::new(|c| c.look.accent.clear()))).role = Role::Radio(cur.is_empty());
+    }
+
+    // Inline expandable HSV colour wheel + brightness slider + live hex readout.
+    if wheel_open {
+        let mut r = l.a.cut_top(168.0);
+        l.a.cut_top(6.0);
+        if !l.dry {
+            let c = l.ui.c;
+            l.ui.p.fill(r, 14.0, c.card);
+            r = r.inset(16.0, 14.0);
+            let wheel_sz = r.h.min(140.0);
+            let wheel = r.cut_left(wheel_sz).center(wheel_sz, wheel_sz);
+            let bmp = hue_wheel_bitmap(224);
+            l.ui.p.image(&bmp, wheel, wheel_sz / 2.0, 1.0);
+
+            // Show current hue/sat marker dot.
+            let active = if is_custom { custom_col } else { st.accent };
+            let (h, s, v) = active.hsv();
+            let rad = wheel_sz / 2.0 - 1.0;
+            let ang = h.to_radians();
+            let mx = wheel.cx() + ang.cos() * s * rad;
+            let my = wheel.cy() + ang.sin() * s * rad;
+            l.ui.p.circle(mx, my, 8.5, smooth_core::color::Color::BLACK.alpha(0.35));
+            l.ui.p.circle(mx, my, 7.0, active);
+            l.ui.p.ring(mx, my, 7.0, 2.0, 1.0, smooth_core::color::Color::WHITE, smooth_core::color::Color::WHITE);
+            l.ui.spot(wheel, "Colour wheel", wheel_sz / 2.0, Act::AccentWheel).glow = None;
+
+            r.cut_left(20.0);
+            // Right column: swatch + hex label + brightness slider.
+            let mut top = r.cut_top(38.0);
+            let sw = top.cut_left(36.0).center(34.0, 34.0);
+            l.ui.p.circle(sw.cx(), sw.cy(), 17.0, active);
+            l.ui.p.ring(sw.cx(), sw.cy(), 17.0, 1.2, 1.0, c.line, c.line);
+            top.cut_left(12.0);
+            l.ui.text(&active.hex().to_uppercase(), rect(top.x, top.y + 1.0, top.w, 20.0), 14.0, 600, c.text);
+            l.ui.text(if is_custom { "Custom accent" } else { "Click wheel to customize" }, rect(top.x, top.y + 20.0, top.w, 16.0), 11.5, 400, c.dim);
+
+            r.cut_top(18.0);
+            l.ui.text("Brightness", r.cut_top(20.0), 12.0, 600, c.dim);
+            r.cut_top(4.0);
+            let norm_v = ((v - 0.25) / 0.75).clamp(0.0, 1.0);
+            l.ui.slider(r.cut_top(30.0), norm_v, None, "Brightness", Slide::AccentValue);
+        }
     }
 }
 

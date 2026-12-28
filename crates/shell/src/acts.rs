@@ -499,6 +499,11 @@ impl App {
                 self.st.glass_open = !self.st.glass_open;
                 self.dirty |= topic::VIEW;
             }
+            Act::ToggleAccentWheel => {
+                self.st.accent_open = !self.st.accent_open;
+                self.dirty |= topic::VIEW;
+            }
+            Act::AccentWheel => {}
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();

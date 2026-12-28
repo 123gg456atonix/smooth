@@ -586,6 +586,27 @@ pub fn watch(post: Post<()>) {
     });
 }
 
+/// Reports whenever Explorer pins or unpins apps on the Windows taskbar.
+pub fn watch_pins(post: Post<Vec<Shortcut>>) {
+    crate::util::thread("pins-watch", move || {
+        let mut sources = vec![];
+        sources.extend(Source::reg(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"));
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            let dir = PathBuf::from(roaming).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+            if dir.is_dir() {
+                sources.extend(Source::dir(&dir, true));
+            }
+        }
+        wait_loop(
+            sources,
+            None,
+            std::sync::Arc::new(move |()| {
+                post(taskbar_pins());
+            }),
+        );
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

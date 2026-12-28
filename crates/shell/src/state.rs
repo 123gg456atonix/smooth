@@ -154,6 +154,7 @@ pub enum Slide {
     GlassLightIntensity,
     GlassSplay,
     GlassBorder,
+    AccentValue,
     IconSize,
 }
 
@@ -268,6 +269,10 @@ pub enum Act {
     EnableLiquidGlass,
     /// Expands or collapses the Liquid Glass tuning sliders in Settings.
     ToggleGlassOptions,
+    /// Expands or collapses the inline Accent colour wheel in Settings.
+    ToggleAccentWheel,
+    /// Pressed on the inline Accent HSV colour wheel.
+    AccentWheel,
     Quit,
     RestartExplorer,
 }
@@ -485,6 +490,7 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub glass_open: bool,
+    pub accent_open: bool,
     /// Temporarily force Blur material (without changing saved settings) during fullscreen/games.
     pub force_blur: bool,
 }
@@ -580,6 +586,7 @@ impl State {
             claude_ready: false,
             autostart: false,
             glass_open: false,
+            accent_open: false,
             force_blur: false,
         }
     }

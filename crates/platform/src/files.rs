@@ -21,10 +21,44 @@ pub struct Hit {
 }
 
 /// Noise paths that clutter results or duplicate installed apps.
-const OF_NO_USE: [&str; 4] = [r"\appdata\", r"\start menu\", r"\$recycle.bin\", r"\desktop.ini"];
+/// Top-level `AppData\Roaming` folders (like `.minecraft`, `Code`, `discord`) ARE kept!
+const OF_NO_USE: [&str; 8] = [
+    r"\appdata\local\temp\",
+    r"\appdata\local\packages\",
+    r"\appdata\local\microsoft\windows\",
+    r"\appdata\local\programs\",
+    r"\appdata\roaming\microsoft\windows\",
+    r"\start menu\",
+    r"\$recycle.bin\",
+    r"\desktop.ini",
+];
 
-/// Directories skipped during the bounded unindexed fallback scan.
-const SKIP_DIRS: [&str; 13] = ["appdata", "node_modules", ".git", "target", ".cargo", ".rustup", ".venv", "venv", "__pycache__", ".cache", "dist", "build", "winsxs"];
+/// Directories skipped during the bounded unindexed fallback scan (pure caches/build/temp junk).
+/// Dot-folders like `.minecraft`, `.feather`, `.vscode`, `.config` are intentionally ALLOWED.
+const SKIP_DIRS: [&str; 22] = [
+    "node_modules",
+    ".git",
+    "target",
+    ".cargo",
+    ".rustup",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".cache",
+    "dist",
+    "build",
+    "winsxs",
+    "temp",
+    "cache",
+    "code cache",
+    "gpucache",
+    "crashdumps",
+    "blob_storage",
+    "dawncache",
+    "shadercache",
+    "logs",
+    "local",
+];
 
 const FALLBACK_MAX_DEPTH: usize = 4;
 const FALLBACK_MAX_ENTRIES: usize = 16_000;
@@ -164,10 +198,10 @@ pub fn scan_fallback(query: &str, max: usize, seen: &HashSet<String>, cancel: &d
     let mut visited = 0usize;
     let mut local_seen = HashSet::new();
     let mut found: Vec<(i32, Hit)> = Vec::new();
-    let mut queue: VecDeque<(PathBuf, usize)> = roots.iter().cloned().map(|p| (p, 0)).collect();
+    let mut queue: VecDeque<(PathBuf, usize, usize)> = roots.iter().map(|p| (p.clone(), 0, if is_roaming_root(p) { 1 } else { FALLBACK_MAX_DEPTH })).collect();
     let mut folded = Vec::with_capacity(64);
 
-    while let Some((dir, depth)) = queue.pop_front() {
+    while let Some((dir, depth, max_d)) = queue.pop_front() {
         if cancel() || visited >= FALLBACK_MAX_ENTRIES || Instant::now() >= deadline {
             break;
         }
@@ -189,15 +223,10 @@ pub fn scan_fallback(query: &str, max: usize, seen: &HashSet<String>, cancel: &d
                 continue;
             }
 
-            // Fast zero-allocation pre-check: check folded chars contain query words (or queue subdir).
+            // Fast zero-allocation pre-check: check folded chars contain query words (or short fuzzy word).
             let mut matched_score = None;
-            if quick_match(&name, &raw_words, &mut folded) {
+            if quick_match(&name, &raw_words, &mut folded) || (raw_words.len() == 1 && raw_words[0].len() >= 2 && name.len() <= 64) {
                 matched_score = smooth_core::search::score(query, &name);
-            } else if raw_words.len() == 1 && raw_words[0].len() >= 2 {
-                // Allow initials / fuzzy matches via score() only for short plausible names.
-                if name.len() <= 64 {
-                    matched_score = smooth_core::search::score(query, &name);
-                }
             }
 
             if let Some(s) = matched_score {
@@ -209,11 +238,11 @@ pub fn scan_fallback(query: &str, max: usize, seen: &HashSet<String>, cancel: &d
                         found.push((s, Hit { name: name.into_owned(), path: path_str, folder: is_dir, content: false }));
                     }
                 }
-                if is_dir && depth < FALLBACK_MAX_DEPTH && !ft.is_symlink() {
-                    queue.push_back((path, depth + 1));
+                if is_dir && depth < max_d && !ft.is_symlink() {
+                    queue.push_back((path, depth + 1, max_d));
                 }
-            } else if is_dir && depth < FALLBACK_MAX_DEPTH && !ft.is_symlink() {
-                queue.push_back((entry.path(), depth + 1));
+            } else if is_dir && depth < max_d && !ft.is_symlink() {
+                queue.push_back((entry.path(), depth + 1, max_d));
             }
         }
     }
@@ -300,16 +329,20 @@ fn is_noisy_path(path: &str) -> bool {
 }
 
 fn fallback_roots() -> &'static [PathBuf] {
-    static ROOTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
-    ROOTS.get_or_init(|| {
+    static PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    PATHS.get_or_init(|| {
+        let mut roots = Vec::new();
+        // Prioritize AppData\Roaming first (depth-capped separately) so `.minecraft`, `discord`, `Code`, etc. are always found immediately.
+        if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_dir()) {
+            roots.push(roaming);
+        }
         let Some(home) = std::env::var("USERPROFILE").ok().filter(|h| !h.is_empty()) else {
-            return vec![];
+            return roots;
         };
         let home = PathBuf::from(home);
-        let mut roots = Vec::new();
         for sub in ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "OneDrive"] {
             let p = home.join(sub);
-            if p.is_dir() {
+            if p.is_dir() && !roots.contains(&p) {
                 roots.push(p);
             }
         }
@@ -318,13 +351,17 @@ fn fallback_roots() -> &'static [PathBuf] {
                 let p = e.path();
                 let name = e.file_name();
                 let s = name.to_string_lossy();
-                if p.is_dir() && !is_skipped_name(&s) && !roots.contains(&p) && !s.starts_with('.') {
+                if p.is_dir() && !s.eq_ignore_ascii_case("appdata") && !is_skipped_name(&s) && !roots.contains(&p) {
                     roots.push(p);
                 }
             }
         }
         roots
     })
+}
+
+fn is_roaming_root(p: &Path) -> bool {
+    std::env::var_os("APPDATA").is_some_and(|r| p == Path::new(&r))
 }
 
 // -----------------------------------------------------------------------------
@@ -526,7 +563,10 @@ mod tests {
 
     #[test]
     fn noise_and_skip_filters_work() {
-        assert!(is_noisy_path(r"C:\Users\me\AppData\Local\foo.txt"));
+        assert!(is_noisy_path(r"C:\Users\me\AppData\Local\Temp\foo.txt"));
+        assert!(is_noisy_path(r"C:\Users\me\AppData\Local\Packages\x\foo.txt"));
+        assert!(!is_noisy_path(r"C:\Users\me\AppData\Roaming\.minecraft"));
+        assert!(!is_noisy_path(r"C:\Users\me\AppData\Roaming\.minecraft\mods"));
         assert!(is_noisy_path(r"C:\ProgramData\Microsoft\Windows\Start Menu\foo.lnk"));
         assert!(is_noisy_path(r"C:\$Recycle.Bin\S-1-5\item"));
         assert!(is_noisy_path(r"C:\Users\me\Desktop\desktop.ini"));
@@ -536,6 +576,7 @@ mod tests {
         assert!(is_skipped_name(".git"));
         assert!(is_skipped_name("target"));
         assert!(!is_skipped_name("documents"));
+        assert!(!is_skipped_name(".minecraft"));
     }
 
     #[test]
@@ -566,9 +607,9 @@ mod tests {
         let warm_avg = t1.elapsed() / 5;
 
         let t2 = Instant::now();
-        let fb = scan_fallback("smooth", 8, &HashSet::new(), &|| false);
+        let fb = scan_fallback(".minecraft", 8, &HashSet::new(), &|| false);
         let fb_time = t2.elapsed();
 
-        eprintln!("cold={cold:?}, warm_avg={warm_avg:?}, fallback={} hits in {fb_time:?}", fb.len());
+        eprintln!("cold={cold:?}, warm_avg={warm_avg:?}, fallback(.minecraft)={fb:?} in {fb_time:?}");
     }
 }
