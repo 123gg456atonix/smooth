@@ -1065,8 +1065,12 @@ pub struct Alerts {
     pub opencode: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
-    /// So do files that were downloaded.
+    /// So do files that were downloaded, and follow active Steam downloads.
     pub downloads: bool,
+    /// Follow active Chromium-based browser downloads without an extension.
+    pub chromium_downloads: bool,
+    /// Follow active Firefox-based browser downloads without an extension.
+    pub firefox_downloads: bool,
     pub muted: Vec<String>,
     /// Apps whose flashing means nothing. Their notifications still count.
     pub no_flash: Vec<String>,
@@ -1351,6 +1355,8 @@ impl Default for Alerts {
             opencode: Agents::Off,
             shots: true,
             downloads: false,
+            chromium_downloads: false,
+            firefox_downloads: false,
             muted: vec![],
             no_flash: vec![],
         }

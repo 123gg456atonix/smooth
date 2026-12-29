@@ -63,6 +63,7 @@ pub enum Tick {
     Clock,
     Stats,
     PeripheralBatteries,
+    Downloads,
     /// Something the pill shows has run out.
     Pill,
     /// The pause was more than the gap between two songs.
@@ -409,6 +410,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Recent file paths already toasted by `download_track` to avoid duplicate finished toasts.
+    pub tracked_toasted: Vec<(String, Instant)>,
     quit: bool,
 }
 
@@ -570,6 +573,7 @@ impl App {
             devices: Devices { watched: false, fresh: false, next: Instant::now() },
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            tracked_toasted: vec![],
             quit: false,
         };
         a.tidy();
@@ -591,6 +595,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         if a.st.cfg.alerts.downloads {
             os::downloads::watch(a.link.post(Msg::Downloaded));
+            a.after(Tick::Downloads, 1000);
         }
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         let link = a.link.clone();
@@ -915,6 +920,10 @@ impl App {
             Tick::PeripheralBatteries => {
                 let _ = self.to.peripheral_batteries.send(());
                 self.after(Tick::PeripheralBatteries, 60_000);
+            }
+            Tick::Downloads => {
+                let c = &self.st.cfg.alerts;
+                jobs::download_track(&self.link, c.downloads, os::download_track::Browsers { chromium: c.chromium_downloads, firefox: c.firefox_downloads });
             }
             Tick::Minute => {
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
@@ -1781,6 +1790,57 @@ impl App {
                 if st.peripheral_batteries.as_ref() != Some(&devices) {
                     st.peripheral_batteries = Some(devices);
                     self.dirty |= topic::POWER;
+                }
+            }
+            Msg::Downloads(report) => {
+                let had = !st.downloads.is_empty();
+                if let Some(first) = report.active.first() {
+                    let key = (first.source, first.name.clone());
+                    if st.download_chart_key.as_ref() != Some(&key) {
+                        st.download_chart_key = Some(key);
+                        st.steam_speeds.clear();
+                        st.steam_disk_speeds.clear();
+                    }
+                    st.steam_speeds.push_back(first.speed.unwrap_or(0) as f32);
+                    st.steam_disk_speeds.push_back(first.disk_speed.unwrap_or(0) as f32);
+                    while st.steam_speeds.len() > 40 {
+                        st.steam_speeds.pop_front();
+                    }
+                    while st.steam_disk_speeds.len() > 40 {
+                        st.steam_disk_speeds.pop_front();
+                    }
+                } else {
+                    st.download_chart_key = None;
+                    st.steam_speeds.clear();
+                    st.steam_disk_speeds.clear();
+                }
+                let changed = st.downloads != report.active;
+                st.downloads = report.active;
+                if changed || had != !st.downloads.is_empty() {
+                    self.dirty |= topic::PILL | topic::LISTS;
+                }
+                for (d, failed) in report.notices {
+                    if let Some(p) = &d.path {
+                        self.tracked_toasted.push((p.to_lowercase(), Instant::now()));
+                    }
+                    let title = if failed {
+                        tr("{} download failed").replace("{}", d.source)
+                    } else {
+                        tr("{} download finished").replace("{}", d.source)
+                    };
+                    self.say(&title, &d.name);
+                    if let Some(t) = &mut self.st.toast {
+                        t.to = if let Some(p) = &d.path {
+                            if !failed { To::File(p.clone()) } else { To::Download { source: d.source, failed } }
+                        } else {
+                            To::Download { source: d.source, failed }
+                        };
+                    }
+                }
+                let now = Instant::now();
+                self.tracked_toasted.retain(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(15));
+                if self.st.cfg.alerts.downloads {
+                    self.after(Tick::Downloads, report.next_ms.max(1000));
                 }
             }
             Msg::Copied(c) => self.copied(c),
@@ -3665,8 +3725,16 @@ impl App {
         }
         if was.alerts.downloads != now.alerts.downloads {
             os::downloads::stop();
+            self.cancel(Tick::Downloads);
             if now.alerts.downloads {
                 os::downloads::watch(self.link.post(Msg::Downloaded));
+                self.after(Tick::Downloads, 500);
+            } else {
+                self.st.downloads.clear();
+                self.st.download_chart_key = None;
+                self.st.steam_speeds.clear();
+                self.st.steam_disk_speeds.clear();
+                self.dirty |= topic::PILL | topic::LISTS;
             }
         }
         if was.pill != now.pill {

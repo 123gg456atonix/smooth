@@ -72,6 +72,8 @@ pub enum Msg {
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
     MemoryCleaned(os::stats::CleanedMemory),
     PeripheralBatteries(Vec<smooth_core::battery::Peripheral>),
+    /// Follows active Steam, Chromium-based, and Firefox-based downloads without opening History.
+    Downloads(os::download_track::Report),
     Copied(Copied),
     /// Pictures dropped on the bar that were no files, and the text that came with them.
     Brought(Vec<Copied>, Option<String>),
@@ -292,6 +294,17 @@ pub fn reads(link: &Link) {
 pub fn words(link: &Link, path: String) {
     let link = link.clone();
     thread("words", move || link.send(Msg::Words(os::ocr::read(&path).map(|l| read_text(&l)).map_err(|e| e.message()))));
+}
+
+/// Follows active Steam, Chromium-based, and Firefox-based downloads without opening History.
+pub fn download_track(link: &Link, enabled: bool, browsers: os::download_track::Browsers) {
+    static MONITOR: Mutex<Option<os::download_track::Monitor>> = Mutex::new(None);
+    let link = link.clone();
+    thread("download-track", move || {
+        let mut guard = MONITOR.lock().unwrap_or_else(|e| e.into_inner());
+        let mon = guard.get_or_insert_with(os::download_track::Monitor::default);
+        link.send(Msg::Downloads(mon.poll(enabled, browsers)));
+    });
 }
 
 /// Runs both Free up RAM and Clear Standby RAM on a worker thread.

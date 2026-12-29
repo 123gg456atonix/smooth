@@ -131,6 +131,13 @@ impl App {
         if !self.st.cfg.alerts.downloads || self.quiet() || !self.st.cfg.alerts.in_pill {
             return;
         }
+        // Avoid duplicating a completion toast already fired by `download_track`.
+        let lower = d.path.to_lowercase();
+        let now = std::time::Instant::now();
+        self.tracked_toasted.retain(|(_, at)| now.saturating_duration_since(*at) < std::time::Duration::from_secs(15));
+        if self.tracked_toasted.iter().any(|(p, _)| p == &lower) {
+            return;
+        }
         // Only what is in the list can be dragged out of it.
         if self.st.cfg.feeds.clipboard {
             self.keep(StashKind::Files(vec![d.path.clone()]));

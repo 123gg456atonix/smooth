@@ -505,6 +505,24 @@ impl<'a> Painter<'a> {
         self.arc(x, y, radius, width, 0.0, value.clamp(0.0, 1.0), col);
     }
     /// A smooth line through `values` (0..=1, in the order one reads), optionally with a soft fill below.
+    /// Straight connected line segments (normalized `0..=1` values).
+    pub fn polyline(&self, a: Rect, values: &[f32], width: f32, col: Color) {
+        if values.len() < 2 {
+            return;
+        }
+        let step = a.w / (values.len() - 1) as f32;
+        let p = |i: usize| v2(a.x + i as f32 * step, a.bottom() - values[i].clamp(0.0, 1.0) * a.h);
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(p(0), D2D1_FIGURE_BEGIN_HOLLOW);
+            for i in 1..values.len() {
+                s.AddLine(p(i));
+            }
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
     pub fn chart(&self, a: Rect, values: &[f32], width: f32, col: Color, fill: bool) {
         if values.len() < 2 {
             return;

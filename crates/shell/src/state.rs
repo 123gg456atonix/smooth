@@ -162,6 +162,8 @@ pub enum Tab {
     Notes,
     /// The words of the song.
     Lyrics,
+    /// Active Steam and browser downloads.
+    Downloads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -408,6 +410,9 @@ pub enum Act {
     /// As administrator?
     Terminal(bool),
     Url(String),
+    SteamHold(bool),
+    /// Steam downloads, in the window it has open if there is one.
+    Steam,
     Reveal(String),
     /// Take a file off the list of those opened last. The file itself stays.
     Unlist(String),
@@ -521,6 +526,11 @@ pub enum To {
     Thread(String),
     /// A file that was downloaded.
     File(String),
+    /// An active Steam or browser download notification.
+    Download {
+        source: &'static str,
+        failed: bool,
+    },
     Update,
     /// A timer that is over; whether it was one to focus.
     Timer(bool),
@@ -612,6 +622,7 @@ pub enum Pill {
     Shot,
     Code,
     Timer,
+    Download,
     Media,
     /// When it starts, and its title.
     Next(i64, String),
@@ -733,6 +744,13 @@ pub struct State {
     /// True while a background RAM + standby cleanup pass is running.
     pub cleaning_memory: bool,
     pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
+    pub downloads: Vec<os::download_track::Download>,
+    /// Tracks which download source/name the chart history belongs to.
+    pub download_chart_key: Option<(&'static str, String)>,
+    /// Download speed history in bytes/sec.
+    pub steam_speeds: VecDeque<f32>,
+    /// Disk write speed history in bytes/sec, aligned with `steam_speeds`.
+    pub steam_disk_speeds: VecDeque<f32>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -960,6 +978,10 @@ impl State {
             net_apps: vec![],
             cleaning_memory: false,
             peripheral_batteries: None,
+            downloads: vec![],
+            download_chart_key: None,
+            steam_speeds: VecDeque::new(),
+            steam_disk_speeds: VecDeque::new(),
             notes: vec![],
             notes_denied: false,
             unfolded: None,
@@ -1453,6 +1475,8 @@ impl State {
     pub fn pill_rest(&self) -> Pill {
         if self.timer.is_some() {
             Pill::Timer
+        } else if !self.downloads.is_empty() && self.cfg.alerts.downloads {
+            Pill::Download
         } else if self.music().is_some_and(|t| t.playing || self.keys.is_some_and(|k| k.hold)) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {

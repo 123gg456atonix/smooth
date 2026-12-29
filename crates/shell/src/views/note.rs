@@ -22,6 +22,8 @@ pub fn whole(t: &Toast) -> (String, Act) {
         To::Thread(id) => Act::Agent(id.clone()),
         To::File(p) if smooth_core::downloads::starts_something(p) => Act::Reveal(p.clone()),
         To::File(p) => Act::Url(p.clone()),
+        To::Download { source: "Steam", .. } => Act::Steam,
+        To::Download { .. } => Act::Toggle(What::Home),
         To::Update => Act::Open(What::Update),
     };
     (pair(t.note.whole_sender(), format!("{}. {}", t.note.title, t.note.body)), act)

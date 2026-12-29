@@ -264,6 +264,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
             },
             Pill::Hint => (st.hint.as_ref().map(|h| format!("{} {}", h.what, h.how).trim().into())?, Act::Toggle(What::Home)),
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
+            Pill::Download => {
+                let d = st.downloads.first()?;
+                let (title, detail, value) = download_labels(d);
+                (format!("{} · {title} · {value} · {detail}", tr("Download")), Act::Toggle(What::Home))
+            }
             Pill::Code => (pair(tr("Copy"), &st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(if st.cfg.pill.player { What::Player } else { What::Home })),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -1299,9 +1304,75 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     says(f, st, ctx, now, wide);
 }
 /// What comes up only for a moment stays as `wide` as what was there, as far as it can, so that the neighbours keep their places.
+/// Formats bytes/sec as Mbps/Kbps/bps (bits per second, matching ISP/Steam conventions).
+pub fn mbps(bytes_per_sec: f64) -> String {
+    let bits = bytes_per_sec.max(0.0) * 8.0;
+    if bits >= 1_000_000.0 {
+        format!("{:.1} Mbps", bits / 1_000_000.0)
+    } else if bits >= 1_000.0 {
+        format!("{:.0} Kbps", bits / 1_000.0)
+    } else {
+        format!("{:.0} bps", bits)
+    }
+}
+fn download_eta(d: &smooth_platform::download_track::Download) -> String {
+    d.eta.map_or_else(|| "--:--".into(), |s| format!("≈ {}", countdown(s)))
+}
+pub(super) fn download_labels(d: &smooth_platform::download_track::Download) -> (&str, String, String) {
+    let title = if d.name.is_empty() { d.source } else { &d.name };
+    let detail = format!("{}  ·  {}", d.source, download_eta(d));
+    let value = d.percent.map_or_else(|| "…".into(), |n| format!("{}%", n.round() as u32));
+    (title, detail, value)
+}
+pub(super) fn launcher_action(st: &State, source: &str) -> Act {
+    if source == "Steam" {
+        return Act::Steam;
+    }
+    st.wins.iter().find(|w| smooth_platform::download_track::launcher(&w.exe) == Some(source)).map_or(Act::Toggle(What::Home), |w| Act::Window(w.hwnd))
+}
+fn download_icon(ui: &Ui, source: &str, r: Rect, col: Color) {
+    let st = ui.st;
+    let key = st.wins.iter().map(|w| w.exe.as_str()).chain(st.apps.iter().map(|a| a.target.as_str())).find(|p| smooth_platform::download_track::launcher(p) == Some(source));
+    if let Some(image) = key.and_then(|k| st.icon(k)) {
+        ui.p.image(&image, r, 4.0, 1.0);
+    } else {
+        ui.p.icon(g::DOWNLOAD, r, 13.0, col);
+    }
+}
+
 fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
     let c = f.c;
     match what {
+        Pill::Download => {
+            let Some(d) = st.downloads.first() else { return };
+            let (title, detail, value) = download_labels(d);
+            let frac = d.percent.map_or(0.0, |n| (n / 100.0).clamp(0.0, 1.0) as f32);
+            f.gap(10.0);
+            f.add(30.0, |ui, r| {
+                ui.p.ring(r.cx(), r.cy(), 13.0, 2.5, frac, c.accent, c.track);
+                download_icon(ui, d.source, r.center(18.0, 18.0), c.accent);
+            });
+            f.gap(10.0);
+            let width = f.sh.measure(title, 13.0, 600, None).0.clamp(136.0, 200.0).max(f.sh.measure(&detail, 11.5, 400, None).0).ceil() + 2.0;
+            f.add(width, |ui, r| {
+                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(&detail, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+            });
+            f.gap(8.0);
+            f.sized(&value, "100%", 13.5, 600, c.accent);
+            f.add(0.0, |ui, _| {
+                let a = ui.p.area();
+                let line = rect(50.0, a.bottom() - 6.0, (a.w - 78.0).max(1.0), 2.5);
+                ui.p.fill(line, 1.25, c.track);
+                if frac > 0.0 {
+                    ui.p.fill(rect(line.x, line.y, line.w * frac, line.h), 1.25, c.accent);
+                }
+            });
+            if st.downloads.len() > 1 {
+                f.text(&format!(" +{}", st.downloads.len() - 1), 11.5, 500, c.dim);
+            }
+            f.gap(14.0);
+        }
         Pill::Idle => match (st.cfg.pill.at_rest, &st.weather) {
             // As round as it gets.
             (AtRest::Dot, _) => f.add(PILL_H, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent)),
@@ -1677,6 +1748,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
         }
         Pill::Hint => sign(f, st.hint.as_ref().map_or(g::BELL, |h| h.glyph)),
         Pill::Shot => sign(f, g::CAMERA),
+        Pill::Download => sign(f, g::DOWNLOAD),
         Pill::Code => sign(f, g::KEY),
     }
 }

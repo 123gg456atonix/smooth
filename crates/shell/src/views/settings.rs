@@ -501,6 +501,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.opencode",
             "alerts.shots",
             "alerts.downloads",
+            "alerts.chromium_downloads",
+            "alerts.firefox_downloads",
         ],
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
@@ -1168,7 +1170,11 @@ fn alerts(l: &mut List) {
     l.toggle(tr("Over full screen"), tr("New ones and login codes also show over a video or a game"), cfg.alerts.over_full, |c| c.alerts.over_full ^= true);
     l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
     l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
-    l.toggle(tr("Downloads"), tr("A file waits in the pill once it is complete, to be opened or dragged away"), cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
+    l.toggle(tr("Downloads"), tr("Steam and browser downloads in the pill and Home"), cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
+    if cfg.alerts.downloads {
+        l.toggle("Chrome · Edge · Brave", tr("Downloads without an extension"), cfg.alerts.chromium_downloads, |c| c.alerts.chromium_downloads ^= true);
+        l.toggle("Firefox", tr("Downloads without an extension"), cfg.alerts.firefox_downloads, |c| c.alerts.firefox_downloads ^= true);
+    }
     l.section("T3 Code");
     l.pick(
         tr("Agents"),
