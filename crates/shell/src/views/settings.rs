@@ -371,7 +371,25 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle("Prefer Spotify", "Follow Spotify when multiple media players are open", cfg.home.prefer_spotify, |c| c.home.prefer_spotify ^= true);
+            l.pick(
+                "Beside the song",
+                "What the pill shows while music plays",
+                picks!(cfg.home.beside, home.beside; "Sound" => Beside::Wave, "Buttons" => Beside::Buttons, "Buttons + bar" => Beside::Playback),
+            );
+            l.toggle("Player in quick settings", "The song and its buttons at the top of Win+A, while there is something to play", cfg.home.in_quick, |c| c.home.in_quick ^= true);
             l.toggle("Lyrics", "Synced words from LRCLIB; sends the song title and artist", cfg.home.lyrics, |c| c.home.lyrics ^= true);
+            if cfg.home.lyrics {
+                l.toggle("Keep the pill one width", "It does not grow and shrink with every line of the lyrics", cfg.home.steady_lyrics, |c| c.home.steady_lyrics ^= true);
+                if cfg.home.steady_lyrics {
+                    if let Some(q) = l.row("Pill width", "", 250.0) {
+                        let width = cfg.home.lyrics_width;
+                        let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                        l.ui.slider(slider, (width - Home::LYRICS_MIN) / (Home::LYRICS_MAX - Home::LYRICS_MIN), None, "Pill width", Slide::LyricsWidth);
+                        let color = l.ui.c.text;
+                        l.ui.right(&format!("{} px", width as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+                    }
+                }
+            }
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);

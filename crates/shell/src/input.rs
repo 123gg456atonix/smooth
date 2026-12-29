@@ -8,7 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, Home, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -53,6 +53,8 @@ const TAKE_DRAG: f32 = 6.0;
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
+/// How many seconds of a song one notch passes over.
+const SKIP: f64 = 5.0;
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
@@ -596,6 +598,8 @@ impl App {
             }
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
             Slide::MaximizedShade => self.set(|c| c.bar.maximized_shade = v.clamp(0.0, 1.0)),
+            // In steps of five, or it is hard to get back to where it was.
+            Slide::LyricsWidth => self.set(|c| c.home.lyrics_width = ((Home::LYRICS_MIN + (Home::LYRICS_MAX - Home::LYRICS_MIN) * v) / 5.0).round() * 5.0),
         }
     }
     fn pick_accent_wheel(&mut self, r: Rect, x: f32, y: f32) {
@@ -613,8 +617,16 @@ impl App {
     fn slide_end(&mut self, s: &Slide) {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
+            self.seeking = false;
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
         }
+    }
+    /// The wheel has stopped: now the player hears of it.
+    pub fn seek(&mut self) {
+        if let Some(t) = self.st.track.as_ref().filter(|_| self.seeking) {
+            let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.now()));
+        }
+        self.seeking = false;
     }
 
     fn drag_app(&mut self, n: usize, x: f32) {
@@ -663,7 +675,18 @@ impl App {
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let on = place.and_then(|p| self.screens[n].spot(slot, p));
+        if on.is_some_and(|(s, _)| matches!(s.act, Act::Slide(Slide::Seek))) {
+            if let Some(t) = &mut self.st.track {
+                let to = t.now() + delta as f64 / 120.0 * SKIP;
+                (t.position, t.at) = (to.clamp(0.0, t.duration), Instant::now());
+                self.seeking = true;
+                self.dirty |= topic::MEDIA;
+                self.later(Tick::Seek, 250);
+            }
+            return;
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.

@@ -6,7 +6,7 @@ use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::battery::{DeviceKind, Peripheral};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, Ring};
+use smooth_core::config::{Ai, Beside, Count, Detail, DiskShows, Island, Ring};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -796,8 +796,11 @@ fn pill(f: &mut Flow, st: &State, screen_w: f32) {
                 }
             });
             f.gap(10.0);
-            let shown = media_text_width(st, f.sh, &t.title, &t.artist, screen_w);
-            let alpha = st.pill_btn_alpha.clamp(0.0, 1.0);
+            let how = st.cfg.home.beside;
+            // Every line of a song has another length, and a pill that follows them all is never still.
+            let shown = if st.cfg.home.lyrics && st.cfg.home.steady_lyrics { st.cfg.home.lyrics_width } else { media_text_width(st, f.sh, &t.title, &t.artist, screen_w) };
+            // The buttons that come with the pointer are for a pill that has none of its own.
+            let alpha = if how == Beside::Wave { st.pill_btn_alpha.clamp(0.0, 1.0) } else { 0.0 };
             let content_x = 8.0 + 30.0 + 10.0;
             let cover_right = 8.0 + 30.0;
             let avail = shown + 14.0 + 26.0 + 16.0;
@@ -826,57 +829,90 @@ fn pill(f: &mut Flow, st: &State, screen_w: f32) {
                     }
                 }
             });
-            f.gap(14.0);
-            f.add(26.0, |ui, r| {
-                let wave_a = (1.0 - alpha * 1.6).clamp(0.0, 1.0);
-                if wave_a > 0.01 {
-                    ui.out.wave = Some((r.center(26.0, 20.0), music_color(st).alpha(wave_a)));
+            if how == Beside::Playback && t.duration > 0.0 {
+                let from = f.x - shown;
+                let h = f.h;
+                if let Some(ui) = &mut f.ui {
+                    let b = rect(from, h - 5.5, shown, 2.5);
+                    ui.p.fill(b, 1.25, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * (t.now() / t.duration) as f32).max(2.5), b.h), 1.25, music_color(st));
+                    if t.can_seek {
+                        let v = (t.now() / t.duration) as f32;
+                        ui.p.circle(b.x + b.w * v, b.cy(), 3.5, music_color(st).mix(c.text, 0.3));
+                        // Taller than it looks, or it is hard to hit.
+                        let s = ui.spot(rect(b.x, h - 14.0, b.w, 14.0), tr("Position"), 0.0, Act::Slide(Slide::Seek));
+                        s.role = Role::Slider;
+                        s.glow = None;
+                        s.value = v;
+                    }
                 }
-                if alpha > 0.01 || st.pill_hover {
-                    use smooth_platform::media::{Cmd, Repeat};
-                    let tint = music_color(st);
-                    let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-                    let mut items: Vec<(char, &str, Cmd, Color, bool)> = Vec::with_capacity(5);
-                    if t.can_shuffle {
-                        items.push((g::SHUFFLE, "Shuffle", Cmd::Shuffle, if t.shuffle { tint } else { c.dim }, false));
+            }
+            if how == Beside::Wave {
+                f.gap(14.0);
+                f.add(26.0, |ui, r| {
+                    let wave_a = (1.0 - alpha * 1.6).clamp(0.0, 1.0);
+                    if wave_a > 0.01 {
+                        ui.out.wave = Some((r.center(26.0, 20.0), music_color(st).alpha(wave_a)));
                     }
-                    items.push((g::PREV, tr("Previous"), Cmd::Prev, c.text, false));
-                    items.push((gl, l, Cmd::Toggle, c.text, true));
-                    items.push((g::NEXT, tr("Next"), Cmd::Next, c.text, false));
-                    if t.can_repeat {
-                        let rg = if t.repeat == Repeat::One { g::REPEAT_ONE } else { g::REPEAT };
-                        let rl = if t.repeat == Repeat::One { "Repeat one" } else { "Repeat" };
-                        let rc = if t.repeat != Repeat::Off { tint } else { c.dim };
-                        items.push((rg, rl, Cmd::Repeat, rc, false));
-                    }
-                    // Edge-to-edge buttons slide up from below inside the pill clip so shifting
-                    // between them glides the hover highlight without flickering.
-                    let btn_w = 34.0;
-                    let btn_h = 32.0;
-                    let ctrl_w = btn_w * items.len() as f32;
-                    let x0 = (cover_right + (pill_right - cover_right - ctrl_w) / 2.0).round();
-                    let y_rest = (r.h - btn_h) / 2.0;
-                    let btn_off = (1.0 - alpha) * travel;
-                    let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
-                    ui.p.clip(clip_r);
-                    for (idx, (glyph, label, cmd, col, is_play)) in items.into_iter().enumerate() {
-                        let bx = x0 + idx as f32 * btn_w;
-                        let br = rect(bx, y_rest + btn_off, btn_w, btn_h);
-                        if is_play {
-                            ui.p.circle(br.cx(), br.cy(), 15.0, col);
-                            ui.p.icon(glyph, br, 13.5, ink);
-                        } else {
-                            let size = if matches!(cmd, Cmd::Shuffle | Cmd::Repeat) { 13.5 } else { 14.0 };
-                            ui.p.icon(glyph, br, size, col);
+                    if alpha > 0.01 || st.pill_hover {
+                        use smooth_platform::media::{Cmd, Repeat};
+                        let tint = music_color(st);
+                        let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+                        let mut items: Vec<(char, &str, Cmd, Color, bool)> = Vec::with_capacity(5);
+                        if t.can_shuffle {
+                            items.push((g::SHUFFLE, "Shuffle", Cmd::Shuffle, if t.shuffle { tint } else { c.dim }, false));
                         }
-                        if st.pill_hover {
-                            ui.spot(rect(bx, y_rest, btn_w, btn_h), label, btn_h / 2.0, Act::Media(cmd));
+                        items.push((g::PREV, tr("Previous"), Cmd::Prev, c.text, false));
+                        items.push((gl, l, Cmd::Toggle, c.text, true));
+                        items.push((g::NEXT, tr("Next"), Cmd::Next, c.text, false));
+                        if t.can_repeat {
+                            let rg = if t.repeat == Repeat::One { g::REPEAT_ONE } else { g::REPEAT };
+                            let rl = if t.repeat == Repeat::One { "Repeat one" } else { "Repeat" };
+                            let rc = if t.repeat != Repeat::Off { tint } else { c.dim };
+                            items.push((rg, rl, Cmd::Repeat, rc, false));
                         }
+                        // Edge-to-edge buttons slide up from below inside the pill clip so shifting
+                        // between them glides the hover highlight without flickering.
+                        let btn_w = 34.0;
+                        let btn_h = 32.0;
+                        let ctrl_w = btn_w * items.len() as f32;
+                        let x0 = (cover_right + (pill_right - cover_right - ctrl_w) / 2.0).round();
+                        let y_rest = (r.h - btn_h) / 2.0;
+                        let btn_off = (1.0 - alpha) * travel;
+                        let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+                        ui.p.clip(clip_r);
+                        for (idx, (glyph, label, cmd, col, is_play)) in items.into_iter().enumerate() {
+                            let bx = x0 + idx as f32 * btn_w;
+                            let br = rect(bx, y_rest + btn_off, btn_w, btn_h);
+                            if is_play {
+                                ui.p.circle(br.cx(), br.cy(), 15.0, col);
+                                ui.p.icon(glyph, br, 13.5, ink);
+                            } else {
+                                let size = if matches!(cmd, Cmd::Shuffle | Cmd::Repeat) { 13.5 } else { 14.0 };
+                                ui.p.icon(glyph, br, size, col);
+                            }
+                            if st.pill_hover {
+                                ui.spot(rect(bx, y_rest, btn_w, btn_h), label, btn_h / 2.0, Act::Media(cmd));
+                            }
+                        }
+                        ui.p.unclip();
                     }
-                    ui.p.unclip();
+                });
+                f.gap(16.0);
+                return;
+            }
+            use smooth_platform::media::Cmd;
+            f.gap(8.0);
+            let toggle = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+            for (there, (glyph, label), cmd) in [(t.can_prev, (g::PREV, tr("Previous")), Cmd::Prev), (true, toggle, Cmd::Toggle), (t.can_next, (g::NEXT, tr("Next")), Cmd::Next)] {
+                if there {
+                    f.add(30.0, |ui, r| {
+                        let r = r.center(30.0, 30.0);
+                        ui.icon_button(r, glyph, label, Act::Media(cmd));
+                    });
                 }
-            });
-            f.gap(16.0);
+            }
+            f.gap(9.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
