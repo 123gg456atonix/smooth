@@ -411,6 +411,46 @@ fn rows(l: &mut List, p: Page) {
                 if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
+            l.section(tr("Notification island"));
+            l.toggle(tr("Notification island"), tr("Animated island at the top of the screen"), cfg.alerts.island, |c| c.alerts.island ^= true);
+            if cfg.alerts.island {
+                l.pick(
+                    tr("Island size"),
+                    "",
+                    picks!(cfg.alerts.island_size, alerts.island_size; tr("Auto") => IslandSize::Auto, tr("Small") => IslandSize::Small, tr("Normal") => IslandSize::Normal, tr("Large") => IslandSize::Large),
+                );
+                l.pick(
+                    tr("Show island on"),
+                    "",
+                    picks!(cfg.alerts.island_screen, alerts.island_screen; tr("Main screen") => IslandScreen::Main, tr("Active screen") => IslandScreen::Cursor, tr("Every screen") => IslandScreen::All),
+                );
+                l.pick(
+                    tr("Animation speed"),
+                    "",
+                    picks!(cfg.alerts.island_speed, alerts.island_speed; tr("Fast") => IslandSpeed::Fast, tr("Smooth") => IslandSpeed::Smooth, tr("Ultra smooth") => IslandSpeed::UltraSmooth),
+                );
+                l.button(tr("Test notification"), "", tr("Send"), Act::TestNotification);
+            }
+            l.section(tr("Notification island"));
+            l.toggle(tr("Notification island"), tr("Animated island at the top of the screen"), cfg.alerts.island, |c| c.alerts.island ^= true);
+            if cfg.alerts.island {
+                l.pick(
+                    tr("Island size"),
+                    "",
+                    picks!(cfg.alerts.island_size, alerts.island_size; tr("Auto") => IslandSize::Auto, tr("Small") => IslandSize::Small, tr("Normal") => IslandSize::Normal, tr("Large") => IslandSize::Large),
+                );
+                l.pick(
+                    tr("Show island on"),
+                    "",
+                    picks!(cfg.alerts.island_screen, alerts.island_screen; tr("Main screen") => IslandScreen::Main, tr("Active screen") => IslandScreen::Cursor, tr("Every screen") => IslandScreen::All),
+                );
+                l.pick(
+                    tr("Animation speed"),
+                    "",
+                    picks!(cfg.alerts.island_speed, alerts.island_speed; tr("Fast") => IslandSpeed::Fast, tr("Smooth") => IslandSpeed::Smooth, tr("Ultra smooth") => IslandSpeed::UltraSmooth),
+                );
+                l.button(tr("Test notification"), "", tr("Send"), Act::TestNotification);
+            }
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();

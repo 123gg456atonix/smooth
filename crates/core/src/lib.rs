@@ -11,6 +11,7 @@ pub mod edit;
 pub mod feeds;
 pub mod i18n;
 pub mod ics;
+pub mod island;
 pub mod layout;
 pub mod live;
 pub mod looks;

@@ -638,7 +638,8 @@ pub struct GlassPiece {
     pub p: Pixels,
 }
 /// Behind the bar, and behind whatever is open above it.
-pub type GlassAreas = [Option<Area>; 2];
+/// Behind the bar, behind what is open, and behind the notifications at the top.
+pub type GlassAreas = [Option<Area>; 3];
 
 #[derive(Clone, Default)]
 struct GlassTarget {
@@ -665,6 +666,10 @@ static GLASS_DRAG: Mutex<Option<Instant>> = Mutex::new(None);
 /// The screens of which the interface has a whole picture, as of which epoch. It keeps them while nobody looks.
 static GLASS_WHOLE: Mutex<(u64, Vec<Whole>)> = Mutex::new((0, vec![]));
 type Whole = (isize, (i32, i32));
+/// Whether what is behind the notifications has been seen.
+static TOP_READY: AtomicBool = AtomicBool::new(false);
+/// The same for notifications, which often come together.
+const TOP_LINGER: Duration = Duration::from_secs(10);
 static GLASS_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
 /// Goes up when the pictures that pieces are put into have been thrown away.
 static GLASS_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -718,6 +723,10 @@ pub fn set_glass_areas(areas: Vec<(isize, GlassAreas)>) -> bool {
     }
     glass_look();
     opened && GLASS_RUNNING.load(SeqCst)
+}
+/// Whether notifications can start with the right picture.
+pub fn top_ready() -> bool {
+    TOP_READY.load(SeqCst)
 }
 /// Wait for that picture, but not so long that anybody would notice.
 pub fn await_glass() {
@@ -823,6 +832,8 @@ fn glass_loop(link: &Link) {
     let mut mode = None;
     // When a panel was last open.
     let mut used: Option<Instant> = None;
+    // And a notification at the top.
+    let mut told: Option<Instant> = None;
     loop {
         os::wallpaper::MagCapture::listen();
         let t = GLASS_TARGET.lock().unwrap().clone().unwrap_or_default();
@@ -909,7 +920,7 @@ fn glass_loop(link: &Link) {
                 out.push(GlassPiece { screen: id, at: None, p });
                 whole.insert(id, (w, h));
             }
-            let places = areas.iter().find(|a| a.0 == id).map_or([None; 2], |a| a.1);
+            let places = areas.iter().find(|a| a.0 == id).map_or([None; 3], |a| a.1);
             for (slot, place) in places.into_iter().enumerate() {
                 let Some(area) = place.filter(|a| a.0 + a.2 <= w && a.1 + a.3 <= h) else {
                     if let Some(e) = eyes.get_mut(&(id, slot)) {
@@ -918,6 +929,9 @@ fn glass_loop(link: &Link) {
                         }
                         (e.last, e.spare, e.due) = (vec![], vec![], start);
                         e.caps.all.truncate(1);
+                    }
+                    if slot == 2 && told.is_some_and(|t| t.elapsed() > TOP_LINGER) {
+                        eyes.remove(&(id, 2));
                     }
                     if slot == 1 {
                         // The first look of a magnifier takes long, and a panel should not have to wait for it.
@@ -935,6 +949,9 @@ fn glass_loop(link: &Link) {
                     }
                     continue;
                 };
+                if slot == 2 {
+                    told = Some(start);
+                }
                 // Long enough to cost next to nothing, short enough that nobody sees the glass start late.
                 // The bar is always there, and is told when windows move. A panel lies over things that change by themselves.
                 let pace = Pace::new(MOVING, Duration::from_millis(if slot == 0 { 100 } else { 40 }));
@@ -1010,6 +1027,7 @@ fn glass_loop(link: &Link) {
             GLASS_PENDING.store(true, SeqCst);
             link.send(Msg::GlassFrame(out));
         }
+        TOP_READY.store(eyes.iter().any(|(k, e)| k.1 == 2 && !e.last.is_empty()), SeqCst);
         if seen_open {
             // Unless what is open has changed in the meantime.
             let now = GLASS_AREAS.lock().unwrap();
