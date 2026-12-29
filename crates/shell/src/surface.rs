@@ -333,14 +333,21 @@ impl Page {
                     let was = self.body.take();
                     let mut b = Body::new(cx, &self.root, area, total)?;
                     if swap {
-                        b.scroll = 0.0;
+                        b.scroll = if self.out.stick_bottom { b.limit() } else { 0.0 };
+                        if b.scroll > 0.0 {
+                            glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
+                        }
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         if let Some(old) = was {
                             self.retire(cx, old)?;
                         }
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
-                        b.scroll = old.scroll.clamp(0.0, b.limit());
+                        let near_bottom = old.scroll >= old.limit() - 36.0;
+                        b.scroll = if self.out.stick_bottom && near_bottom { b.limit() } else { old.scroll.clamp(0.0, b.limit()) };
+                        glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
+                    } else if self.out.stick_bottom {
+                        b.scroll = b.limit();
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.

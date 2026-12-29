@@ -705,6 +705,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Widget(smooth_core::config::Island::Ai) if self.st.t3_chat.tab == AiTab::Chat => Some(Field::T3Chat),
             _ => None,
         }
     }

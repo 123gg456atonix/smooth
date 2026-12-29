@@ -430,6 +430,20 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
+            let t3_badge = st
+                .agents
+                .iter()
+                .flatten()
+                .find_map(|a| {
+                    if a.phase.waits() {
+                        Some(c.warn)
+                    } else if a.phase == smooth_core::agents::Phase::Working {
+                        Some(c.accent)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| st.t3_chat.sending.then_some(c.accent));
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
                 f.x = (f.h - 24.0) / 2.0;
@@ -437,6 +451,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     for (i, (_, w)) in on_bar(st).take(3).enumerate() {
                         let v = w.used / 100.0;
                         ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+                    }
+                    if let Some(dot) = t3_badge {
+                        ui.p.circle(r.right() - 2.0, r.y + 4.0, 3.6, dot);
                     }
                 });
                 f.x += (f.h - 24.0) / 2.0;
@@ -501,7 +518,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             }
             if !any {
-                f.icon(g::BOLT, 14.0, c.dim);
+                f.icon(g::BOLT, 14.0, t3_badge.unwrap_or(c.dim));
                 f.gap(7.0);
                 f.text(tr("AI limits"), 12.5, 400, c.dim);
             } else if cfg.detail == Detail::Accounts && !cfg.numbers {

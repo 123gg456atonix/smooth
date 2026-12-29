@@ -56,6 +56,167 @@ pub struct Agent {
     pub phase: Phase,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: ChatRole,
+    pub text: String,
+    pub streaming: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    pub root: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderOption {
+    pub id: String,
+    pub label: String,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MsgBlock {
+    Text(String),
+    Code(String),
+}
+
+/// Splits a Markdown reply into prose blocks and fenced code blocks for rich chat bubbles.
+pub fn parse_markdown_blocks(raw: &str) -> Vec<MsgBlock> {
+    let mut blocks = Vec::new();
+    let mut cur = String::new();
+    let mut in_code = false;
+    let mut blank_run = 0usize;
+
+    let flush = |blocks: &mut Vec<MsgBlock>, buf: &mut String, code: bool| {
+        let s = if code { buf.trim_matches('\n').to_string() } else { buf.trim().to_string() };
+        buf.clear();
+        if !s.is_empty() {
+            blocks.push(if code { MsgBlock::Code(s) } else { MsgBlock::Text(s) });
+        }
+    };
+
+    for line in raw.replace("\r\n", "\n").lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            flush(&mut blocks, &mut cur, in_code);
+            in_code = !in_code;
+            blank_run = 0;
+            continue;
+        }
+        if in_code {
+            if !cur.is_empty() {
+                cur.push('\n');
+            }
+            cur.push_str(line);
+            continue;
+        }
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !cur.is_empty() {
+                cur.push('\n');
+            }
+            continue;
+        }
+        blank_run = 0;
+        if !cur.is_empty() {
+            cur.push('\n');
+        }
+        let mut s = trimmed;
+        if let Some(rest) = s.strip_prefix("### ").or_else(|| s.strip_prefix("## ")).or_else(|| s.strip_prefix("# ")) {
+            s = rest.trim();
+        } else if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+            cur.push_str("• ");
+            s = rest;
+        } else if s == "---" || s == "***" {
+            cur.push_str("────────");
+            continue;
+        }
+        cur.push_str(&strip_inline_md(s));
+    }
+    flush(&mut blocks, &mut cur, in_code);
+    blocks
+}
+
+/// Makes Markdown replies easy to scan in DirectWrite chat bubbles without losing structure.
+pub fn clean_markdown(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_code = false;
+    let mut blank_run = 0usize;
+    for line in raw.replace("\r\n", "\n").lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            blank_run = 0;
+            continue;
+        }
+        if trimmed.is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 && !out.is_empty() {
+                out.push('\n');
+            }
+            continue;
+        }
+        blank_run = 0;
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if in_code {
+            out.push_str("  ");
+            out.push_str(line);
+            continue;
+        }
+        let mut s = trimmed;
+        if let Some(rest) = s.strip_prefix("### ").or_else(|| s.strip_prefix("## ")).or_else(|| s.strip_prefix("# ")) {
+            s = rest.trim();
+        } else if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+            out.push_str("• ");
+            s = rest;
+        } else if s == "---" || s == "***" {
+            out.push_str("────────");
+            continue;
+        }
+        out.push_str(&strip_inline_md(s));
+    }
+    out.trim().to_string()
+}
+
+fn strip_inline_md(s: &str) -> String {
+    // Convert [label](url) to label, then strip ** / ` wrappers cleanly.
+    let bytes = s.as_bytes();
+    let mut unlinked = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(close_b) = s[i + 1..].find("](") {
+                let label_end = i + 1 + close_b;
+                if let Some(close_p) = s[label_end + 2..].find(')') {
+                    let label = &s[i + 1..label_end];
+                    unlinked.push_str(label);
+                    i = label_end + 2 + close_p + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        unlinked.push(ch);
+        i += ch.len_utf8();
+    }
+    unlinked.replace("**", "").replace("__", "").replace('`', "")
+}
+
 /// The same rules T3 Code itself goes by.
 fn phase(r: &Row) -> Phase {
     match r.request.as_str() {
@@ -169,5 +330,12 @@ mod tests {
         assert_eq!(phases(&v("running", "1"), &asks), [Phase::Question]);
         assert_eq!(phases(&asks, &asks), []);
         assert!(!Phase::Done.wanted(Agents::Needed) && Phase::Done.wanted(Agents::All) && !Phase::Question.wanted(Agents::Off));
+    }
+    #[test]
+    fn clean_markdown_strips_noise_and_keeps_structure() {
+        let src = "### Titre\n\n- **Point 1** dans [app.rs](file:///C:/app.rs)\n- `code` simple\n\n```rust\nlet x = 1;\n```\n";
+        assert_eq!(clean_markdown(src), "Titre\n\n• Point 1 dans app.rs\n• code simple\n\n  let x = 1;");
+        let blocks = parse_markdown_blocks(src);
+        assert_eq!(blocks, vec![MsgBlock::Text("Titre\n\n• Point 1 dans app.rs\n• code simple".into()), MsgBlock::Code("let x = 1;".into()),]);
     }
 }
