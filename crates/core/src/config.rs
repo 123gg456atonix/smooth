@@ -1042,6 +1042,8 @@ pub struct Alerts {
     pub quiet_shared: bool,
     /// New ones show by themselves.
     pub in_pill: bool,
+    /// Play the Windows default notification sound on new notifications.
+    pub sound: bool,
     /// On a card there instead of in the pill.
     pub card: Corner,
     /// Keep the banners of Windows off the screen meanwhile.
@@ -1334,6 +1336,7 @@ impl Default for Alerts {
             do_not_disturb: false,
             quiet_shared: true,
             in_pill: true,
+            sound: false,
             card: Corner::Off,
             only_ours: false,
             flashing: false,

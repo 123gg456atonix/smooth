@@ -760,6 +760,18 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::AccentWheel => {}
+            Act::CleanMemory => {
+                if !self.st.cleaning_memory {
+                    self.st.cleaning_memory = true;
+                    self.dirty |= topic::STATS;
+                    jobs::clean_memory(&self.link);
+                }
+            }
+            Act::OpenSoundSettings => {
+                self.expect();
+                self.close(false);
+                util::thread("open-sound", smooth_platform::notify::open_sound_settings);
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

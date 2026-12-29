@@ -955,6 +955,7 @@ impl App {
                         _ => None,
                     }
                     .map(|by| (by, self.st.wins.iter().map(|w| w.pid).collect())),
+                    net_apps: widget == Some(Island::Network),
                 };
                 let _ = self.to.stats.send(Some(ask));
             }
@@ -1714,7 +1715,7 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top) => {
+            Msg::Stats(s, top, net_apps) => {
                 let was = views::bar::meters(st);
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
@@ -1729,12 +1730,24 @@ impl App {
                 if let Some(t) = top {
                     st.top = t;
                 }
+                if let Some(n) = net_apps {
+                    st.net_apps = n;
+                }
                 // A curve always moves on, and a panel shows more than the bar.
                 self.dirty |= if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_))) {
                     topic::STATS
                 } else {
                     views::bar::meters(st).iter().zip(&was).filter(|(now, was)| now != was).fold(views::bar::curves(st), |all, (m, _)| all | m.0)
                 };
+            }
+            Msg::MemoryCleaned(res) => {
+                st.cleaning_memory = false;
+                st.stats.mem_used = res.mem_used;
+                st.stats.mem_total = res.mem_total;
+                self.dirty |= topic::STATS;
+                let msg = if res.freed > 0 { tr("Freed {}").replace("{}", &crate::ui::bytes(res.freed)) } else { tr("Already optimized").to_string() };
+                self.say(tr("Memory cleaned"), &msg);
+                self.after(Tick::Stats, 100);
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Brought(all, text) => self.brought(all, text),
@@ -3118,6 +3131,9 @@ impl App {
         // Agents are told about by `agents`, which knows the thread. OpenCode has more to say than it writes down.
         if [Maker::T3, Maker::Copilot].iter().any(|m| self.st.cfg.alerts.of(*m) != Agents::Off && self.st.app_by(*m).is_some_and(|a| a.id == self.st.sender(&n))) {
             return;
+        }
+        if self.st.cfg.alerts.sound && !self.quiet() {
+            notify::play_sound();
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {

@@ -6,6 +6,15 @@ use crate::util::{process_path, text};
 use smooth_core::flow::{Count, Flow};
 use smooth_core::stats::{entries, Entry, Sample};
 pub use smooth_core::stats::{By, Instance, Process};
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetApp {
+    pub exe: String,
+    /// Bytes per second.
+    pub down: f64,
+    pub up: f64,
+    pub connections: u32,
+}
+type ConnKey = (u32, u32, u32, u32);
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -65,6 +74,8 @@ pub struct Ask {
     pub celsius: bool,
     /// The programs that take the most of something, and which processes have a window.
     pub top: Option<(By, HashSet<u32>)>,
+    /// Also list apps currently using the network.
+    pub net_apps: bool,
 }
 
 #[derive(Default)]
@@ -79,6 +90,9 @@ pub struct Sampler {
     answer: Vec<u64>,
     process_total: u64,
     top_at: Option<Instant>,
+    /// `(bytes_in, bytes_out)` per established TCPv4 connection for `net_apps()`.
+    per_conn: HashMap<ConnKey, (u64, u64)>,
+    conn_at: Option<Instant>,
     cards: Cards,
     utility: Option<Utility>,
 }
@@ -175,6 +189,56 @@ impl Sampler {
         (self.per_process, self.answer) = Default::default();
         self.process_total = 0;
         self.top_at = None;
+    }
+    /// Drop cached per-connection network counters so reopening the widget starts fresh.
+    pub fn clear_net(&mut self) {
+        self.per_conn.clear();
+        self.conn_at = None;
+    }
+    /// Apps currently using the network, grouped by executable path.
+    pub fn net_apps(&mut self, n: usize) -> Vec<NetApp> {
+        let now = Instant::now();
+        if self.conn_at.is_some_and(|t| now.saturating_duration_since(t) > Duration::from_secs(5)) {
+            self.clear_net();
+        }
+        let dt = self.conn_at.map(|t| now.saturating_duration_since(t).as_secs_f64()).filter(|&s| s > 0.05);
+        let mut by_exe: HashMap<String, (f64, f64, u32)> = HashMap::new();
+        let mut exe_cache: HashMap<u32, Option<String>> = HashMap::new();
+        let mut resolve = |pid: u32| -> Option<String> { exe_cache.entry(pid).or_insert_with(|| if pid == 0 { None } else { process_path(pid).map(|p| p.to_lowercase()) }).clone() };
+        let mut seen = HashMap::with_capacity(self.per_conn.len());
+        for (row, pid) in tcp4_connections() {
+            if is_loopback_v4(row.dwRemoteAddr) {
+                continue;
+            }
+            let Some(exe) = resolve(pid) else { continue };
+            let key: ConnKey = (row.dwLocalAddr, row.dwLocalPort, row.dwRemoteAddr, row.dwRemotePort);
+            let mut down = 0.0;
+            let mut up = 0.0;
+            if let Some((rx, tx)) = tcp4_estats(&row) {
+                if let (Some(secs), Some(&(rx0, tx0))) = (dt, self.per_conn.get(&key)) {
+                    down = rx.saturating_sub(rx0) as f64 / secs;
+                    up = tx.saturating_sub(tx0) as f64 / secs;
+                }
+                seen.insert(key, (rx, tx));
+            }
+            let e = by_exe.entry(exe).or_default();
+            e.0 += down;
+            e.1 += up;
+            e.2 += 1;
+        }
+        for (remote, pid) in tcp6_connections() {
+            if is_loopback_v6(&remote) {
+                continue;
+            }
+            let Some(exe) = resolve(pid) else { continue };
+            by_exe.entry(exe).or_default().2 += 1;
+        }
+        self.per_conn = seen;
+        self.conn_at = Some(now);
+        let mut out: Vec<NetApp> = by_exe.into_iter().map(|(exe, (down, up, connections))| NetApp { exe, down, up, connections }).collect();
+        sort_net_apps(&mut out);
+        out.truncate(n);
+        out
     }
 
     /// The hungriest programs, with the processes that work for them. `windows`: which have a window.
@@ -352,6 +416,190 @@ pub(crate) fn disk(letter: char) -> Option<Disk> {
         let mut b = [0u16; 64];
         let _ = GetVolumeInformationW(&root, Some(&mut b), None, None, None, None);
         (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0 })
+    }
+}
+
+/// Result of a memory optimization pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CleanedMemory {
+    pub freed: u64,
+    pub mem_used: u64,
+    pub mem_total: u64,
+}
+
+const SYSTEM_MEMORY_LIST_INFORMATION: u32 = 80;
+const MEMORY_EMPTY_WORKING_SETS: u32 = 2;
+const MEMORY_FLUSH_MODIFIED_LIST: u32 = 3;
+const MEMORY_PURGE_STANDBY_LIST: u32 = 4;
+const MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST: u32 = 5;
+
+type NtSetSystemInformationFn = unsafe extern "system" fn(u32, *const std::ffi::c_void, u32) -> i32;
+
+unsafe fn enable_privilege(name: PCWSTR) {
+    use windows::Win32::Security::{AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token).is_err() {
+            return;
+        }
+        let mut luid = LUID::default();
+        if LookupPrivilegeValueW(None, name, &mut luid).is_ok() {
+            let mut tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+            tp.Privileges[0].Luid = luid;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            let _ = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
+        }
+        let _ = CloseHandle(token);
+    }
+}
+
+unsafe fn memory_list_command(nt: Option<NtSetSystemInformationFn>, cmd: u32) {
+    if let Some(f) = nt {
+        unsafe {
+            let _ = f(SYSTEM_MEMORY_LIST_INFORMATION, &cmd as *const u32 as *const std::ffi::c_void, size_of::<u32>() as u32);
+        }
+    }
+}
+
+unsafe fn trim_process_working_sets() {
+    unsafe {
+        let me = GetCurrentProcessId();
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut pe = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snap, &mut pe).is_ok() {
+            loop {
+                let pid = pe.th32ProcessID;
+                if pid != 0 && pid != 4 && pid != me {
+                    let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, pid).or_else(|_| OpenProcess(PROCESS_SET_QUOTA, false, pid));
+                    if let Ok(h) = proc {
+                        let _ = K32EmptyWorkingSet(h);
+                        let _ = CloseHandle(h);
+                    }
+                }
+                if Process32NextW(snap, &mut pe).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+/// Runs both **Free up RAM** (empty system & process working sets) and **Clear Standby RAM**
+/// (flush modified list, purge low-priority & full standby lists, reset system file cache).
+/// Adapted from MemoryOptimizer (`sarasen33pl-bit/MemoryOptimizer`, MIT).
+pub fn clean_memory() -> CleanedMemory {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::Memory::SetSystemFileCacheSize;
+    unsafe {
+        let query = || {
+            let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            let _ = GlobalMemoryStatusEx(&mut m);
+            (m.ullAvailPhys, m.ullTotalPhys)
+        };
+        let (avail_before, _) = query();
+        for priv_name in [w!("SeProfileSingleProcessPrivilege"), w!("SeIncreaseQuotaPrivilege"), w!("SeDebugPrivilege")] {
+            enable_privilege(priv_name);
+        }
+        let nt: Option<NtSetSystemInformationFn> = GetModuleHandleW(w!("ntdll.dll")).ok().and_then(|m| {
+            let p = GetProcAddress(m, s!("NtSetSystemInformation"))?;
+            Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, NtSetSystemInformationFn>(p))
+        });
+        // 1. Free up RAM: empty system & process working sets.
+        memory_list_command(nt, MEMORY_EMPTY_WORKING_SETS);
+        trim_process_working_sets();
+        // 2. Clear Standby RAM: flush modified list, purge standby lists, flush file cache.
+        memory_list_command(nt, MEMORY_FLUSH_MODIFIED_LIST);
+        memory_list_command(nt, MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST);
+        memory_list_command(nt, MEMORY_PURGE_STANDBY_LIST);
+        let _ = SetSystemFileCacheSize(usize::MAX, usize::MAX, 0);
+        let (avail_after, total_after) = query();
+        CleanedMemory { freed: avail_after.saturating_sub(avail_before), mem_used: total_after.saturating_sub(avail_after), mem_total: total_after }
+    }
+}
+
+fn is_loopback_v4(addr: u32) -> bool {
+    let b = addr.to_ne_bytes();
+    b[0] == 127 || addr == 0
+}
+fn is_loopback_v6(addr: &[u8; 16]) -> bool {
+    let loopback = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    *addr == loopback || addr.iter().all(|&b| b == 0)
+}
+fn sort_net_apps(list: &mut [NetApp]) {
+    list.sort_by(|a, b| {
+        let ra = a.down + a.up;
+        let rb = b.down + b.up;
+        rb.total_cmp(&ra).then_with(|| b.connections.cmp(&a.connections)).then_with(|| a.exe.cmp(&b.exe))
+    });
+}
+fn tcp4_connections() -> Vec<(MIB_TCPROW_LH, u32)> {
+    const AF_INET: u32 = 2;
+    let mut size = 0u32;
+    unsafe {
+        let _ = GetExtendedTcpTable(None, &mut size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        if size < 4 {
+            return vec![];
+        }
+        let mut buf = vec![0u8; size as usize];
+        if GetExtendedTcpTable(Some(buf.as_mut_ptr() as *mut _), &mut size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != 0 {
+            return vec![];
+        }
+        let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+        let count = table.dwNumEntries as usize;
+        let max = buf.len().saturating_sub(4) / size_of::<MIB_TCPROW_OWNER_PID>();
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count.min(max));
+        rows.iter()
+            .filter(|r| r.dwState == MIB_TCP_STATE_ESTAB.0 as u32)
+            .map(|r| {
+                let row = MIB_TCPROW_LH {
+                    Anonymous: MIB_TCPROW_LH_0 { dwState: r.dwState },
+                    dwLocalAddr: r.dwLocalAddr,
+                    dwLocalPort: r.dwLocalPort,
+                    dwRemoteAddr: r.dwRemoteAddr,
+                    dwRemotePort: r.dwRemotePort,
+                };
+                (row, r.dwOwningPid)
+            })
+            .collect()
+    }
+}
+fn tcp6_connections() -> Vec<([u8; 16], u32)> {
+    const AF_INET6: u32 = 23;
+    let mut size = 0u32;
+    unsafe {
+        let _ = GetExtendedTcpTable(None, &mut size, false, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        if size < 4 {
+            return vec![];
+        }
+        let mut buf = vec![0u8; size as usize];
+        if GetExtendedTcpTable(Some(buf.as_mut_ptr() as *mut _), &mut size, false, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != 0 {
+            return vec![];
+        }
+        let table = &*(buf.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID);
+        let count = table.dwNumEntries as usize;
+        let max = buf.len().saturating_sub(4) / size_of::<MIB_TCP6ROW_OWNER_PID>();
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count.min(max));
+        rows.iter().filter(|r| r.dwState == MIB_TCP_STATE_ESTAB.0 as u32).map(|r| (r.ucRemoteAddr, r.dwOwningPid)).collect()
+    }
+}
+fn tcp4_estats(row: &MIB_TCPROW_LH) -> Option<(u64, u64)> {
+    unsafe {
+        let mut rw = TCP_ESTATS_DATA_RW_v0 { EnableCollection: false };
+        let rw_bytes = std::slice::from_raw_parts_mut(&mut rw as *mut _ as *mut u8, size_of::<TCP_ESTATS_DATA_RW_v0>());
+        let mut rod = TCP_ESTATS_DATA_ROD_v0::default();
+        let rod_bytes = std::slice::from_raw_parts_mut(&mut rod as *mut _ as *mut u8, size_of::<TCP_ESTATS_DATA_ROD_v0>());
+        if GetPerTcpConnectionEStats(row, TcpConnectionEstatsData, Some(rw_bytes), 0, None, 0, Some(rod_bytes), 0) != 0 {
+            return None;
+        }
+        if !rw.EnableCollection {
+            let on = TCP_ESTATS_DATA_RW_v0 { EnableCollection: true };
+            let on_bytes = std::slice::from_raw_parts(&on as *const _ as *const u8, size_of::<TCP_ESTATS_DATA_RW_v0>());
+            let _ = SetPerTcpConnectionEStats(row, TcpConnectionEstatsData, on_bytes, 0, 0);
+            return None;
+        }
+        Some((rod.DataBytesIn, rod.DataBytesOut))
     }
 }
 

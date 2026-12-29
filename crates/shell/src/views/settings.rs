@@ -488,6 +488,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.do_not_disturb",
             "alerts.quiet_shared",
             "alerts.in_pill",
+            "alerts.sound",
             "alerts.card",
             "alerts.only_ours",
             "alerts.flashing",
@@ -1159,6 +1160,10 @@ fn alerts(l: &mut List) {
     let place = cfg.alerts.in_pill.then_some(cfg.alerts.card);
     let set = |p: Option<Corner>| Rc::new(move |c: &mut Config| (c.alerts.in_pill, c.alerts.card) = (p.is_some(), p.unwrap_or(Corner::Off))) as Change;
     l.pick(tr("Show new ones"), tr("In the pill or in a corner of the screen"), &places.map(|(name, p)| (name, p == place, set(p))));
+    l.toggle(tr("Notification sound"), tr("Plays the Windows default notification sound"), cfg.alerts.sound, |c| c.alerts.sound ^= true);
+    if cfg.alerts.sound {
+        l.button(tr("Change notification sound"), tr("Opens Windows Sound settings (Notification)"), tr("Open settings"), Act::OpenSoundSettings);
+    }
     if cfg.bar.all_screens {
         l.pick(tr("On which screen"), "", picks!(cfg.alerts.screen, alerts.screen; tr("All screens") => TellOn::All, tr("Main screen") => TellOn::Main, tr("The one in use") => TellOn::Used));
     }

@@ -69,7 +69,8 @@ pub enum Msg {
     Tray(os::tray::Event),
     Numbers(os::badges::Numbers),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
+    MemoryCleaned(os::stats::CleanedMemory),
     Copied(Copied),
     /// Pictures dropped on the bar that were no files, and the text that came with them.
     Brought(Vec<Copied>, Option<String>),
@@ -292,6 +293,14 @@ pub fn words(link: &Link, path: String) {
     thread("words", move || link.send(Msg::Words(os::ocr::read(&path).map(|l| read_text(&l)).map_err(|e| e.message()))));
 }
 
+/// Runs both Free up RAM and Clear Standby RAM on a worker thread.
+pub fn clean_memory(link: &Link) {
+    let link = link.clone();
+    thread("mem-clean", move || {
+        link.send(Msg::MemoryCleaned(os::stats::clean_memory()));
+    });
+}
+
 /// Measures the computer when asked. `None`: nobody looks any more.
 pub fn stats(link: &Link) -> Sender<Option<os::stats::Ask>> {
     let (tx, rx) = channel::<Option<os::stats::Ask>>();
@@ -314,7 +323,13 @@ pub fn stats(link: &Link) -> Sender<Option<os::stats::Ask>> {
                     None
                 }
             };
-            link.send(Msg::Stats(now, list));
+            let net = if ask.net_apps {
+                Some(s.net_apps(6))
+            } else {
+                s.clear_net();
+                None
+            };
+            link.send(Msg::Stats(now, list, net));
         }
     });
     tx

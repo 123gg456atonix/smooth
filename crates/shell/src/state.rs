@@ -417,6 +417,8 @@ pub enum Act {
     ToggleGlassOptions,
     ToggleAccentWheel,
     AccentWheel,
+    CleanMemory,
+    OpenSoundSettings,
     Copy(String),
     Town(Town),
     /// The weather is to be that of where the computer is.
@@ -727,6 +729,9 @@ pub struct State {
     /// Those to choose from, as they were when somebody last wanted to.
     pub adapters: Vec<os::stats::Adapter>,
     pub top: Vec<os::stats::Process>,
+    pub net_apps: Vec<os::stats::NetApp>,
+    /// True while a background RAM + standby cleanup pass is running.
+    pub cleaning_memory: bool,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -951,6 +956,8 @@ impl State {
             traffic: Default::default(),
             adapters: vec![],
             top: vec![],
+            net_apps: vec![],
+            cleaning_memory: false,
             notes: vec![],
             notes_denied: false,
             unfolded: None,
