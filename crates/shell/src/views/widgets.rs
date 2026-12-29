@@ -564,7 +564,7 @@ fn service(ui: &mut Ui, r: Rect, maker: &str) -> (Rect, Rect) {
     let icon = h.cut_left(22.0);
     match app {
         Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
-        None if super::marks::known(maker).is_some() => super::marks::draw(ui.p, maker, icon.center(18.0, 18.0), ui.c.text),
+        None if super::marks::known(maker).is_some() => super::marks::draw(ui.p, maker, icon.center(18.0, 18.0), ui.c.text, ui.c.dark),
         None => letter(ui.p, &ui.c, maker, icon),
     }
     h.cut_left(9.0);

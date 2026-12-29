@@ -73,8 +73,36 @@ const MARKS: [(&str, &str); 9] = [
 ];
 
 pub fn known(maker: &str) -> Option<&'static str> {
-    let maker = maker.to_lowercase();
-    MARKS.iter().find(|m| m.0.split('|').any(|w| maker.contains(w))).map(|m| m.1)
+    let m = maker.to_lowercase();
+    if m.contains("antigravity") {
+        return Some("png:antigravity");
+    }
+    MARKS.iter().find(|x| x.0.split('|').any(|w| m.contains(w))).map(|x| x.1)
+}
+fn embedded_logo(bytes: &'static [u8]) -> Option<std::rc::Rc<smooth_compose::Bitmap>> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<usize, Option<std::rc::Rc<smooth_compose::Bitmap>>>> = Default::default();
+    }
+    CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        map.entry(bytes.as_ptr() as usize)
+            .or_insert_with(|| smooth_platform::image::decode(bytes, 0).ok().map(|p| smooth_compose::Bitmap::new(p.w, p.h, p.bgra)))
+            .clone()
+    })
+}
+fn brand_png(maker: &str, dark: bool) -> Option<&'static [u8]> {
+    let m = maker.to_lowercase();
+    if m.contains("claude") || m.contains("anthropic") {
+        Some(include_bytes!("../../assets/claude.png"))
+    } else if m.contains("codex") || m.contains("openai") || m.contains("chatgpt") {
+        Some(if dark { include_bytes!("../../assets/openai-dark.png") } else { include_bytes!("../../assets/openai-light.png") })
+    } else if m.contains("antigravity") {
+        Some(include_bytes!("../../assets/antigravity.png"))
+    } else {
+        None
+    }
 }
 fn outlines(mark: &str, size: f32) -> Vec<Vec<(f32, f32)>> {
     let k = size / 240.0;
@@ -84,11 +112,15 @@ fn outlines(mark: &str, size: f32) -> Vec<Vec<(f32, f32)>> {
     };
     mark.split(';').map(points).collect()
 }
-/// The mark of a service, or its first letter.
-pub fn draw(p: &Painter, maker: &str, r: Rect, col: Color) {
+/// The mark of a service (official PNG brand logo when bundled, vector outline otherwise, or its first letter).
+pub fn draw(p: &Painter, maker: &str, r: Rect, col: Color, dark: bool) {
+    if let Some(bmp) = brand_png(maker, dark).and_then(embedded_logo) {
+        p.image_fit(&bmp, r, 1.0);
+        return;
+    }
     match known(maker) {
-        Some(m) => p.contours(&outlines(m, r.h), r, col),
-        None => p.text(&maker.chars().next().unwrap_or('?').to_uppercase().collect::<String>(), r, Ui::style(r.h, 600, col, smooth_compose::Align::Center)),
+        Some(m) if !m.starts_with("png:") => p.contours(&outlines(m, r.h), r, col),
+        _ => p.text(&maker.chars().next().unwrap_or('?').to_uppercase().collect::<String>(), r, Ui::style(r.h, 600, col, smooth_compose::Align::Center)),
     }
 }
 

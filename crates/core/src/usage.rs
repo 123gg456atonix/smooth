@@ -193,6 +193,39 @@ fn moment(v: &Value) -> Option<i64> {
     Some(t)
 }
 
+/// Limits from the Antigravity CLI (`agy usage --json`).
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let groups = v.pointer("/command/data/groups")?.as_array()?;
+    let mut windows = vec![];
+    for (gi, g) in groups.iter().enumerate() {
+        let gname = g.get("name").and_then(Value::as_str).unwrap_or_default();
+        let short = gname.strip_suffix(" models").or_else(|| gname.strip_suffix(" Models")).unwrap_or(gname);
+        let Some(buckets) = g.get("buckets").and_then(Value::as_array) else { continue };
+        let mut group_wins = vec![];
+        for b in buckets {
+            let Some(rem) = num(b, &["remaining_fraction", "remainingFraction"]) else { continue };
+            let win_kind = b.get("window").and_then(Value::as_str).unwrap_or_default();
+            let (length, kind_label) = match win_kind {
+                "5h" => (5 * 3600, "5h"),
+                "weekly" => (7 * DAY, "Week"),
+                _ => (0, b.get("name").and_then(Value::as_str).unwrap_or_default()),
+            };
+            let label = if gi == 0 {
+                String::new()
+            } else if short.is_empty() {
+                kind_label.into()
+            } else {
+                format!("{short} · {kind_label}")
+            };
+            group_wins.push(Window { label, used: ((1.0 - rem) * 100.0).clamp(0.0, 100.0) as f32, resets_at: b.get("reset_time").and_then(moment).unwrap_or(0), length });
+        }
+        group_wins.sort_by_key(|w| w.length);
+        windows.extend(group_wins);
+    }
+    (!windows.is_empty()).then(|| Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, balance: None, seen, spare: 0 })
+}
+
 /// What Claude Code passes to a status line command on stdin.
 pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let v: Value = serde_json::from_str(json).ok()?;

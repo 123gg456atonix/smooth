@@ -605,6 +605,8 @@ pub struct Found {
     pub orca: Option<usize>,
     /// The Claude app writes its limits down here.
     pub claude: bool,
+    /// Antigravity CLI (`agy`) is installed.
+    pub antigravity: bool,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
     /// GitHub Copilot has been used on this PC, and OpenCode.
@@ -677,12 +679,19 @@ fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
     // It reads all accounts together, so one that stayed behind was removed there.
     let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
     t3.retain(|p| p.seen > newest - 86400);
+    let agy = agy_exe();
+    if cfg.antigravity {
+        if let Some(exe) = agy.as_deref() {
+            all.extend(antigravity(exe));
+        }
+    }
     let orca = orca_file().map(|f| if cfg.orca { orca(f) } else { vec![] });
     let mut found = Found {
         codex_since,
         t3: files.map(|_| t3.len()),
         orca: orca.as_ref().map(Vec::len),
         claude,
+        antigravity: agy.is_some(),
         own: vec![],
         copilot: os::copilot::root().is_some(),
         opencode: os::opencode::database().is_some(),
@@ -701,6 +710,47 @@ fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
     // A slow custom source may have kept this worker alive across an account switch.
     (since() == codex_since).then(|| (usage::in_order(usage::merge(all)), found))
 }
+fn agy_exe() -> Option<PathBuf> {
+    let default = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"agy\bin\agy.exe"));
+    let from_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).map(|d| d.join("agy.exe"));
+    default.into_iter().chain(from_path).find(|p| p.is_file())
+}
+/// Quota from the Antigravity CLI, asked for at most every five minutes.
+fn antigravity(exe: &Path) -> Option<Plan> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((at, plan)) = kept.as_ref() {
+        if at.elapsed().as_secs() < 290 {
+            return plan.clone();
+        }
+    }
+    let ask = || {
+        let mut p = Command::new(exe).args(["usage", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let ok = loop {
+            match p.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = p.kill();
+                    break false;
+                }
+            }
+        };
+        if !ok {
+            return None;
+        }
+        let out = p.wait_with_output().ok()?;
+        usage::antigravity(&String::from_utf8_lossy(&out.stdout), os::util::now())
+    };
+    let plan = ask();
+    *kept = Some((Instant::now(), plan.clone()));
+    plan
+}
+
 /// Tells when a file with limits of one's own changes, for as long as the answer is kept. Others may be written all the time next to it.
 pub fn watch_source(link: &Link, path: &str) -> Option<os::files::Watch> {
     let (link, path) = (link.clone(), PathBuf::from(path));
