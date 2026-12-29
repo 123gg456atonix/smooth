@@ -1,18 +1,18 @@
-//! The first run: three short questions and nothing else.
+//! The first run: four short steps and nothing else.
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::config::{Edge, Theme};
+use smooth_core::config::{Edge, Material, Theme};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const SIZE: (f32, f32) = (520.0, 400.0);
+pub const SIZE: (f32, f32) = (520.0, 420.0);
 
 pub fn draw(ui: &mut Ui, step: u8) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(34.0, 30.0);
     let mut foot = a.cut_bottom(40.0);
-    for i in 0..3u8 {
+    for i in 0..4u8 {
         let on = i == step;
         ui.p.fill(rect(foot.x + i as f32 * 14.0 + if i > step { 14.0 } else { 0.0 }, foot.cy() - 3.5, if on { 21.0 } else { 7.0 }, 7.0), 3.5, if on { c.accent } else { c.track });
     }
@@ -55,6 +55,30 @@ pub fn draw(ui: &mut Ui, step: u8) {
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }
+        2 => {
+            head(ui, &mut a, tr("Material"), tr("Choose between lightweight blur and hardware-accelerated Liquid Glass."));
+            let mat = st.cfg.look.material;
+            let choices = [(Material::Blur, tr("Blur"), tr("Lightweight frosted glass (default)")), (Material::Glass, tr("Liquid Glass"), tr("Real-time refraction & dispersion (D3D11)"))];
+            for (m, title, desc) in choices {
+                let r = a.cut_top(68.0).inset(0.0, 5.0);
+                let on = mat == m;
+                ui.p.fill(r, 12.0, if on { c.card.mix(c.accent, 0.14) } else { c.card });
+                ui.p.stroke(r, 12.0, if on { 1.6 } else { 1.0 }, if on { c.accent } else { c.line });
+                let q = r.inset(16.0, 0.0);
+                ui.text(title, rect(q.x, q.y + 10.0, q.w - 40.0, 20.0), 13.5, 600, c.text);
+                ui.text(desc, rect(q.x, q.y + 32.0, q.w - 40.0, 18.0), 12.0, 400, c.dim);
+                if on {
+                    let badge = rect(q.right() - 20.0, q.cy() - 10.0, 20.0, 20.0);
+                    ui.p.circle(badge.cx(), badge.cy(), 10.0, c.accent);
+                    ui.p.icon(g::CHECK, badge, 11.0, c.on_accent);
+                }
+                ui.spot(r, title, 12.0, Act::Set(Rc::new(move |cfg| cfg.look.material = m)));
+            }
+            a.cut_top(10.0);
+            ui.para(tr("You can fine-tune frost, refraction, and wallpaper live mode anytime in Settings → Appearance."), a, 12.5, c.dim);
+            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
+            ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(3)));
+        }
         _ => {
             head(ui, &mut a, tr("How deep should it go?"), tr("Everything here can be undone with one click."));
             let g = &st.cfg.general;
@@ -76,7 +100,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
                 ui.toggle(r, pad, 16.0, on, t, act);
             }
-            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
+            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(2)));
             ui.button(next, None, tr("Start"), Kind::Primary, Act::Close);
         }
     }

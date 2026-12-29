@@ -1005,3 +1005,7 @@ No Wallpaper Engine wallpapers = No Wallpaper Engine wallpapers
 Subscribe or create one in Wallpaper Engine = Subscribe or create one in Wallpaper Engine
 Using the network = Using the network
 No active connections = No active connections
+Choose between lightweight blur and hardware-accelerated Liquid Glass. = Choose between lightweight blur and hardware-accelerated Liquid Glass.
+Lightweight frosted glass (default) = Lightweight frosted glass (default)
+Real-time refraction & dispersion (D3D11) = Real-time refraction & dispersion (D3D11)
+You can fine-tune frost, refraction, and wallpaper live mode anytime in Settings → Appearance. = You can fine-tune frost, refraction, and wallpaper live mode anytime in Settings → Appearance.
