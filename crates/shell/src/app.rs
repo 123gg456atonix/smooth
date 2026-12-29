@@ -2369,7 +2369,7 @@ impl App {
         // Nothing else tells that a window was maximised by its button. A hidden bar at the top or the right has to know it
         // too, to leave the window in front its buttons.
         let follow = |h: Hide| h == Hide::Covered || h == Hide::Always && matches!(c.bar.edge, Edge::Top | Edge::Right);
-        wins::FOLLOW.store(c.bar.backing == Backing::Filled || self.screens.iter().any(|s| follow(self.st.hide_on(s.m.id))), Relaxed);
+        wins::FOLLOW.store(c.bar.backing == Backing::Filled || c.bar.maximized_shade > 0.005 || self.screens.iter().any(|s| follow(self.st.hide_on(s.m.id))), Relaxed);
         let on = c.bar.reserve_space && c.general.replace_taskbar && !self.run.trial && !self.xbox;
         for s in &mut self.screens {
             s.reserve(&self.st, on && self.st.hide_on(s.m.id) == Hide::Never);
@@ -2566,8 +2566,9 @@ impl App {
         }
         for s in &mut self.screens {
             // What is full screen has no bar next to it.
-            let filled = self.st.cfg.bar.backing == Backing::Filled && !covered.contains(&s.m.id) && self.st.wins.iter().any(|w| !w.minimized && wins::fills(w.hwnd, s.m.id));
-            if std::mem::replace(&mut s.filled, filled) != filled {
+            let maxed = !covered.contains(&s.m.id) && self.st.wins.iter().any(|w| !w.minimized && wins::fills(w.hwnd, s.m.id));
+            let filled = self.st.cfg.bar.backing == Backing::Filled && maxed;
+            if std::mem::replace(&mut s.filled, filled) != filled || std::mem::replace(&mut s.maximized, maxed) != maxed {
                 self.dirty |= topic::VIEW;
             }
         }
@@ -2917,6 +2918,8 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Words, &c.pill.words), (Field::Engine, &c.search.own), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
+                let hex = smooth_core::color::Color::parse(&c.look.accent).unwrap_or(self.st.accent).hex().to_uppercase();
+                self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex));
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
             }

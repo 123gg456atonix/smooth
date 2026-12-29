@@ -178,6 +178,7 @@ pub enum Field {
     /// A file or address with limits.
     Limits,
     Name,
+    AccentHex,
     /// What the pill says at rest.
     Words,
     /// The address of a search engine of one's own.
@@ -196,7 +197,10 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
-    Shadows,
+    ShadowRadius,
+    ShadowOpacity,
+    MaximizedShade,
+    AccentValue,
     Corners,
     GlassRefraction,
     GlassDepth,
@@ -411,6 +415,8 @@ pub enum Act {
     EnableLiquidGlass,
     /// Expands or collapses the Liquid Glass tuning sliders in Settings.
     ToggleGlassOptions,
+    ToggleAccentWheel,
+    AccentWheel,
     Copy(String),
     Town(Town),
     /// The weather is to be that of where the computer is.
@@ -830,6 +836,8 @@ pub struct State {
     pub installed: bool,
     /// Whether the Liquid Glass tuning sliders are expanded in Settings.
     pub glass_options: bool,
+    /// Whether the inline HSV accent colour wheel is expanded in Settings.
+    pub accent_open: bool,
     /// How far the settings were moved from the middle of the screen.
     pub settings_at: (f32, f32),
 }
@@ -1017,6 +1025,7 @@ impl State {
             autostart: false,
             installed: false,
             glass_options: true,
+            accent_open: false,
             settings_at: (0.0, 0.0),
         }
     }

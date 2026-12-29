@@ -227,8 +227,13 @@ pub struct Overlay {
     feeler: SpriteVisual,
     /// One piece of glass from side to side, under the islands.
     band: Option<Glass>,
+    /// Variable-opacity dark strip behind the bar when a window is maximized.
+    shade: SpriteVisual,
+    shade_shown: bool,
     /// A window fills this screen, up to the bar.
     pub filled: bool,
+    /// Whether a non-minimized window fills this screen (independent of `bar.backing`).
+    pub maximized: bool,
     /// The thin line where a hidden bar is, and its colour.
     line: Option<(Frame, Color)>,
     /// The islands, and what opens above them.
@@ -305,7 +310,12 @@ impl Overlay {
         let touch = Touch::new(gfx, edge.turn((620.0 * scale, 150.0 * scale)), Self::glow(st))?;
         let feeler = c.CreateSpriteVisual()?;
         feeler.SetSize(Vector2 { X: 1.0, Y: 1.0 })?;
+        let shade = c.CreateSpriteVisual()?;
+        shade.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(Color::BLACK))?)?;
+        shade.SetOpacity(0.0)?;
+        shade.SetIsVisible(false)?;
         desk.Children()?.InsertAtTop(&feeler)?;
+        desk.Children()?.InsertAtTop(&shade)?;
         desk.Children()?.InsertAtTop(&touch.visual)?;
         desk.Children()?.InsertAtTop(&bars)?;
         desk.Children()?.InsertAtTop(&panels)?;
@@ -323,8 +333,11 @@ impl Overlay {
             _target: target,
             feeler,
             band: None,
+            shade,
+            shade_shown: false,
             line: None,
             filled: false,
+            maximized: false,
             bars,
             panels,
             touch,
@@ -374,9 +387,13 @@ impl Overlay {
         let r = bar.page.out.sprites.iter().find(|s| s.key == id)?.r.offset(bar.rect.x, bar.rect.y);
         pixels(r, self.scale, (self.m.x, self.m.y))
     }
-    /// How strong the shadows are, and how round.
-    fn shadow(st: &State) -> (f32, f32) {
-        (if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 1.0 } else { 0.55 }, st.cfg.look.corners / 100.0)
+    /// How strong the shadows are, how round, and how far they spread in logical pixels.
+    fn shadow(st: &State) -> (f32, f32, f32) {
+        if st.pal.edge.is_some() || !st.cfg.look.shadow {
+            return (0.0, 0.0, 0.0);
+        }
+        let base = if st.pal.dark { 1.0 } else { 0.55 };
+        (base * st.cfg.look.shadow_opacity, st.cfg.look.corners / 100.0, st.cfg.look.shadow_radius)
     }
     fn glow(st: &State) -> Color {
         st.pal.accent.alpha(0.55)
@@ -613,6 +630,36 @@ impl Overlay {
         Ok(())
     }
 
+    /// Fade the variable-opacity dark strip behind the bar across all four edges.
+    fn update_shade(&mut self, st: &State, motion: Motion) {
+        let opacity = st.cfg.bar.maximized_shade.clamp(0.0, 1.0);
+        let want = opacity > 0.005 && self.maximized && !self.kept_off && self.side == Side::Here;
+        let to = if want { opacity } else { 0.0 };
+        let r = self.band_place(st, 0.0);
+        let _ = self.shade.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 });
+        let _ = self.shade.SetSize(Vector2 { X: r.w, Y: r.h });
+        if want && !self.shade_shown {
+            self.shade_shown = true;
+            let _ = self.shade.SetIsVisible(true);
+        }
+        if !want && !self.shade_shown {
+            return;
+        }
+        let dur = if motion.reduced { Duration::ZERO } else { Duration::from_millis(200) };
+        if !want {
+            self.shade_shown = false;
+            if dur.is_zero() {
+                let _ = self.shade.SetOpacity(0.0);
+                let _ = self.shade.SetIsVisible(false);
+            } else {
+                // Animate from current live opacity (`None`) so rapid toggles stay smooth without snapping.
+                let _ = smooth_compose::glass::fade(&self.shade, None, 0.0, dur, Duration::ZERO);
+            }
+        } else {
+            let _ = smooth_compose::glass::fade(&self.shade, None, to, dur, Duration::ZERO);
+        }
+    }
+
     /// Leave a thin line where the bar went, or take it away. The window stays with it.
     fn trace(&mut self, st: &State, motion: Motion) -> Result<()> {
         let (wanted, time) = (st.cfg.bar.line && !self.kept_off, motion.popover());
@@ -785,6 +832,7 @@ impl Overlay {
         }
 
         self.unite(st, motion, held.map(|h| h.0))?;
+        self.update_shade(st, motion);
         self.trace(st, motion)?;
         self.feel(st)?;
         if first {

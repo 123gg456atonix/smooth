@@ -86,8 +86,16 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(18.0);
 }
-/// The mark of the app: four drops around a point.
+/// The mark of the app: four drops around a point, or the chosen Start picture if one is set.
 pub fn mark(ui: &Ui, r: Rect) {
+    if ui.st.cfg.bar.start_button == smooth_core::config::StartButton::Picture {
+        if let Some(p) = ui.st.cfg.bar.icons.get(crate::views::bar::START) {
+            if let Some(bmp) = ui.st.icon(&format!("{}{p}", crate::icons::FACE)) {
+                ui.p.image(&bmp, r, r.w * 0.22, 1.0);
+                return;
+            }
+        }
+    }
     let c = ui.c;
     let (s, gap) = (r.w * 0.46, r.w * 0.08);
     for (i, col) in [c.accent, c.accent.mix(c.text, 0.55), c.accent.mix(c.text, 0.55), c.accent].into_iter().enumerate() {

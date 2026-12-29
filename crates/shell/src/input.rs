@@ -46,6 +46,8 @@ pub enum Grab {
     },
     /// The slider and its box, and whether it is one of the thick ones.
     Slide(Slide, Rect, bool),
+    /// Dragging inside the HSV accent colour wheel.
+    Wheel(Rect),
     Text(Field, Slot),
     /// A list by the mark at its edge, and how far down the mark.
     Scroll(Slot, f32),
@@ -272,6 +274,10 @@ impl App {
             Grab::Slide(s, r, thick) => {
                 let (s, r, thick) = (s.clone(), *r, *thick);
                 self.slide(&s, r, thick, x);
+            }
+            Grab::Wheel(r) => {
+                let r = *r;
+                self.pick_accent_wheel(r, x, y);
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
@@ -740,6 +746,10 @@ impl App {
                 self.slide(s, r, thick, x);
                 Grab::Slide(s.clone(), r, thick)
             }
+            (Act::AccentWheel, Button::Left) => {
+                self.pick_accent_wheel(r, x, y);
+                Grab::Wheel(r)
+            }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
@@ -957,7 +967,17 @@ impl App {
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::Growth => self.set(|c| c.bar.growth = ((Bar::GROWTH_MIN + (Bar::GROWTH_MAX - Bar::GROWTH_MIN) * v) * 20.0).round() / 20.0),
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
-            Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
+            Slide::ShadowRadius => self.set(|c| c.look.shadow_radius = (64.0 * v).round()),
+            Slide::ShadowOpacity => self.set(|c| c.look.shadow_opacity = v),
+            Slide::MaximizedShade => self.set(|c| c.bar.maximized_shade = v),
+            Slide::AccentValue => {
+                let base = smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
+                let (h, s, _) = base.hsv();
+                let val = 0.25 + 0.75 * v;
+                let hex = smooth_core::color::Color::from_hsv(h, s, val).hex();
+                self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex.to_uppercase()));
+                self.set(|c| c.look.accent = hex);
+            }
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
             Slide::GlassRefraction => self.slide_liquid(|c| c.look.glass_refraction = (v * 100.0).round()),
             Slide::GlassDepth => self.slide_liquid(|c| c.look.glass_depth = (4.0 + v * 56.0).round()),
@@ -969,6 +989,17 @@ impl App {
             Slide::GlassBorder => self.slide_liquid(|c| c.look.glass_border = (v * 100.0).round()),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
+    }
+    fn pick_accent_wheel(&mut self, r: Rect, x: f32, y: f32) {
+        let rad = (r.w.min(r.h) / 2.0 - 1.0).max(1.0);
+        let dx = x - r.cx();
+        let dy = y - r.cy();
+        let dist = (dx.hypot(dy) / rad).clamp(0.0, 1.0);
+        let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+        let cur_v = smooth_core::color::Color::parse(&self.st.cfg.look.accent).map_or(0.95, |c| c.hsv().2.max(0.25));
+        let hex = smooth_core::color::Color::from_hsv(hue, dist, cur_v).hex();
+        self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex.to_uppercase()));
+        self.set(|c| c.look.accent = hex);
     }
     fn slide_end(&mut self, s: &Slide) {
         match (s, &self.st.track) {
@@ -1426,6 +1457,13 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::AccentHex => {
+                let t = self.st.draft(f).to_string();
+                if let Some(col) = smooth_core::color::Color::parse(&t) {
+                    let hex = col.hex();
+                    self.set(|c| c.look.accent = hex);
+                }
+            }
             _ => {}
         }
     }

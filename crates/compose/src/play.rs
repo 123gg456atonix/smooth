@@ -83,6 +83,23 @@ pub fn hop(v: &Visual, to: (f32, f32), time: Duration) -> Result<()> {
     move_through(wide, &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(high, &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// macOS-style double bounce along the bar's inward axis (works on all four edges).
+pub fn dock_bounce(v: &Visual, to: (f32, f32), time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return Ok(());
+    }
+    let c = v.Compositor()?;
+    let rise = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 0.82 }, Vector2 { X: 0.42, Y: 1.0 })?;
+    let fall = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.52, Y: 0.0 }, Vector2 { X: 0.82, Y: 0.22 })?;
+    let (way, dist) = if to.0 != 0.0 { (h!("Offset.X"), to.0) } else { (h!("Offset.Y"), to.1) };
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    for (t, x, e) in [(0.0, 0.0, &rise), (0.34, dist, &rise), (0.68, 0.0, &fall), (0.84, dist * 0.22, &rise), (1.0, 0.0, &fall)] {
+        a.InsertKeyFrameWithEasingFunction(t, x, e)?;
+    }
+    a.SetDuration(span(time))?;
+    v.StartAnimation(way, &a)?;
+    scale(v, None, 1.0, None, Duration::ZERO)
+}
 /// Sink by about so many pixels, in one of the four directions, and come back up: what it stands for went away.
 pub fn dip(v: &Visual, to: (f32, f32), on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

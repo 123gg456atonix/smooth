@@ -857,15 +857,35 @@ impl Page {
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
         let up = |by: f32| cx.st.cfg.bar.edge.inward(by * cx.scale);
+        let press = cx.st.cfg.look.press;
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
-            Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
-            Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
+            Poke::Down => match press {
+                smooth_core::config::PressStyle::Bubbly => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
+                smooth_core::config::PressStyle::Macos => scale(&v, None, 0.9, cx.motion.feedback(), Duration::ZERO),
+                smooth_core::config::PressStyle::Windows => scale(&v, None, 0.86, cx.motion.panel(), Duration::ZERO),
+            },
+            Poke::Up => match press {
+                smooth_core::config::PressStyle::Bubbly => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
+                smooth_core::config::PressStyle::Macos => scale(&v, None, 1.0, cx.motion.feedback(), Duration::ZERO),
+                smooth_core::config::PressStyle::Windows => scale(&v, None, 1.0, cx.motion.panel(), Duration::ZERO),
+            },
+            Poke::Hop(_) if press == smooth_core::config::PressStyle::Windows => scale(&v, None, 1.0, cx.motion.panel(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             // A smaller hop takes less time.
-            Poke::Hop(high) => play::hop(&v, up(high), cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0))),
-            Poke::Dip => play::dip(&v, up(-7.0), cx.motion.bounce()),
+            Poke::Hop(high) => {
+                let dur = cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0));
+                match press {
+                    smooth_core::config::PressStyle::Macos => play::dock_bounce(&v, up(high), dur),
+                    _ => play::hop(&v, up(high), dur),
+                }
+            }
+            Poke::Dip => match press {
+                smooth_core::config::PressStyle::Bubbly => play::dip(&v, up(-7.0), cx.motion.bounce()),
+                smooth_core::config::PressStyle::Macos => play::dip(&v, up(-3.0), cx.motion.feedback()),
+                smooth_core::config::PressStyle::Windows => scale(&v, Some(0.92), 1.0, cx.motion.panel(), Duration::ZERO),
+            },
         }
     }
     /// The pictures come out one after another, starting at the pointer. `at` is where along the page that is.

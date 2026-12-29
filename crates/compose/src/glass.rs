@@ -76,8 +76,8 @@ pub struct GlassStyle {
 
 impl GlassStyle {
     /// `round`: 1 for a shadow of round corners, 0 for one of square ones. `way`: where it falls, `(0, 1)` is down.
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, (strength, round): (f32, f32), way: (f32, f32)) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale * round).round());
+    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, (strength, round, radius): (f32, f32, f32), way: (f32, f32)) -> Result<GlassStyle> {
+        let (reach, corner) = ((radius.max(0.0) * scale).round(), (22.0 * scale * round).round());
         let make = || -> Result<CompositionNineGridBrush> {
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
@@ -90,7 +90,7 @@ impl GlassStyle {
             nine.SetSource(layer.brush())?;
             Ok(nine)
         };
-        let shadow = if strength > 0.0 { Some(make()?) } else { None };
+        let shadow = if strength > 0.0 && reach >= 1.0 { Some(make()?) } else { None };
         let drop = (reach * 0.18).round();
         let live_mode = matches!(backdrop, Backdrop::Live);
         Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop), liquid: None, raw_wall: None, scale, dark: true, live_mode })

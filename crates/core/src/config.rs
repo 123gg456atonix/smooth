@@ -104,6 +104,10 @@ choice!(
     Meters { Full, Compact, Number }
 );
 choice!(
+    /// How taskbar icons react when pressed and launched.
+    PressStyle { Bubbly, Macos, Windows }
+);
+choice!(
     /// What the pill shows while nothing is going on. `Weather` is the date until there is a forecast. `Nothing`: the pill is not on
     /// the bar until there is something to say.
     AtRest { Greeting, Date, Weather, Words, Dot, Nothing }
@@ -456,8 +460,15 @@ pub struct Look {
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
-    /// How dark the shadows are, in per cent. At 0 there are none.
-    pub shadows: f32,
+    /// Soft dark shadow behind the bar and panels.
+    pub shadow: bool,
+    /// Spread and blur radius of the shadow, in logical pixels (0 – 64).
+    pub shadow_radius: f32,
+    /// Opacity multiplier of the shadow (0.0 – 1.0).
+    pub shadow_opacity: f32,
+    /// Legacy percentage shadow setting accepted for old configs and migrated on load.
+    #[serde(skip_serializing, default)]
+    pub shadows: Option<f32>,
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
     pub corners: f32,
     pub border: Border,
@@ -483,6 +494,8 @@ pub struct Look {
     pub animations: Animations,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    /// How taskbar icons animate on press and launch.
+    pub press: PressStyle,
     pub marquee: bool,
     pub saving: Saving,
     pub album_colour: bool,
@@ -517,6 +530,8 @@ pub struct Bar {
     /// How far the bar is from the edge of the screen, in units of the interface.
     pub distance: f32,
     pub backing: Backing,
+    /// Opacity (0.0 – 1.0) of the dark strip behind the bar when a window is maximized.
+    pub maximized_shade: f32,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -788,6 +803,7 @@ impl Bar {
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
+        self.maximized_shade = if self.maximized_shade.is_finite() { self.maximized_shade.clamp(0.0, 1.0) } else { 0.0 };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
@@ -1136,7 +1152,10 @@ impl Default for Look {
             material: Material::Blur,
             glass: Glass::Live,
             tint: 0.62,
-            shadows: 100.0,
+            shadow: true,
+            shadow_radius: 34.0,
+            shadow_opacity: 1.0,
+            shadows: None,
             corners: 100.0,
             border: Border::Normal,
             glass_refraction: 68.0,
@@ -1152,6 +1171,7 @@ impl Default for Look {
             animations: Animations::Windows,
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            press: PressStyle::Bubbly,
             saving: Saving::Windows,
             marquee: true,
             album_colour: true,
@@ -1178,6 +1198,7 @@ impl Default for Bar {
             reserve_space: true,
             distance: 8.0,
             backing: Backing::Off,
+            maximized_shade: 0.0,
             icon_size: 26.0,
             magnify: true,
             growth: 1.4,
@@ -1453,9 +1474,15 @@ impl Config {
             pins.repair();
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        for part in [&mut self.look.shadows, &mut self.look.corners] {
-            *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
+        if let Some(legacy) = self.look.shadows.take() {
+            let pct = if legacy.is_finite() { legacy.clamp(0.0, 100.0).round() } else { 100.0 };
+            self.look.shadow = pct > 0.0;
+            self.look.shadow_opacity = pct / 100.0;
         }
+        self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0).round() } else { 34.0 };
+        self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
+        let corners = &mut self.look.corners;
+        *corners = if corners.is_finite() { corners.clamp(0.0, 100.0).round() } else { 100.0 };
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 68.0);
         self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 38.0);
@@ -1939,10 +1966,14 @@ mod tests {
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
-        for (key, part) in [("shadows", (|l| l.shadows) as fn(&Look) -> f32), ("corners", |l| l.corners)] {
-            let of = |v: &str| part(&Config::parse(&format!("[look]\n{key} = {v}")).look);
-            assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);
-        }
+        let of_corners = |v: &str| Config::parse(&format!("[look]\ncorners = {v}")).look.corners;
+        assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of_corners), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);
+        let legacy = Config::parse("[look]\nshadows = 35.4\n");
+        assert!((legacy.look.shadow_opacity - 0.35).abs() < 0.001 && legacy.look.shadow);
+        let legacy_off = Config::parse("[look]\nshadows = 0\n");
+        assert!(!legacy_off.look.shadow && legacy_off.look.shadow_opacity == 0.0);
+        let bad = Config::parse("[look]\nshadow_radius = 999\nshadow_opacity = -2\n[bar]\nmaximized_shade = 5\n");
+        assert_eq!((bad.look.shadow_radius, bad.look.shadow_opacity, bad.bar.maximized_shade), (64.0, 0.0, 1.0));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
 }

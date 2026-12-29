@@ -2,6 +2,7 @@
 pub mod bar;
 pub mod clips;
 pub mod home;
+pub mod layout_preview;
 pub mod marks;
 pub mod menu;
 pub mod note;

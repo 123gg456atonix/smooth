@@ -62,6 +62,8 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::Hush(..)
             | Act::EnableLiquidGlass
             | Act::ToggleGlassOptions
+            | Act::ToggleAccentWheel
+            | Act::AccentWheel
             | Act::Only(_)
             | Act::RestartExplorer
             | Act::Keyboard(_)
@@ -753,6 +755,11 @@ impl App {
                 self.st.glass_options = !self.st.glass_options;
                 self.dirty |= topic::VIEW;
             }
+            Act::ToggleAccentWheel => {
+                self.st.accent_open = !self.st.accent_open;
+                self.dirty |= topic::VIEW;
+            }
+            Act::AccentWheel => {}
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

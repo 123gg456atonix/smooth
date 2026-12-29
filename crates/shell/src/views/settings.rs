@@ -360,7 +360,10 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.material",
             "look.glass",
             "look.tint",
-            "look.shadows",
+            "look.shadow",
+            "look.shadow_radius",
+            "look.shadow_opacity",
+            "bar.maximized_shade",
             "look.corners",
             "look.border",
             "look.glass_refraction",
@@ -376,6 +379,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.animations",
             "look.style",
             "look.speed",
+            "look.press",
             "look.marquee",
             "look.saving",
             "look.album_colour",
@@ -628,7 +632,14 @@ fn look(l: &mut List) {
             let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
             l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
         }
-        l.amount(tr("Shadows"), &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
+        l.toggle(tr("Shadows"), "", cfg.look.shadow, |c| c.look.shadow ^= true);
+        if cfg.look.shadow {
+            l.amount(tr("Shadow radius"), &format!("{:.0} px", cfg.look.shadow_radius), cfg.look.shadow_radius / 64.0, Slide::ShadowRadius);
+            l.amount(tr("Shadow opacity"), &percent(cfg.look.shadow_opacity * 100.0), cfg.look.shadow_opacity, Slide::ShadowOpacity);
+        }
+        let op = cfg.bar.maximized_shade.clamp(0.0, 1.0);
+        let shade_lbl = if op <= 0.005 { tr("Off").to_string() } else { percent(op * 100.0) };
+        l.amount(tr("Darken when maximized"), &shade_lbl, op, Slide::MaximizedShade);
     }
     l.amount(tr("Round corners"), &percent(cfg.look.corners), cfg.look.corners / 100.0, Slide::Corners);
     if own {
@@ -656,6 +667,7 @@ fn look(l: &mut List) {
     }
     l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
     l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
+    l.pick(tr("Press style"), "", picks!(cfg.look.press, look.press; tr("Bubbly") => PressStyle::Bubbly, "macOS" => PressStyle::Macos, "Windows" => PressStyle::Windows));
     l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
 }
 
@@ -731,20 +743,23 @@ fn bar(l: &mut List) {
         l.toggle(tr("Come out when a program wants you"), tr("And stay until you have looked at it"), cfg.bar.on_alert, |c| c.bar.on_alert ^= true);
     }
     l.section(tr("Layout"));
-    let layout = |to: Layout| -> Change { Rc::new(move |c: &mut Config| c.bar.arrange(to)) };
     let now = cfg.bar.layout();
-    l.pick(tr("Islands"), "", &[(tr("Middle"), Layout::Middle), (tr("As in Windows"), Layout::Windows)].map(|(name, to)| (name, now == Some(to), layout(to))));
+    let preview_r = l.a.cut_top(super::layout_preview::HEIGHT);
+    l.a.cut_top(8.0);
+    if !l.dry {
+        super::layout_preview::draw(l.ui, preview_r, now, cfg.bar.edge, cfg.bar.backing);
+    }
     l.pick(
         tr("Background behind the bar"),
         tr("One strip of glass from side to side"),
         picks!(cfg.bar.backing, bar.backing; tr("Off") => Backing::Off, tr("When maximised") => Backing::Filled, tr("Always") => Backing::Always),
     );
     l.toggle(tr("Lock the layout"), tr("Islands and apps stay where they are"), cfg.bar.locked, |c| c.bar.locked ^= true);
-    l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
     if !cfg.bar.edge.upright() {
         l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
     }
     l.pick(tr("Mouse wheel over the bar"), "", picks!(cfg.bar.scrolling, bar.scrolling; tr("Volume") => Scrolling::Volume, tr("Switch desktops") => Scrolling::Desktops));
+    l.button(tr("Reset the layout"), tr("The islands you see at the start come back to their places"), tr("Reset"), Act::Set(Rc::new(|c| c.bar.reset_layout())));
 }
 
 fn islands(l: &mut List) {
@@ -1424,41 +1439,122 @@ fn about(l: &mut List) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
+fn hue_wheel_bitmap(size: u32) -> std::rc::Rc<smooth_compose::Bitmap> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<u32, std::rc::Rc<smooth_compose::Bitmap>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    CACHE.with(|cache| {
+        if let Some(b) = cache.borrow().get(&size) {
+            return b.clone();
+        }
+        let s = size as usize;
+        let mut bgra = vec![0u8; s * s * 4];
+        let half = size as f32 / 2.0;
+        let radius = half - 1.0;
+        for y in 0..s {
+            for x in 0..s {
+                let dx = x as f32 + 0.5 - half;
+                let dy = y as f32 + 0.5 - half;
+                let dist = dx.hypot(dy);
+                if dist <= radius + 1.0 {
+                    let aa = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                    let sat = (dist / radius).clamp(0.0, 1.0);
+                    let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                    let col = smooth_core::color::Color::from_hsv(hue, sat, 1.0);
+                    let i = (y * s + x) * 4;
+                    bgra[i] = (col.b * aa * 255.0).round() as u8;
+                    bgra[i + 1] = (col.g * aa * 255.0).round() as u8;
+                    bgra[i + 2] = (col.r * aa * 255.0).round() as u8;
+                    bgra[i + 3] = (aa * 255.0).round() as u8;
+                }
+            }
+        }
+        let bmp = smooth_compose::Bitmap::new(size, size, bgra);
+        cache.borrow_mut().insert(size, bmp.clone());
+        bmp
+    })
+}
+
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
-    let c = l.ui.c;
-    let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf", "#ffffff"];
-    let mut x = q.right();
-    for hex in choices.iter().rev() {
-        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
-        x -= 29.0;
-        let letter = match *hex {
-            "" => "A",
-            "windows" => "W",
-            _ => "",
-        };
-        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
-        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        if *hex == "#ffffff" {
-            // It would be lost on light glass.
-            l.ui.p.ring(r.cx(), r.cy(), 9.6, 1.0, 1.0, c.faint, c.faint);
+    let is_custom = !cur.is_empty() && cur != "windows";
+    let custom_col = smooth_core::color::Color::parse(&cur).unwrap_or(st.accent);
+    let wheel_open = st.accent_open;
+
+    if let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 132.0) {
+        let c = l.ui.c;
+        let mut x = q.right();
+
+        let wr = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 34.0;
+        let mini = hue_wheel_bitmap(64);
+        l.ui.p.image(&mini, wr.center(22.0, 22.0), 11.0, 1.0);
+        if is_custom {
+            l.ui.p.circle(wr.cx(), wr.cy(), 5.5, custom_col);
+            l.ui.p.ring(wr.cx(), wr.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        } else if wheel_open {
+            l.ui.p.ring(wr.cx(), wr.cy(), 12.6, 1.8, 1.0, c.accent, c.accent);
         }
-        if !letter.is_empty() {
-            l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));
+        l.ui.spot(wr, tr("Custom colour wheel"), 13.0, Act::ToggleAccentWheel).role = Role::Radio(is_custom);
+
+        let win_r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 34.0;
+        let win_col = st.look.accent.map(|v| smooth_core::color::readable(smooth_core::color::rgb(v))).unwrap_or(st.accent);
+        l.ui.p.circle(win_r.cx(), win_r.cy(), 10.0, win_col);
+        l.ui.center("W", win_r, 11.0, 600, c.on_accent);
+        if cur == "windows" {
+            l.ui.p.ring(win_r.cx(), win_r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
-        if *hex == cur {
-            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        l.ui.spot(win_r, tr("As in Windows"), 13.0, Act::Set(Rc::new(|c| c.look.accent = "windows".into()))).role = Role::Radio(cur == "windows");
+
+        let auto_r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        l.ui.p.circle(auto_r.cx(), auto_r.cy(), 10.0, st.accent);
+        l.ui.center("A", auto_r, 11.0, 600, c.on_accent);
+        if cur.is_empty() {
+            l.ui.p.ring(auto_r.cx(), auto_r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
-        let v = hex.to_string();
-        let name = match *hex {
-            "" => tr("Automatic"),
-            "windows" => tr("As in Windows"),
-            _ => hex,
-        };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+        l.ui.spot(auto_r, tr("Automatic"), 13.0, Act::Set(Rc::new(|c| c.look.accent.clear()))).role = Role::Radio(cur.is_empty());
+    }
+
+    if wheel_open {
+        let mut r = l.a.cut_top(168.0);
+        l.a.cut_top(6.0);
+        if !l.dry {
+            let c = l.ui.c;
+            l.ui.p.fill(r, 14.0, c.card);
+            r = r.inset(16.0, 14.0);
+            let wheel_sz = r.h.min(140.0);
+            let wheel = r.cut_left(wheel_sz).center(wheel_sz, wheel_sz);
+            let bmp = hue_wheel_bitmap(224);
+            l.ui.p.image(&bmp, wheel, wheel_sz / 2.0, 1.0);
+
+            let active = if is_custom { custom_col } else { st.accent };
+            let (h, s, v) = active.hsv();
+            let rad = wheel_sz / 2.0 - 1.0;
+            let ang = h.to_radians();
+            let mx = wheel.cx() + ang.cos() * s * rad;
+            let my = wheel.cy() + ang.sin() * s * rad;
+            l.ui.p.circle(mx, my, 8.5, smooth_core::color::Color::BLACK.alpha(0.35));
+            l.ui.p.circle(mx, my, 7.0, active);
+            l.ui.p.ring(mx, my, 7.0, 2.0, 1.0, smooth_core::color::Color::WHITE, smooth_core::color::Color::WHITE);
+            l.ui.spot(wheel, tr("Colour wheel"), wheel_sz / 2.0, Act::AccentWheel).glow = None;
+
+            r.cut_left(20.0);
+            let mut top = r.cut_top(38.0);
+            let sw = top.cut_left(36.0).center(34.0, 34.0);
+            l.ui.p.circle(sw.cx(), sw.cy(), 17.0, active);
+            l.ui.p.ring(sw.cx(), sw.cy(), 17.0, 1.2, 1.0, c.line, c.line);
+            top.cut_left(12.0);
+            let hex_r = rect(top.x, top.cy() - 16.0, 128.0_f32.min(top.w), 32.0);
+            l.ui.field(hex_r, Field::AccentHex, "#RRGGBB", None, 13.5);
+
+            r.cut_top(18.0);
+            l.ui.text(tr("Brightness"), r.cut_top(20.0), 12.0, 600, c.dim);
+            r.cut_top(4.0);
+            let norm_v = ((v - 0.25) / 0.75).clamp(0.0, 1.0);
+            l.ui.slider(r.cut_top(30.0), norm_v, None, tr("Brightness"), Slide::AccentValue);
+        }
     }
 }
 
