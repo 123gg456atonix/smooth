@@ -14,7 +14,11 @@ const LIST: f32 = 186.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    let mut out: Vec<Tab> = [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect();
+    if !st.downloads.is_empty() {
+        out.insert(0, Tab::Downloads);
+    }
+    out
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
@@ -94,6 +98,7 @@ pub fn draw(ui: &mut Ui) {
                     Tab::Stash => (tr("Stash"), 0),
                     Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
+                    Tab::Downloads => ("Downloads", st.downloads.len()),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
             })
@@ -117,6 +122,7 @@ pub fn draw(ui: &mut Ui) {
                     ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
                 }
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
+                Tab::Downloads => ui.empty(list, g::DOWNLOAD, "No downloads", "Active downloads appear here"),
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
@@ -289,6 +295,7 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len(),
         Tab::Notes => st.notes.len(),
+        Tab::Downloads => st.downloads.len(),
     }
 }
 fn row_height(t: Tab) -> f32 {
@@ -296,6 +303,7 @@ fn row_height(t: Tab) -> f32 {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
         Tab::Notes => 62.0,
+        Tab::Downloads => 88.0,
     }
 }
 pub fn ago(st: &State, utc: i64) -> String {
@@ -314,6 +322,83 @@ pub fn body(ui: &mut Ui) {
     let mut a = ui.p.area();
     let h = row_height(t);
     match t {
+        Tab::Downloads => {
+            for d in &st.downloads {
+                let r = a.cut_top(h).inset(0.0, 3.0);
+                ui.card(r);
+                let mut inside = r.inset(13.0, 8.0);
+                let (name, _, value) = super::bar::download_labels(d);
+                let mut top = inside.cut_top(22.0);
+                if d.source == "Steam" {
+                    ui.icon_button(top.cut_right(26.0).center(22.0, 22.0), g::PAUSE, tr("Pause"), Act::SteamHold(true));
+                }
+                ui.right(&value, top.cut_right(64.0), 13.0, 600, c.accent);
+                ui.text(name, top, 13.5, 600, c.text);
+                let mut sub = inside.cut_top(18.0);
+                if let Some((done, total)) = d.bytes {
+                    let amount = if total > 0 { format!("{} / {}", bytes(done), bytes(total)) } else { bytes(done) };
+                    ui.right(&amount, sub.cut_right(160.0), 11.5, 400, c.dim);
+                }
+                ui.text(d.source, sub, 11.5, 400, c.dim);
+                inside.cut_top(4.0);
+                let line = inside.cut_top(4.0);
+                ui.p.fill(line, 2.0, c.track);
+                let progress = d.percent.map_or(0.0, |n| (n / 100.0).clamp(0.0, 1.0) as f32);
+                if progress > 0.0 {
+                    ui.p.fill(rect(line.x, line.y, line.w * progress, line.h), 2.0, c.accent);
+                }
+                inside.cut_top(5.0);
+                if let Some(rate) = d.speed {
+                    ui.text(&format!("↓ {}", super::bar::mbps(rate as f64)), inside, 12.0, 600, c.good);
+                }
+                let eta = d.eta.map_or_else(|| "--:--".into(), |s| format!("≈ {}", smooth_core::date::countdown(s)));
+                ui.right(&eta, inside, 12.0, 400, c.dim);
+                ui.spot(r, name, 12.0, super::bar::launcher_action(st, d.source)).detail = format!("{} · {}", d.source, value);
+            }
+            if !st.steam_speeds.is_empty() && a.h >= 84.0 {
+                let card = a.cut_top(92.0).inset(0.0, 4.0);
+                ui.card(card);
+                let peak = st.steam_speeds.iter().chain(st.steam_disk_speeds.iter()).copied().fold(64.0 * 1024.0, f32::max);
+                const BARS: usize = 40;
+                let mut dl: Vec<f32> = st.steam_speeds.iter().map(|v| (v / peak).clamp(0.0, 1.0)).collect();
+                let mut dk: Vec<f32> = st.steam_disk_speeds.iter().map(|v| (v / peak).clamp(0.0, 1.0)).collect();
+                if dl.len() > BARS {
+                    dl = dl.split_off(dl.len() - BARS);
+                }
+                if dk.len() > BARS {
+                    dk = dk.split_off(dk.len() - BARS);
+                }
+                while dl.len() < BARS {
+                    dl.insert(0, 0.0);
+                }
+                while dk.len() < BARS {
+                    dk.insert(0, 0.0);
+                }
+                let dl_col = smooth_core::color::rgb(0x1A9FFF).alpha(0.75);
+                let dk_col = smooth_core::color::rgb(0x76C927);
+                let mut lx = card.x + 12.0;
+                ui.p.fill(rect(lx, card.y + 8.0, 6.0, 9.0), 1.5, dl_col);
+                lx += 10.0;
+                ui.text("Network", rect(lx, card.y + 5.0, 52.0, 15.0), 10.5, 400, c.dim);
+                lx += 49.0;
+                ui.p.fill(rect(lx, card.y + 11.5, 10.0, 2.5), 1.0, dk_col);
+                lx += 14.0;
+                ui.text("Disk", rect(lx, card.y + 5.0, 60.0, 15.0), 10.5, 400, c.dim);
+                ui.right(&super::bar::mbps(peak as f64), rect(card.x, card.y + 5.0, card.w - 10.0, 14.0), 10.5, 400, c.faint);
+                let plot = rect(card.x + 12.0, card.y + 24.0, card.w - 24.0, card.h - 32.0);
+                let slot = plot.w / BARS as f32;
+                let bar_w = (slot * 0.58).max(2.0);
+                for (i, v) in dl.iter().enumerate() {
+                    if *v > 0.002 {
+                        let bh = (*v * plot.h).max(2.0);
+                        let x = plot.x + i as f32 * slot + (slot - bar_w) / 2.0;
+                        ui.p.fill(rect(x, plot.bottom() - bh, bar_w, bh), 1.0, dl_col);
+                    }
+                }
+                let line_area = rect(plot.x + slot / 2.0, plot.y, (plot.w - slot).max(1.0), plot.h);
+                ui.p.polyline(line_area, &dk, 2.0, dk_col);
+            }
+        }
         Tab::Stash => {
             for i in &st.stash.items {
                 let mut r = a.cut_top(h);

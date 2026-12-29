@@ -791,12 +791,16 @@ impl App {
                     self.st.mouse_stale = false;
                 }
             }
-            Tick::Steam if self.st.cfg.bar.order.contains(&Island::Steam) => jobs::steam(&self.link),
+            Tick::Steam if self.st.cfg.alerts.downloads => {
+                let b = os::downloads::Browsers { chromium: self.st.cfg.alerts.chromium_downloads, firefox: self.st.cfg.alerts.firefox_downloads };
+                jobs::downloads(&self.link, true, b);
+            }
             Tick::Steam => {
-                (self.st.steam, self.st.steam_picture) = (None, None);
+                self.st.downloads.clear();
+                self.st.download_chart_key = None;
                 self.st.steam_speeds.clear();
                 self.st.steam_disk_speeds.clear();
-                self.dirty |= topic::STEAM;
+                self.dirty |= topic::DOWNLOADS;
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -1413,31 +1417,42 @@ impl App {
                 st.readings = v;
                 self.dirty |= topic::ALL;
             }
-            Msg::Steam(p, picture) => {
-                match picture {
-                    Some(p) if st.steam_picture.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) => {}
-                    p => st.steam_picture = p.map(|p| (p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()))),
-                }
-                if st.steam.as_ref().map(|s| s.app) != p.as_ref().map(|s| s.app) {
+            Msg::Downloads(report) => {
+                let first_key = report.active.first().map(|d| (d.source, d.name.clone()));
+                if st.download_chart_key != first_key {
+                    st.download_chart_key = first_key;
                     st.steam_speeds.clear();
                     st.steam_disk_speeds.clear();
                 }
-                if let Some(p) = p.as_ref().filter(|p| p.speed > 0.0 || p.disk_speed > 0.0) {
-                    st.steam_speeds.push_back(p.speed as f32);
-                    st.steam_disk_speeds.push_back(p.disk_speed as f32);
-                    if st.steam_speeds.len() > 90 {
-                        st.steam_speeds.pop_front();
-                    }
-                    if st.steam_disk_speeds.len() > 90 {
-                        st.steam_disk_speeds.pop_front();
+                if let Some(d) = report.active.first() {
+                    let dl = d.speed.unwrap_or(0) as f32;
+                    let dk = d.disk_speed.unwrap_or(0) as f32;
+                    if dl > 0.0 || dk > 0.0 {
+                        st.steam_speeds.push_back(dl);
+                        st.steam_disk_speeds.push_back(dk);
+                        if st.steam_speeds.len() > 90 {
+                            st.steam_speeds.pop_front();
+                        }
+                        if st.steam_disk_speeds.len() > 90 {
+                            st.steam_disk_speeds.pop_front();
+                        }
                     }
                 }
-                if st.steam != p || p.is_some() {
-                    st.steam = p;
-                    self.dirty |= topic::STEAM;
+                if st.downloads != report.active {
+                    st.downloads = report.active;
+                    self.dirty |= topic::DOWNLOADS;
+                } else if !st.downloads.is_empty() {
+                    self.dirty |= topic::DOWNLOADS;
                 }
-                let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
-                self.after(Tick::Steam, if self.st.steam.is_some() && seen { 2000 } else { 6000 });
+                for (d, failed) in report.notices {
+                    if self.st.cfg.alerts.in_pill && !self.quiet() {
+                        let title = if failed { "Download failed" } else { "Download complete" };
+                        let note = notify::Note { id: 0, app: d.source.into(), aumid: String::new(), title: title.into(), body: d.name.clone(), at: util::now(), face: None, link: None };
+                        self.st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Download { source: d.source, failed } });
+                        self.dirty |= topic::NOTES;
+                    }
+                }
+                self.after(Tick::Steam, report.next_ms);
             }
             Msg::Mouse(m) => {
                 match m {
@@ -2736,7 +2751,8 @@ impl App {
         if was.widgets != now.widgets || (was.bar.order != now.bar.order && now.bar.order.contains(&Island::Custom)) {
             self.after(Tick::Widgets, 0);
         }
-        if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Steam) != was.bar.order.contains(&Island::Steam) {
+        if was.alerts.downloads != now.alerts.downloads || was.alerts.chromium_downloads != now.alerts.chromium_downloads || was.alerts.firefox_downloads != now.alerts.firefox_downloads {
+            self.cancel(Tick::Steam);
             self.after(Tick::Steam, 0);
         }
         if was.bar.mouse_battery != now.bar.mouse_battery {

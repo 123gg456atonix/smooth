@@ -66,7 +66,7 @@ pub enum Msg {
     Lyrics(String, Option<Lyrics>),
     Readings(Vec<Reading>),
     Mouse(Option<os::mouse::Mouse>),
-    Steam(Option<smooth_core::steam::Progress>, Option<Arc<Pixels>>),
+    Downloads(os::downloads::Report),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -1143,32 +1143,14 @@ pub fn mouse(link: &Link) {
     });
 }
 
-/// Follows active Steam, Chromium, and Firefox downloads (prefers active Steam, then browser, then paused Steam).
-pub fn steam(link: &Link) {
-    struct Watches {
-        steam: Option<os::steam::Watch>,
-        browser: os::downloads::Watch,
-    }
-    static WATCH: Mutex<Option<Watches>> = Mutex::new(None);
+/// Follows active Steam, Chromium-based, and Firefox-based downloads without opening History.
+pub fn downloads(link: &Link, enabled: bool, browsers: os::downloads::Browsers) {
+    static MONITOR: Mutex<Option<os::downloads::Monitor>> = Mutex::new(None);
     let link = link.clone();
     thread("downloads", move || {
-        let mut guard = WATCH.lock().unwrap_or_else(|e| e.into_inner());
-        let w = guard.get_or_insert_with(|| Watches { steam: os::steam::Watch::new(), browser: os::downloads::Watch::new() });
-        let sp = w.steam.as_mut().and_then(|s| s.look());
-        let bp = w.browser.look();
-        let (p, picture) = match (sp, bp) {
-            (Some(s), _) if !s.paused => {
-                let pic = w.steam.as_ref().and_then(|s| s.picture());
-                (Some(s), pic)
-            }
-            (_, Some(b)) => (Some(b), None),
-            (Some(s), None) => {
-                let pic = w.steam.as_ref().and_then(|s| s.picture());
-                (Some(s), pic)
-            }
-            (None, None) => (None, None),
-        };
-        link.send(Msg::Steam(p, picture));
+        let mut guard = MONITOR.lock().unwrap_or_else(|e| e.into_inner());
+        let mon = guard.get_or_insert_with(os::downloads::Monitor::default);
+        link.send(Msg::Downloads(mon.poll(enabled, browsers)));
     });
 }
 

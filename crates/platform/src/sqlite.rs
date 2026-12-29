@@ -16,7 +16,6 @@ extern "system" {
     fn sqlite3_finalize(st: *mut c_void) -> c_int;
 }
 const READONLY: c_int = 1;
-const OPEN_URI: c_int = 0x40;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 
@@ -29,16 +28,6 @@ impl Db {
         // It has to be closed even when opening it failed.
         let mut db = Db(null_mut());
         let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, READONLY, null()) } == 0;
-        ok.then_some(db)
-    }
-    /// Opens a live SQLite database read-only without copying or acquiring locks.
-    /// Reads committed changes from rollback-journal browser databases like Chrome's `History`.
-    pub fn open_nolock(path: &Path) -> Option<Db> {
-        let raw = path.to_string_lossy().replace('\\', "/");
-        let encoded = raw.replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
-        let uri = CString::new(format!("file:///{encoded}?mode=ro&nolock=1")).ok()?;
-        let mut db = Db(null_mut());
-        let ok = unsafe { sqlite3_open_v2(uri.as_ptr(), &mut db.0, READONLY | OPEN_URI, null()) } == 0;
         ok.then_some(db)
     }
     /// Every value as text, nothing as an empty one. `arg` stands for `?1`. `None` when the
@@ -86,6 +75,5 @@ mod tests {
         assert_eq!(db.rows(c"SELECT 'zażółć', ?1 + 1, NULL UNION ALL SELECT x'41', 2.5, ''", 41).unwrap(), [["zażółć", "42", ""], ["A", "2.5", ""]]);
         assert!(db.rows(c"SELECT x FROM nothing", 0).is_none());
         assert!(Db::open(Path::new(r"C:\no\such.db")).is_none());
-        assert!(Db::open_nolock(Path::new(r"C:\no\such.db")).is_none());
     }
 }

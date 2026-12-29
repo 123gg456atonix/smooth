@@ -119,8 +119,6 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Custom,
-    /// There only while Steam downloads something.
-    Steam,
 }
 
 impl Island {
@@ -140,7 +138,6 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
         Island::Custom,
-        Island::Steam,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -331,6 +328,12 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// Show active downloads (Steam and enabled browsers) in the pill and Home.
+    pub downloads: bool,
+    /// Track Chromium-based browser downloads (Chrome, Edge, Brave, etc.) without an extension.
+    pub chromium_downloads: bool,
+    /// Track Firefox-family browser downloads without an extension.
+    pub firefox_downloads: bool,
     pub muted: Vec<String>,
 }
 
@@ -491,7 +494,19 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, sound: false, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            sound: false,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            downloads: false,
+            chromium_downloads: false,
+            firefox_downloads: false,
+            muted: vec![],
+        }
     }
 }
 impl Default for Games {

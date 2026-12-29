@@ -115,6 +115,7 @@ pub enum Tab {
     Stash,
     Todo,
     Notes,
+    Downloads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -332,6 +333,10 @@ pub enum To {
     Sender,
     /// A thread of T3 Code.
     Thread(String),
+    Download {
+        source: &'static str,
+        failed: bool,
+    },
     Update,
 }
 
@@ -391,6 +396,7 @@ pub enum Pill {
     Shot,
     Code,
     Timer,
+    Download,
     Media,
     /// When it starts, and its title.
     Next(i64, String),
@@ -435,11 +441,12 @@ pub struct State {
     pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
     pub mouse: Option<os::mouse::Mouse>,
     pub mouse_stale: bool,
-    pub steam: Option<smooth_core::steam::Progress>,
-    pub steam_picture: Option<(Arc<Pixels>, Rc<Bitmap>)>,
-    /// How fast the Steam download has been, sampled every two seconds.
+    pub downloads: Vec<os::downloads::Download>,
+    /// Tracks which download source/name the chart history belongs to.
+    pub download_chart_key: Option<(&'static str, String)>,
+    /// Download speed history in bytes/sec.
     pub steam_speeds: VecDeque<f32>,
-    /// How fast Steam has written to disk, aligned sample-for-sample with `steam_speeds`.
+    /// Disk write speed history in bytes/sec, aligned with `steam_speeds`.
     pub steam_disk_speeds: VecDeque<f32>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
@@ -554,8 +561,8 @@ impl State {
             peripheral_batteries: None,
             mouse: None,
             mouse_stale: false,
-            steam: None,
-            steam_picture: None,
+            downloads: vec![],
+            download_chart_key: None,
             steam_speeds: VecDeque::new(),
             steam_disk_speeds: VecDeque::new(),
             screens: vec![],
@@ -777,6 +784,8 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
+        } else if !self.downloads.is_empty() {
+            Pill::Download
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {

@@ -202,7 +202,6 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Batteries => "Device batteries",
         Island::ShowDesktop => tr("Show desktop"),
         Island::Custom => "Custom widgets",
-        Island::Steam => "Download notifier",
     }
 }
 
@@ -343,8 +342,7 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                let sub = if i == Island::Steam { "Shows active Steam and browser downloads" } else { "" };
-                l.switch(island_name(i), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
@@ -407,6 +405,11 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle("Downloads", "Steam and browser downloads in the pill and Home", cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
+            if cfg.alerts.downloads {
+                l.toggle("Chrome · Edge · Brave", "Downloads without an extension", cfg.alerts.chromium_downloads, |c| c.alerts.chromium_downloads ^= true);
+                l.toggle("Firefox", "Downloads without an extension", cfg.alerts.firefox_downloads, |c| c.alerts.firefox_downloads ^= true);
+            }
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
