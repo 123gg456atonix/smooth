@@ -496,7 +496,7 @@ impl Overlay {
             return;
         }
         self.style.raw_wall = Some(wall.clone());
-        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip].into_iter().flatten()) {
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
             let _ = s.glass.update_raw_wall(wall.clone());
         }
         if let Some(b) = &self.band {
@@ -509,7 +509,7 @@ impl Overlay {
             return;
         }
         self.style.liquid = Some(liq);
-        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip].into_iter().flatten()) {
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
             let _ = s.glass.update_liquid(liq);
         }
         if let Some(b) = &self.band {

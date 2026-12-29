@@ -233,6 +233,14 @@ impl List<'_, '_, '_> {
         let color = self.ui.c.text;
         self.ui.right(label, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
     }
+    fn collapse(&mut self, title: &str, sub: &str, open: bool, act: Act) {
+        if let Some(r) = self.card(title, sub, 28.0) {
+            let q = r.inset(ROW_PAD, 0.0);
+            let ch = if open { g::DOWN } else { g::RIGHT };
+            self.ui.p.icon(ch, rect(q.right() - 18.0, q.cy() - 9.0, 18.0, 18.0), 13.0, self.ui.c.dim);
+            self.ui.spot(r, title, ROW_RADIUS, act);
+        }
+    }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
@@ -567,7 +575,7 @@ fn look(l: &mut List) {
                 ],
             );
             if cfg.look.material == Material::Glass {
-                l.switch(tr("Liquid Glass options"), tr("Refraction, depth, dispersion, frost, light and splay"), st.glass_options, Act::ToggleGlassOptions);
+                l.collapse(tr("Liquid Glass options"), tr("Refraction, depth, dispersion, frost, light and splay"), st.glass_options, Act::ToggleGlassOptions);
                 if st.glass_options {
                     l.amount(tr("Refraction"), &percent(cfg.look.glass_refraction), cfg.look.glass_refraction / 100.0, Slide::GlassRefraction);
                     l.amount(tr("Depth"), &format!("{:.0} px", cfg.look.glass_depth), (cfg.look.glass_depth - 4.0) / 56.0, Slide::GlassDepth);

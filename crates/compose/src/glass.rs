@@ -285,7 +285,7 @@ impl Glass {
             }
             if let Some(gl) = gl_slot.as_mut() {
                 if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), self.settled(Instant::now()), &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
-                    let _ = gl.visual.SetIsVisible(true);
+                    let _ = gl.visual.SetIsVisible(!self.bare.get());
                     cache.last_key = Some(key);
                 }
             }
@@ -404,10 +404,13 @@ impl Glass {
         }
         let ov = self.rim.Size()?;
         if let Some(liq) = s.liquid {
-            if s.raw_wall.is_none() {
+            if matches!(s.backdrop, Backdrop::Solid) {
                 self.liquid_cache.replace(None);
                 self.release_lens();
             } else {
+                // Always keep `liquid_cache` initialized even when `s.raw_wall` is still `None`
+                // on startup; otherwise `update_raw_wall()` would return early forever on bar
+                // islands created before the first `Msg::GlassFrame`.
                 self.liquid_cache.replace(Some(LiquidCache { params: liq, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, bevel_only: s.live_mode, last_key: None }));
                 if self.visible() {
                     let cur = self.shape(Instant::now());
@@ -467,6 +470,10 @@ impl Glass {
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
+        if let Some(cache) = self.liquid_cache.borrow_mut().as_mut() {
+            cache.overlay = (w, h);
+            cache.last_key = None;
+        }
         self.content.Parent()?.cast::<Visual>()?.SetSize(s)
     }
 
@@ -552,6 +559,7 @@ impl Glass {
         self.visible.set(true);
         self.fade_until.set(None);
         self.root.SetIsVisible(true)?;
+        let _ = self.bake_liquid(self.shape(Instant::now()), true);
         fade(&self.root, None, 1.0, Duration::ZERO, Duration::ZERO)?;
         scale(&self.root, None, 1.0, None, Duration::ZERO)
     }
@@ -571,8 +579,13 @@ impl Glass {
         if self.bare.replace(on) == on {
             return Ok(());
         }
+        let target = if on { 0.0 } else { 1.0 };
         let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
-        parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
+        parts.iter().try_for_each(|v| fade(v, None, target, time, Duration::ZERO))?;
+        if let Some(gl) = self.gpu_lens.borrow().as_ref() {
+            fade(&gl.visual, None, target, time, Duration::ZERO)?;
+        }
+        Ok(())
     }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {
@@ -630,6 +643,7 @@ impl Glass {
         self.visible.set(true);
         self.fade_until.set(None);
         self.root.SetIsVisible(true)?;
+        let _ = self.bake_liquid(self.shape(Instant::now()), true);
         fade(&self.root, from, 1.0, time, Duration::ZERO)
     }
     pub fn fade_out(&self, time: Duration) -> Result<()> {
