@@ -87,9 +87,7 @@ fn embedded_logo(bytes: &'static [u8]) -> Option<std::rc::Rc<smooth_compose::Bit
     }
     CACHE.with(|c| {
         let mut map = c.borrow_mut();
-        map.entry(bytes.as_ptr() as usize)
-            .or_insert_with(|| smooth_platform::image::decode(bytes, 0).ok().map(|p| smooth_compose::Bitmap::new(p.w, p.h, p.bgra)))
-            .clone()
+        map.entry(bytes.as_ptr() as usize).or_insert_with(|| smooth_platform::image::decode(bytes, 0).ok().map(|p| smooth_compose::Bitmap::new(p.w, p.h, p.bgra))).clone()
     })
 }
 fn brand_png(maker: &str, dark: bool) -> Option<&'static [u8]> {

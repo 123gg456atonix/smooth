@@ -410,7 +410,6 @@ pub enum Act {
     /// As administrator?
     Terminal(bool),
     Url(String),
-    SteamHold(bool),
     /// Steam downloads, in the window it has open if there is one.
     Steam,
     Reveal(String),

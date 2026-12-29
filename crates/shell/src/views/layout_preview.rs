@@ -44,21 +44,27 @@ const FRAME_STROKE_ALPHA: f32 = 0.65;
 /// Total vertical height consumed by the side-by-side picker row.
 pub const HEIGHT: f32 = CARD_HEIGHT;
 
+struct Preset<'a> {
+    layout: Layout,
+    title: &'a str,
+    subtitle: &'a str,
+    selected: bool,
+    edge: Edge,
+    backing: Backing,
+}
+
 /// Draws the interactive side-by-side `Layout::Middle` vs `Layout::Windows` card picker.
 pub fn draw(ui: &mut Ui, row: Rect, current: Option<Layout>, edge: Edge, backing: Backing) {
-    let presets: [(Layout, &str, &str); 2] = [
-        (Layout::Middle, tr("Middle"), tr("Islands grouped together")),
-        (Layout::Windows, tr("As in Windows"), tr("Apps left, status right")),
-    ];
+    let presets: [(Layout, &str, &str); 2] = [(Layout::Middle, tr("Middle"), tr("Islands grouped together")), (Layout::Windows, tr("As in Windows"), tr("Apps left, status right"))];
     let card_w = ((row.w - CARD_GAP) * 0.5).floor();
     for (idx, (layout, title, subtitle)) in presets.iter().enumerate() {
         let card = rect(row.x + idx as f32 * (card_w + CARD_GAP), row.y, card_w, row.h);
-        let selected = current == Some(*layout);
-        draw_card(ui, card, *layout, title, subtitle, selected, edge, backing);
+        draw_card(ui, card, Preset { layout: *layout, title, subtitle, selected: current == Some(*layout), edge, backing });
     }
 }
 
-fn draw_card(ui: &mut Ui, card: Rect, layout: Layout, title: &str, subtitle: &str, selected: bool, edge: Edge, backing: Backing) {
+fn draw_card(ui: &mut Ui, card: Rect, p: Preset<'_>) {
+    let Preset { layout, title, subtitle, selected, edge, backing } = p;
     let c = ui.c;
     let fill = if selected { c.card.mix(c.accent, SELECTED_WASH_ALPHA) } else { c.card };
     ui.p.fill(card, CARD_RADIUS, fill);
@@ -83,12 +89,7 @@ fn draw_card(ui: &mut Ui, card: Rect, layout: Layout, title: &str, subtitle: &st
     }
 
     let to = layout;
-    ui.spot(
-        card,
-        title,
-        CARD_RADIUS,
-        Act::Set(Rc::new(move |cfg| cfg.bar.arrange(to))),
-    );
+    ui.spot(card, title, CARD_RADIUS, Act::Set(Rc::new(move |cfg| cfg.bar.arrange(to))));
 }
 
 fn draw_mini_screen(ui: &Ui, screen: Rect, layout: Layout, edge: Edge, backing: Backing, selected: bool) {
@@ -109,11 +110,7 @@ fn draw_mini_screen(ui: &Ui, screen: Rect, layout: Layout, edge: Edge, backing: 
         ui.p.fill(strip, STRIP_RADIUS, c.text.alpha(STRIP_BACKING_ALPHA));
     }
 
-    let (pill_len, apps_len, status_len) = if upright {
-        (PILL_LEN_V, APPS_LEN_V, STATUS_LEN_V)
-    } else {
-        (PILL_LEN_H, APPS_LEN_H, STATUS_LEN_H)
-    };
+    let (pill_len, apps_len, status_len) = if upright { (PILL_LEN_V, APPS_LEN_V, STATUS_LEN_V) } else { (PILL_LEN_H, APPS_LEN_H, STATUS_LEN_H) };
     let span = if upright { strip.h } else { strip.w };
     let unit = |along: f32, len: f32| -> Rect {
         if upright {

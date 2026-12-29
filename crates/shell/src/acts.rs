@@ -772,11 +772,6 @@ impl App {
                 self.close(false);
                 util::thread("open-sound", smooth_platform::notify::open_sound_settings);
             }
-            Act::SteamHold(on) => {
-                util::thread("steam hold", move || smooth_platform::steam::hold(on));
-                self.cancel(Tick::Downloads);
-                self.after(Tick::Downloads, 1000);
-            }
             Act::Steam => {
                 let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
                 let window = self.st.wins.iter().find(own).map(|w| w.hwnd);

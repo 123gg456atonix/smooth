@@ -1113,13 +1113,13 @@ impl App {
                 let secs = if std::mem::take(&mut self.devices.fresh) { 15 } else { 600 };
                 self.devices.next = Instant::now() + Duration::from_secs(secs);
                 self.look_at_devices();
-        if self.shows(|i| i == Island::Batteries) || matches!(self.panel(), Some(What::Widget(Island::Batteries))) {
-            if !self.waiting(Tick::PeripheralBatteries) {
-                self.after(Tick::PeripheralBatteries, 0);
-            }
-        } else {
-            self.cancel(Tick::PeripheralBatteries);
-        }
+                if self.shows(|i| i == Island::Batteries) || matches!(self.panel(), Some(What::Widget(Island::Batteries))) {
+                    if !self.waiting(Tick::PeripheralBatteries) {
+                        self.after(Tick::PeripheralBatteries, 0);
+                    }
+                } else {
+                    self.cancel(Tick::PeripheralBatteries);
+                }
             }
             Tick::Weather => {
                 if let Some(t) = &self.st.cfg.weather.town {
@@ -1823,15 +1823,15 @@ impl App {
                     if let Some(p) = &d.path {
                         self.tracked_toasted.push((p.to_lowercase(), Instant::now()));
                     }
-                    let title = if failed {
-                        tr("{} download failed").replace("{}", d.source)
-                    } else {
-                        tr("{} download finished").replace("{}", d.source)
-                    };
+                    let title = if failed { tr("{} download failed").replace("{}", d.source) } else { tr("{} download finished").replace("{}", d.source) };
                     self.say(&title, &d.name);
                     if let Some(t) = &mut self.st.toast {
                         t.to = if let Some(p) = &d.path {
-                            if !failed { To::File(p.clone()) } else { To::Download { source: d.source, failed } }
+                            if !failed {
+                                To::File(p.clone())
+                            } else {
+                                To::Download { source: d.source, failed }
+                            }
                         } else {
                             To::Download { source: d.source, failed }
                         };
