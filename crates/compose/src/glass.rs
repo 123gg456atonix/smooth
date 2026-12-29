@@ -11,6 +11,7 @@ use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
@@ -438,6 +439,8 @@ struct LiquidCache {
     last_key: Option<(i32, i32, i32, i32, i32)>,
 }
 
+/// Frames of the monitor, counted while something moves.
+pub static FRAMES: AtomicU64 = AtomicU64::new(0);
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -462,8 +465,12 @@ pub struct Glass {
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
     liquid_cache: RefCell<Option<LiquidCache>>,
-    baked: Cell<Option<Instant>>,
+    /// It was on the move at the last look.
     settling: Cell<bool>,
+    /// When its picture was last made.
+    baked: Cell<Option<Instant>>,
+    /// The frame of the monitor that was for.
+    frame: Cell<u64>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -556,8 +563,9 @@ impl Glass {
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             liquid_cache: RefCell::new(None),
-            baked: Cell::new(None),
             settling: Cell::new(false),
+            baked: Cell::new(None),
+            frame: Cell::new(0),
         })
     }
 
@@ -901,6 +909,7 @@ impl Glass {
         // open/close transitions (like the Win/Start menu) never stretch the glass texture.
         let cur = if spring.is_some() { self.shape(now) } else { s };
         let _ = self.bake_liquid(cur, false);
+        self.frame.set(FRAMES.load(Relaxed));
         Ok(())
     }
     /// Where it is on screen right now.
@@ -991,11 +1000,15 @@ impl Glass {
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
         if self.visible() && self.liquid_cache.borrow().is_some() && !self.settled(now) {
             self.settling.set(true);
-            // Pace spring rebakes to ~60 Hz so we do not flood the 2-buffer FLIP_SEQUENTIAL swap chain.
-            const FRAME: Duration = Duration::from_millis(16);
-            if let Some(t) = self.baked.get().map(|t| t + FRAME).filter(|t| now < *t) {
-                return Ok(Some(t));
+            // Everything that happens asks for a look here. One picture for each frame of the monitor is what it takes:
+            // fewer, and the glass is stretched in between; more are a waste. The wait is for when nobody counts them.
+            const FRAME: Duration = Duration::from_millis(6);
+            const LOST: Duration = Duration::from_millis(16);
+            let frame = FRAMES.load(Relaxed);
+            if self.frame.get() == frame && self.baked.get().is_some_and(|t| now < t + LOST) {
+                return Ok(Some(now + FRAME));
             }
+            self.frame.set(frame);
             let _ = self.bake_liquid(self.shape(now), true);
             return Ok(Some(now + FRAME));
         }

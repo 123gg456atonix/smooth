@@ -143,6 +143,7 @@ pub struct Services {
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
     pub loader: Loader,
+    pub frames: jobs::Frames,
 }
 impl Services {
     pub fn notes(&self, c: notify::Cmd) {
@@ -217,6 +218,8 @@ pub struct App {
     maximized: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    /// When a panel with live glass was last open, or about to be.
+    glass_used: Option<Instant>,
     pub game: bool,
     visible: bool,
     /// The player whose sound moves the bars.
@@ -296,6 +299,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
+            frames: jobs::Frames::new(&link),
         };
         let mut a = App {
             gfx,
@@ -337,6 +341,7 @@ impl App {
             reached: vec![],
             maximized: vec![],
             revealed: None,
+            glass_used: None,
             game: false,
             visible: true,
             listening: None,
@@ -494,6 +499,30 @@ impl App {
         if *self.st.thumb_failed.borrow() != failed {
             *self.st.thumb_failed.borrow_mut() = failed;
             self.dirty |= topic::VIEW;
+        }
+        if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass == Glass::Live {
+            let areas: Vec<_> = self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, now))).collect();
+            if areas.iter().any(|a| a.1[1].is_some()) {
+                self.glass_used = Some(now);
+                if self.visible && !self.game && !jobs::glass_running() {
+                    // Opened while the bar was hidden. It must not start with what was there the last time.
+                    self.watch_glass();
+                }
+            }
+            let opened = jobs::set_glass_areas(areas);
+            if opened {
+                // Nothing of it is on the screen before the next message, so it can start with the right picture.
+                jobs::await_glass();
+                while let Ok(m) = self.rx.try_recv() {
+                    self.message(m);
+                }
+                if self.dirty != 0 {
+                    next = Some(now);
+                }
+            }
+        }
+        if next.is_some_and(|t| t > now && t <= now + Duration::from_millis(8)) {
+            self.to.frames.next();
         }
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
@@ -814,26 +843,7 @@ impl App {
             Tick::Restyle => self.restyle(),
             Tick::Wallpaper => self.wallpaper(),
             Tick::BarReady => self.aside(),
-            Tick::Glass => {
-                if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
-                    let live = self.visible && !self.game;
-                    let live_apps = self.st.cfg.look.glass == Glass::Live;
-                    let coords: Vec<_> = {
-                        let any = self.screens.iter().any(|s| s.side != Side::Gone || s.awaited.is_some());
-                        if any {
-                            self.screens.iter().filter(|s| s.side != Side::Gone || s.awaited.is_some()).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect()
-                        } else {
-                            vec![]
-                        }
-                    };
-                    let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
-                    jobs::set_glass_areas(self.screens.iter().map(|s| (s.m.id, s.glass_areas(&self.st, Instant::now()))).collect());
-                    jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude);
-                    self.after(Tick::Glass, 500);
-                } else {
-                    jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
-                }
-            }
+            Tick::Glass => self.watch_glass(),
             Tick::Display => self.rebuild(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
@@ -842,6 +852,8 @@ impl App {
                         self.raw_walls.clear();
                         jobs::glass_from_scratch();
                         smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+                    } else {
+                        smooth_compose::liquid_gpu::LiquidGpu::rest();
                     }
                     self.gfx.trim();
                     util::give_back();
@@ -1226,6 +1238,7 @@ impl App {
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
+            Msg::Clicked { id, app, front, told } => self.clicked(id, &app, front, told),
             Msg::Icon(k, p) => {
                 // Whatever is still in use will be asked for again.
                 if st.icons.borrow().len() > 500 {
@@ -2312,6 +2325,12 @@ impl App {
         if self.st.cfg.alerts.sound && !self.quiet() {
             notify::play_sound();
         }
+        if n.link.is_none() && n.words.is_some() && !n.aumid.is_empty() {
+            let (aumid, app) = (n.aumid.clone(), self.st.sender(&n));
+            util::thread("prepare", move || {
+                notify::prepare(&aumid, &app);
+            });
+        }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
@@ -2329,10 +2348,38 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, words: None };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
+    }
+    /// Have what is behind the glass looked at for as long as there is any to be seen, and look into that again soon.
+    fn watch_glass(&mut self) {
+        if self.effective_material() == smooth_core::config::Material::Glass && self.st.cfg.look.glass != Glass::Solid {
+            let live = self.visible && !self.game;
+            let live_apps = self.st.cfg.look.glass == Glass::Live;
+            let coords: Vec<_> = {
+                for s in &mut self.screens {
+                    // The pointer touched the edge and went away again.
+                    s.awaited = s.awaited.filter(|a| a.0.elapsed() < Duration::from_millis(1500));
+                }
+                let soon = self.glass_used.is_some_and(|t| t.elapsed() < jobs::PANEL_LINGER);
+                self.screens.iter().filter(|s| s.side != Side::Gone || s.awaited.is_some() || soon).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect()
+            };
+            let exclude: Vec<isize> = self.screens.iter().map(|s| s.show).collect();
+            jobs::set_glass_target(&self.link, live && !coords.is_empty(), live_apps, coords, exclude);
+            self.after(Tick::Glass, 500);
+        } else {
+            jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
+        }
+    }
+    /// A panel is about to open. With the bar hidden nobody looks behind the glass, and it takes a moment to begin.
+    pub fn expect_panel(&mut self) {
+        if self.live_glass() {
+            self.glass_used = Some(Instant::now());
+            jobs::glass_soon();
+            self.watch_glass();
+        }
     }
     /// Smoothly fade the pill's hover-only music controls in or out.
     pub fn set_pill_hover(&mut self, on: bool) {
@@ -2433,7 +2480,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, words: None });
                 }
             }
         }
@@ -2689,6 +2736,7 @@ impl App {
             self.later(Tick::Calendars, 0);
         }
         if now.reads_notifications() != self.to.notes.is_some() {
+            self.to.notes(notify::Cmd::Stop);
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
             self.st.notes_denied = false;

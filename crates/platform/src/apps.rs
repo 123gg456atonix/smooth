@@ -330,6 +330,37 @@ pub fn sender_name(id: &str) -> String {
     let own = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "DisplayName"));
     own.filter(|n| !n.is_empty() && !n.starts_with("ms-resource:") && !n.starts_with('@')).or_else(|| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) }).unwrap_or_default()
 }
+/// The part of a program that hears about clicks on its notifications, if it has one. Takes a while.
+pub(crate) fn listener(id: &str) -> Option<GUID> {
+    // Edge puts the page behind the name of its package.
+    let id = if id.starts_with("Microsoft.MicrosoftEdge.") && id.contains("!http") { "MSEdge" } else { id };
+    let key = format!(r"Software\Classes\AppUserModelId\{id}");
+    let class = |s: String| unsafe { CLSIDFromString(&HSTRING::from(format!("{{{}}}", s.trim_matches(['{', '}'])))).ok() };
+    if let Some(c) = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "CustomActivator")).and_then(class) {
+        return Some(c);
+    }
+    // An app from the Store says so in its manifest, any other in its shortcut.
+    if let Some(place) = item(id).ok().and_then(|i| i.cast::<IShellItem2>().ok()).map(|i| prop(&i, &PACKAGE_PLACE)).filter(|p| !p.is_empty()) {
+        return smooth_core::toast::listener(&std::fs::read_to_string(Path::new(&place).join("AppxManifest.xml")).ok()?).and_then(class);
+    }
+    let mut dirs: Vec<PathBuf> =
+        [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu].into_iter().filter_map(|f| unsafe { SHGetKnownFolderPath(f, KF_FLAG_DEFAULT, None).ok() }).map(|p| take(p).into()).collect();
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let path = f.path();
+            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                let i: Option<IShellItem2> = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None).ok() };
+                let c = i.filter(|i| prop(i, &PKEY_AppUserModel_ID) == id).and_then(|i| unsafe { i.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID).ok() });
+                if c.is_some() {
+                    return c;
+                }
+            }
+        }
+    }
+    None
+}
 /// The picture a program registered for its notifications, when it is no app Windows knows.
 pub fn sender_icon(id: &str) -> Option<Pixels> {
     let key = format!(r"Software\Classes\AppUserModelId\{id}");

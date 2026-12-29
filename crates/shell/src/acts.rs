@@ -238,6 +238,11 @@ impl App {
             }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                if let Some(n) = note.as_ref().filter(|n| n.link.is_none() && n.words.is_some() && !n.aumid.is_empty()) {
+                    self.put_away(id);
+                    self.close(false);
+                    return jobs::click(&self.link, n.clone(), self.st.sender(n), self.st.active);
+                }
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -593,9 +598,25 @@ impl App {
             self.close(true);
         }
     }
+    /// The program behind a notification has heard of the click, or it could not be told.
+    pub fn clicked(&mut self, id: u32, app: &str, front: isize, told: bool) {
+        self.dismiss(id);
+        let own = |h: isize| self.st.owner.get(&h).is_some_and(|o| o == app);
+        // Nothing came forward, but it has a window that could.
+        let waits = self.st.active == front && !own(front) && self.st.wins.iter().any(|w| own(w.hwnd));
+        if !told || waits {
+            self.show(app);
+        }
+    }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
+        }
+        self.put_away(id);
+    }
+    /// Show it no longer, though Windows still has it.
+    fn put_away(&mut self, id: u32) {
+        if id != 0 {
             self.st.notes.retain(|n| n.id != id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {

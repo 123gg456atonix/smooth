@@ -229,11 +229,23 @@ pub fn sky_glyph(s: Sky, day: bool) -> &'static str {
         Sky::Clear if day => "☀️",
         Sky::Clear => "🌙",
         Sky::Partly if day => "⛅",
-        Sky::Partly | Sky::Cloudy => "☁️",
-        Sky::Fog => "🌫️",
+        // The fog of Windows is a white square.
+        Sky::Partly | Sky::Cloudy | Sky::Fog => "☁️",
         Sky::Rain => "🌧️",
         Sky::Snow => "🌨️",
         Sky::Storm => "⛈️",
+    }
+}
+/// The sky in the middle of `r`. Fog is a cloud with mist below it.
+pub fn sky(ui: &Ui, s: Sky, day: bool, r: Rect, size: f32) {
+    let c = ui.c;
+    let fog = s == Sky::Fog;
+    ui.center(sky_glyph(s, day), r.offset(0.0, if fog { -size * 0.16 } else { 0.0 }), size, 400, c.text);
+    if fog {
+        for (y, w) in [(0.30, 0.96), (0.50, 0.62)] {
+            let h = (size * 0.09).max(1.0);
+            ui.p.fill(rect(r.cx() - size * w / 2.0, r.cy() + size * y, size * w, h), h / 2.0, c.text.alpha(c.text.a * 0.62));
+        }
     }
 }
 pub fn degrees(st: &State, t: f32) -> String {
@@ -339,7 +351,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             };
             if let Some(w) = &st.weather {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+                    f.add(19.0, |ui, r| sky(ui, w.sky, w.day, r, 14.0));
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });

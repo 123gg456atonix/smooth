@@ -356,7 +356,7 @@ impl Overlay {
         let bar = self.bar.iter().filter(|(i, s)| here(i, s) && !tall(s)).flat_map(|(_, s)| both(s));
         let back = self.bar.iter().filter(|(_, s)| self.awaited.is_some() && !tall(s)).map(|(_, s)| px(s.rect, self.scale));
         let as_rect = |a: Area| rect(a.0 as f32, a.1 as f32, a.2 as f32, a.3 as f32);
-        let roams = |s: &Surface| matches!(&s.what, What::Carried(_));
+        let roams = |s: &Surface| matches!(&s.what, What::Carried(_)) || matches!(&s.what, What::Tip(t) if views::swatch(t).is_some());
         let open_roams = [&self.tip, &self.cargo].into_iter().flatten().any(roams);
         // Pad panel capture bounds slightly so spring overshoot never triggers a MagCapture resize/DOUBT reset.
         let open_room = if open_roams { 0.0 } else { self.glass_room() + 28.0 * self.scale };
@@ -720,7 +720,8 @@ impl Overlay {
         if !self.thumbs.is_empty() && !self.thumbs.sources_match(&list) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let (delay, fade) = (motion.content_out().mul_f32(0.5), motion.content_in());
+            // The old ones stay until the new ones are there, so there is nothing to wait for.
+            let (delay, fade) = (Duration::ZERO, motion.content_in());
             if fade.is_zero() {
                 self.thumbs_fade = None;
                 self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
@@ -737,8 +738,8 @@ impl Overlay {
             self.thumbs.show_opacity(&list, 9.0 * self.scale, alpha);
             return;
         }
-        let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
+        // They come into view together with the panel. Any later, and its empty dark boxes are seen first.
+        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { Duration::ZERO };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
@@ -1133,10 +1134,9 @@ impl Overlay {
             self.thumbs_at = None;
             self.thumbs_for.clear();
             if !list.is_empty() {
-                self.thumbs.show_opacity(&list, 9.0 * self.scale, 1.0);
-            }
-            if moving {
-                soon(Some(now + Duration::from_millis(16)));
+                self.thumbs_fade = Some((now, Duration::ZERO, THUMBS_IN));
+                self.thumbs.show_opacity(&list, 9.0 * self.scale, 0.0);
+                soon(Some(now + Duration::from_millis(8)));
             }
         } else if self.thumbs_at.is_none() && !list.is_empty() && (moving || self.thumbs_fade.is_some()) {
             let alpha = self.thumb_alpha(now);
@@ -1145,7 +1145,7 @@ impl Overlay {
                 self.thumbs_fade = None;
             }
             if moving || self.thumbs_fade.is_some() {
-                soon(Some(now + Duration::from_millis(16)));
+                soon(Some(now + Duration::from_millis(8)));
             }
         }
         soon(self.thumbs_at);
@@ -1208,6 +1208,9 @@ enum ThumbPlan {
     Keep,
     Wait(Instant),
 }
+
+/// The first pictures come into view this fast.
+const THUMBS_IN: Duration = Duration::from_millis(120);
 
 /// Decide whether live window previews need a new reveal timer. Repeated refreshes while a popover
 /// is still opening must keep the first deadline instead of pushing it forward indefinitely.

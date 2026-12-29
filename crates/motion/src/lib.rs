@@ -51,6 +51,11 @@ impl Spring {
 
     /// Time until the envelope is within `eps` of the travelled distance.
     pub fn settle(&self, eps: f32) -> f32 {
+        if (self.zeta - 1.0).abs() < 1e-3 {
+            // Without a bounce the last bit takes longer than the envelope alone says: (1 + x) e^-x = eps.
+            let x = (0..12).fold(-eps.ln(), |x, _| (1.0 + x).ln() - eps.ln());
+            return x / self.omega;
+        }
         let decay = if self.zeta <= 1.0 { self.zeta * self.omega } else { self.omega * (self.zeta - (self.zeta * self.zeta - 1.0).sqrt()) };
         -eps.ln() / decay
     }
@@ -243,6 +248,14 @@ impl Motion {
 mod tests {
     use super::*;
 
+    #[test]
+    fn it_is_where_it_belongs_when_it_has_settled() {
+        for zeta in [0.42, 0.78, 0.82, 1.0, 1.3] {
+            let s = Spring::new(21.0, zeta);
+            let off = s.sample(0.0, 0.0, 600.0, s.settle(0.0005)).0 - 600.0;
+            assert!(off.abs() < 0.6, "zeta {zeta}: the last step would be a jump of {off} px");
+        }
+    }
     #[test]
     fn arrives_and_overshoots_as_configured() {
         let s = Spring::new(15.0, 0.7);
