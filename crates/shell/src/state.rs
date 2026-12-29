@@ -76,6 +76,10 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// A game in the Steam panel, by its number.
+    Game(String),
+    /// What friends see.
+    Status,
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -257,6 +261,9 @@ pub enum Act {
     RunDialog,
     Terminal(bool),
     Url(String),
+    SteamHold(bool),
+    /// Its downloads, in the window it has open if there is one.
+    Downloads,
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -265,6 +272,10 @@ pub enum Act {
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
+    /// Go back to a game that is running.
+    Game(String),
+    /// Change what friends on Steam see.
+    SteamStatus(smooth_core::steam::Status),
     Update,
     ColorPicker,
     /// Confirms enabling Liquid Glass after the resource warning.
@@ -432,6 +443,10 @@ pub struct State {
     pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
     pub mouse: Option<os::mouse::Mouse>,
     pub mouse_stale: bool,
+    pub download: Option<smooth_core::download::Progress>,
+    pub download_picture: Option<(Arc<Pixels>, Rc<Bitmap>)>,
+    /// How fast it has been, a look every two seconds.
+    pub download_speeds: VecDeque<f32>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -475,6 +490,13 @@ pub struct State {
     pub wall_tab: WallTab,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub steam: smooth_core::steam::Library,
+    /// The games that are being played.
+    pub playing: Vec<String>,
+    /// A status just chosen, what Steam's files said before, and how long to trust it: they follow a little later.
+    pub steam_status: Option<(smooth_core::steam::Status, Option<smooth_core::steam::Status>, Instant)>,
+    /// The game that is being moved to another place, and where in the panel it was picked up.
+    pub lifted: Option<(String, f32, f32)>,
 
     // The interface itself.
     pub tab: Tab,
@@ -545,6 +567,9 @@ impl State {
             peripheral_batteries: None,
             mouse: None,
             mouse_stale: false,
+            download: None,
+            download_picture: None,
+            download_speeds: Default::default(),
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -583,6 +608,10 @@ impl State {
             wall_tab: WallTab::All,
             recent: vec![],
             timer: None,
+            steam: Default::default(),
+            steam_status: None,
+            playing: vec![],
+            lifted: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
