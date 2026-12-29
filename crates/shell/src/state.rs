@@ -977,7 +977,7 @@ impl State {
             claude_ready: false,
             autostart: false,
             installed: false,
-            glass_options: false,
+            glass_options: true,
             settings_at: (0.0, 0.0),
         }
     }
