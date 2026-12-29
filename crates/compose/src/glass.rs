@@ -286,6 +286,7 @@ impl Glass {
             if let Some(gl) = gl_slot.as_mut() {
                 if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), self.settled(Instant::now()), &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
                     let _ = gl.visual.SetIsVisible(!self.bare.get());
+                    let _ = self.backdrop.SetIsVisible(false);
                     cache.last_key = Some(key);
                 }
             }
@@ -294,6 +295,7 @@ impl Glass {
     }
 
     fn release_lens(&self) {
+        let _ = self.backdrop.SetIsVisible(true);
         if let Some(gl) = self.gpu_lens.borrow_mut().take() {
             let _ = gl.visual.SetIsVisible(false);
             if let Ok(parent) = gl.visual.Parent() {
@@ -392,15 +394,19 @@ impl Glass {
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
+            let menu_blur = match s.liquid {
+                Some(liq) => (liq.frost * s.scale).max(0.0),
+                None => s.shadow_reach * 0.6,
+            };
             let lens_active = s.liquid.is_some() && s.raw_wall.is_some();
-            if live && !lens_active {
+            let show = live && !lens_active && menu_blur > 0.25;
+            if show {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let blur_r = s.liquid.map_or(s.shadow_reach * 0.6, |l| l.frost * s.scale);
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, blur_r))?.CreateBrush()?;
+                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
             }
-            f.SetIsVisible(live && !lens_active)?;
+            f.SetIsVisible(show)?;
         }
         let ov = self.rim.Size()?;
         if let Some(liq) = s.liquid {

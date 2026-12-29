@@ -144,7 +144,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float2 screenUV = (rectPos + uv * rectSize) / max(overlaySize, 1.0);
     float2 invOv = 1.0 / max(overlaySize, 1.0);
-    float useBevelOnly = (bevelOnly > 0.5 && hasFrost < 0.5) ? 1.0 : 0.0;
+    // Never drop the interior to transparent in Live mode when Frost is 0, or Windows'
+    // HostBackdropBrush acrylic blur shows straight through and blurs at 0 frost.
+    float useBevelOnly = 0.0;
     // Gradual linear ramp from crystal-clear sharp image into the blurred buffer so moving
     // Frost off 0 never snaps suddenly from sharp to fully frosted.
     float frostMix = (hasFrost > 0.5) ? saturate(frostT * 3.0) : 0.0;
