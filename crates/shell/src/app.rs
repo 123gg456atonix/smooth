@@ -238,7 +238,7 @@ pub struct Services {
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<stats::Ask>>,
-    pub peripheral_batteries: Sender<()>,
+    pub peripheral_batteries: std::sync::mpsc::SyncSender<()>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }

@@ -180,6 +180,9 @@ fn radios() -> Vec<Radio> {
 fn sends(r: &Radio) -> bool {
     r.State().is_ok_and(|s| s == RadioState::On)
 }
+pub(crate) fn bluetooth_on() -> bool {
+    radios().iter().any(|r| is(r, RadioKind::Bluetooth) && sends(r))
+}
 fn power(on: bool, which: impl Fn(&Radio) -> bool) {
     let _ = Radio::RequestAccessAsync().and_then(|a| a.join());
     for r in radios().iter().filter(|r| which(r)) {
@@ -433,7 +436,7 @@ fn sorts() -> [(bool, Result<HSTRING>); 2] {
     [(false, BluetoothDevice::GetDeviceSelectorFromPairingState(true)), (true, BluetoothLEDevice::GetDeviceSelectorFromPairingState(true))]
 }
 
-fn paired() -> Vec<Bluetooth> {
+pub(crate) fn paired() -> Vec<Bluetooth> {
     const DEVICE: &HSTRING = h!("System.Devices.Aep.ContainerId");
     const MAJOR: &HSTRING = h!("System.Devices.Aep.Bluetooth.Cod.Major");
     const MINOR: &HSTRING = h!("System.Devices.Aep.Bluetooth.Cod.Minor");

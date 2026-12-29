@@ -218,7 +218,7 @@ pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
             } else {
                 format!("{short} · {kind_label}")
             };
-            group_wins.push(Window { label, used: ((1.0 - rem) * 100.0).clamp(0.0, 100.0) as f32, resets_at: b.get("reset_time").and_then(moment).unwrap_or(0), length });
+            group_wins.push(Window { label, used: ((1.0 - rem) * 100.0).clamp(0.0, 100.0) as f32, resets_at: b.get("reset_time").and_then(moment).unwrap_or(0), length, worth: None });
         }
         group_wins.sort_by_key(|w| w.length);
         windows.extend(group_wins);

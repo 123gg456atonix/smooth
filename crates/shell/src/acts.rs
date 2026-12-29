@@ -1171,6 +1171,14 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
+            Field::AccentHex => {
+                if let Some(col) = smooth_core::color::Color::parse(self.st.draft(f)) {
+                    let hex = col.hex();
+                    self.st.drafts.insert(Field::AccentHex, TextBox::new(&hex.to_uppercase()));
+                    self.set(|c| c.look.accent = hex);
+                }
+                self.set_field(None);
+            }
             Field::Name | Field::Words | Field::Engine | Field::Github => self.set_field(None),
         }
     }
