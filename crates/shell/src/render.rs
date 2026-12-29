@@ -41,6 +41,9 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        if has("bits") {
+            st.cfg.bar.rate = smooth_core::config::Rate::Bits;
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -204,6 +207,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "gpu-card" => {
+            st.gpu_tab = GpuTab::Card;
+            What::Widget(Island::Gpu)
+        }
+        "gpu-nvidia" => {
+            st.gpu_tab = GpuTab::Card;
+            st.card = Some(os::gpu::Card {
+                name: "NVIDIA GeForce RTX 4060".into(),
+                used: 5_200_000_000,
+                total: 8 << 30,
+                heat: Some(64),
+                clock: Some(2610),
+                memory_clock: Some(8501),
+                power: Some(98),
+                power_limit: Some(115),
+                fan_part: Some(43),
+                ..Default::default()
+            });
+            What::Widget(Island::Gpu)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-system" => What::Menu(Menu::System),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -490,7 +513,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Gpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -618,12 +641,29 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats =
+        os::stats::Stats { cpu: 0.41, gpu: 0.33, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
+    st.card = Some(os::gpu::Card {
+        name: "AMD Radeon RX 9060 XT".into(),
+        used: 6_900_000_000,
+        total: 16_978_280_448,
+        heat: Some(58),
+        hottest: Some(74),
+        memory_heat: Some(82),
+        clock: Some(3130),
+        memory_clock: Some(2518),
+        power: Some(142),
+        power_limit: None,
+        fan: Some(1240),
+        fan_part: Some(36),
+        volts: Some(1040),
+    });
+    st.gpu = (0..60).map(|i| 0.2 + 0.15 * (i as f32 * 0.2).cos().abs()).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
         .iter()
-        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
+        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, gpu: p.1 * 2.0, memory: p.2 << 20 })
         .collect();
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {

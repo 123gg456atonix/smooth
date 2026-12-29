@@ -39,7 +39,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
+    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<os::gpu::Card>, Option<Vec<os::stats::NetApp>>),
     MemoryCleaned(os::stats::CleanedMemory),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
@@ -213,35 +213,50 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
-    pub top: Option<bool>,
+    pub gpu: bool,
+    /// Also what the driver of the graphics card tells.
+    pub card: bool,
+    /// Also which programs take the most.
+    pub top: bool,
     pub net_apps: bool,
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
+/// Measures the computer when asked.
 pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let (tx, rx) = channel::<StatsAsk>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
+        // Kept only while it is looked at: none yet, or none that could be found.
+        let mut card: Option<Option<os::gpu::Reader>> = None;
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
-            let list = match ask.top {
-                Some(m) => Some(s.top(6, m)),
-                None => {
-                    s.clear_top();
-                    None
+            if s.stale() {
+                // A load needs two looks, and nobody wants to wait for the next one.
+                s.sample(ask.disks, ask.disk_activity, ask.gpu);
+                if ask.top {
+                    s.top(0);
                 }
-            };
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            let now = s.sample(ask.disks, ask.disk_activity, ask.gpu);
+            let list = ask.top.then(|| s.top(6));
+            if list.is_none() {
+                s.clear_top();
+            }
+            if !ask.card {
+                card = None;
+            }
+            let told = ask.card.then(|| card.get_or_insert_with(os::gpu::Reader::new).as_mut().map(|r| r.read())).flatten();
             let net = if ask.net_apps {
                 Some(s.net_apps(6))
             } else {
                 s.clear_net();
                 None
             };
-            link.send(Msg::Stats(now, list, net));
+            link.send(Msg::Stats(now, list, told, net));
         }
     });
     tx

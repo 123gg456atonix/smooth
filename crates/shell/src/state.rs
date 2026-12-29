@@ -20,6 +20,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The panel of the graphics card: who uses it, or how it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuTab {
+    #[default]
+    Programs,
+    Card,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WallTab {
     #[default]
@@ -252,6 +260,7 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     WallTab(WallTab),
+    GpuTab(GpuTab),
     WallEngine(WallCmd),
     ScreenDay(i64),
     RunDialog,
@@ -439,6 +448,7 @@ pub struct State {
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
+    pub gpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
     pub net_apps: Vec<os::stats::NetApp>,
@@ -473,6 +483,9 @@ pub struct State {
     pub wall_engine_running: bool,
     pub wall_paused: bool,
     pub wall_tab: WallTab,
+    pub gpu_tab: GpuTab,
+    /// What the driver told last.
+    pub card: Option<os::gpu::Card>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
 
@@ -551,6 +564,7 @@ impl State {
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
+            gpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
             net_apps: vec![],
@@ -581,6 +595,8 @@ impl State {
             wall_engine_running: false,
             wall_paused: false,
             wall_tab: WallTab::All,
+            gpu_tab: GpuTab::Programs,
+            card: None,
             recent: vec![],
             timer: None,
             tab: Tab::Stash,
