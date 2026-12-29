@@ -935,6 +935,8 @@ impl App {
                         self.raw_walls.clear();
                         jobs::glass_from_scratch();
                         smooth_compose::liquid_gpu::LiquidGpu::trim_shared();
+                    } else {
+                        smooth_compose::liquid_gpu::LiquidGpu::rest();
                     }
                     self.gfx.trim();
                     util::give_back();

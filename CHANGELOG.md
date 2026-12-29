@@ -40,7 +40,8 @@ those who use Smooth: what they will notice, in plain words.
 - Window previews flickered, most of all while a video was playing.
 - The colour picker flickered and could show the window underneath.
 - A hidden bar came back, and Alt+Tab began, with an old picture in the glass.
-- Memory kept growing while you used it.
+- Memory kept growing while you used it. Windows keeps a part of every magnifier that is closed, so those behind the
+  live glass are now used again.
 - The fog symbol in the weather was a white box.
 - A wireless mouse that answers late could bring Smooth down while it read the battery.
 
