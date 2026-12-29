@@ -8,6 +8,7 @@ use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
+use smooth_platform::stats::{sort, By};
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
@@ -30,13 +31,27 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(i) => match i {
             Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + 44.0),
             Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu => {
+                let below = match st.gpu_tab {
+                    GpuTab::Programs => 34.0 + TOP as f32 * 38.0,
+                    GpuTab::Card => TILE + (st.card.as_ref().map_or(4, |c| facts(c).len()).div_ceil(2) as f32 * TILE - 10.0).max(24.0),
+                };
+                (340.0, (PAD * 2.0 + 30.0 + 44.0 + 92.0 + below).min(max))
+            }
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 12.0 + 34.0 + TOP as f32 * 38.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Batteries => (340.0, (PAD * 2.0 + 30.0 + battery_rows_height(st).max(80.0)).min(max).min(460.0)),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Ai => match st.t3_chat.tab {
+                AiTab::Chat => (416.0, (ctx.h - 96.0).clamp(480.0, 740.0).min(max)),
+                AiTab::Limits => {
+                    let tabs = if st.cfg.ai.chat { 44.0 } else { 0.0 };
+                    (404.0, (PAD * 2.0 + 34.0 + tabs + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0 + tabs))
+                }
+            },
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Steam => super::steam::size(st, ctx),
             Island::Custom => (380.0, (PAD * 2.0 + 34.0 + st.cfg.widgets.len().max(1) as f32 * 58.0).min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -45,6 +60,58 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    }
+}
+
+/// A place for one fact, and the room below it.
+const TILE: f32 = 62.0;
+/// What the driver tells, in words. What it does not know is left out.
+fn facts(c: &smooth_platform::gpu::Card) -> Vec<(&'static str, String)> {
+    let with = |v: Option<u32>, unit: &str| v.map(|v| format!("{v}{unit}"));
+    let power = c.power.map(|w| c.power_limit.map_or(format!("{w} W"), |l| format!("{w} / {l} W")));
+    let fan = match (c.fan, c.fan_part) {
+        (Some(0), _) | (None, Some(0)) => Some("Off".into()),
+        (Some(n), Some(p)) => Some(format!("{n} RPM · {p}%")),
+        (Some(n), None) => Some(format!("{n} RPM")),
+        (None, p) => with(p, "%"),
+    };
+    let all = [
+        ("Temperature", with(c.heat, " °C")),
+        ("Hot spot", with(c.hottest, " °C")),
+        ("Memory temperature", with(c.memory_heat, " °C")),
+        ("Power", power),
+        ("Core clock", with(c.clock, " MHz")),
+        ("Memory clock", with(c.memory_clock, " MHz")),
+        ("Fan", fan),
+        ("Voltage", c.volts.map(|v| format!("{:.2} V", v as f32 / 1000.0))),
+    ];
+    all.into_iter().filter_map(|(name, v)| Some((name, v?))).collect()
+}
+fn graphics(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(card) = &st.card else { return ui.center("Asking the driver…", a, 13.0, 400, c.dim) };
+    let r = a.cut_top(TILE - 10.0);
+    a.cut_top(10.0);
+    ui.card(r);
+    let mut q = r.inset(14.0, 8.0);
+    let v = card.used as f32 / card.total.max(1) as f32;
+    let mut line = q.cut_top(20.0);
+    ui.right(&format!("{} / {}", bytes(card.used), bytes(card.total)), line.cut_right(180.0), 12.5, 600, c.text);
+    ui.text("VRAM", line, 12.0, 400, c.dim);
+    let b = rect(q.x, q.bottom() - 8.0, q.w, 7.0);
+    ui.p.fill(b, 3.5, c.track);
+    ui.p.fill(rect(b.x, b.y, (b.w * v.min(1.0)).max(7.0), b.h), 3.5, load_color(&c, v));
+    let all = facts(card);
+    if all.is_empty() {
+        return ui.center("The driver does not tell more than this", a, 12.5, 400, c.dim);
+    }
+    for two in all.chunks(2) {
+        for (r, (name, v)) in a.cut_top(TILE - 10.0).columns(2, 10.0).into_iter().zip(two) {
+            ui.card(r);
+            ui.text(name, rect(r.x + 14.0, r.y + 8.0, r.w - 20.0, 17.0), 12.0, 400, c.dim);
+            ui.text(v, rect(r.x + 14.0, r.y + 25.0, r.w - 20.0, 21.0), 14.5, 600, c.text);
+        }
+        a.cut_top(10.0);
     }
 }
 
@@ -79,23 +146,34 @@ pub fn draw(ui: &mut Ui, w: &What) {
             big(ui, &mut a, v, tr("in use"));
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
-            top(ui, a, true);
+            top(ui, a, By::Memory);
             let label = if st.cleaning_memory { "Cleaning…" } else { "Clean memory" };
             ui.button(foot, Some(g::MEMORY), label, Kind::Normal, if st.cleaning_memory { Act::None } else { Act::CleanMemory });
         }
-        Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
+        Island::Cpu | Island::Gpu => {
+            let (name, v, all, by) = if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { ("GPU", st.stats.gpu, &st.gpu, By::Gpu) };
+            let card = st.card.as_ref().filter(|_| i == Island::Gpu && st.gpu_tab == GpuTab::Card);
+            title(ui, &mut a, name, card.map_or("", |c| &c.name));
+            if i == Island::Gpu {
+                let tab = |name: &str, t: GpuTab| (name.to_string(), st.gpu_tab == t, Act::GpuTab(t));
+                ui.segments(a.cut_top(34.0), &[tab(tr("Apps"), GpuTab::Programs), tab("Graphics card", GpuTab::Card)]);
+                a.cut_top(10.0);
+            }
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
             r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+            ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
+            let mut h: Vec<f32> = all.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
+            if i == Island::Gpu && st.gpu_tab == GpuTab::Card {
+                graphics(ui, a);
+            } else {
+                top(ui, a, by);
+            }
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
@@ -110,13 +188,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 }
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
-            ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
+            ui.right(&speed(st, peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
             let cards = a.cut_top(66.0);
             for (r, (l, v, col, glyph)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent, g::ARROW_DOWN), (tr("Upload"), st.stats.up, c.good, g::ARROW_UP)]) {
                 ui.card(r);
                 ui.p.icon(glyph, rect(r.x + 12.0, r.y + 13.0, 14.0, 14.0), 11.5, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
-                ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+                ui.text(&speed(st, v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
             a.cut_top(12.0);
             net_apps(ui, a);
@@ -141,6 +219,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
+        Island::Ai if st.cfg.ai.chat => ai_drawer(ui, a),
         Island::Ai => limits(ui, a),
         Island::Batteries => {
             title(ui, &mut a, "Device batteries", "");
@@ -154,6 +233,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Custom => custom(ui, a),
+        Island::Steam => super::steam::draw(ui),
         Island::Wallpaper => {
             let show_engine = st.cfg.bar.wallpaper_engine;
             let engine_running = show_engine && st.wall_engine_running;
@@ -234,15 +314,22 @@ fn share(v: f32) -> String {
     let s = if p < 9.95 { format!("{p:.1}") } else { format!("{p:.0}") };
     smooth_core::i18n::percent(if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s })
 }
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
+fn top(ui: &mut Ui, mut a: Rect, by: By) {
     let (st, c) = (ui.st, ui.c);
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
+    ui.text(if by == By::Memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    let mut list = st.top.clone();
+    sort(&mut list, by);
+    for p in list.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        let v = match by {
+            By::Memory => bytes(p.memory),
+            By::Cpu => share(p.cpu),
+            By::Gpu => share(p.gpu),
+        };
+        ui.right(&v, r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -260,7 +347,7 @@ fn net_apps(ui: &mut Ui, mut a: Rect) {
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         let rate = p.down + p.up;
-        let (label, col) = if rate >= 1.0 { (speed(rate), c.text) } else { (format!("{} conn", p.connections), c.dim) };
+        let (label, col) = if rate >= 1.0 { (speed(st, rate), c.text) } else { (format!("{} conn", p.connections), c.dim) };
         ui.right(&label, r.cut_right(86.0), 12.5, if rate >= 1.0 { 600 } else { 400 }, col);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
@@ -271,7 +358,8 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     let Some(w) = &st.weather else { return };
     let town = st.cfg.weather.town.as_ref().map_or("", |t| t.name.as_str());
     let mut h = a.cut_top(64.0);
-    ui.p.text(sky_glyph(w.sky, w.day), h.cut_left(60.0), Ui::style(42.0, 400, c.text, smooth_compose::Align::Left));
+    let r = h.cut_left(60.0);
+    sky(ui, w.sky, w.day, rect(r.x, r.y, 58.0, r.h), 42.0);
     h.cut_left(8.0);
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
     ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
@@ -290,7 +378,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.card(hours);
     for (r, (h, t, s, rain)) in hours.inset(8.0, 8.0).columns(7, 0.0).into_iter().zip(w.hours.iter().step_by(2)) {
         ui.center(&st.clock(*h as i64 * 60), rect(r.x, r.y, r.w, 16.0), 10.8, 400, c.faint);
-        ui.p.text(sky_glyph(*s, (6..21).contains(h)), rect(r.x, r.y + 18.0, r.w, 24.0), Ui::style(17.0, 400, c.text, smooth_compose::Align::Center));
+        sky(ui, *s, (6..21).contains(h), rect(r.x, r.y + 18.0, r.w, 24.0), 17.0);
         ui.center(&degrees(st, *t), rect(r.x, r.y + 43.0, r.w, 18.0), 13.0, 600, c.text);
         ui.center(&if *rain >= 10.0 { smooth_core::i18n::percent(rain.round()) } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
     }
@@ -300,7 +388,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         let mut r = a.cut_top(27.0);
         let name = if n == 0 { tr("Today").to_string() } else { capital(weekday(d.weekday())) };
         ui.text(&name, r.cut_left(108.0), 13.0, 400, c.text);
-        ui.p.text(sky_glyph(*s, true), r.cut_left(34.0), Ui::style(15.0, 400, c.text, smooth_compose::Align::Center));
+        sky(ui, *s, true, r.cut_left(34.0), 15.0);
         ui.right(&degrees(st, *l), r.cut_left(38.0), 12.5, 400, c.dim);
         ui.right(&degrees(st, *h), r.cut_right(36.0), 12.5, 600, c.text);
         let b = rect(r.x + 10.0, r.cy() - 2.5, r.w - 14.0, 5.0);
@@ -353,14 +441,430 @@ fn plans_height(st: &State) -> f32 {
     plans(st).map(|p| plan_height(p, utc(st))).sum()
 }
 
+fn ai_drawer(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
+    let mut head = a.cut_top(34.0);
+    a.cut_top(10.0);
+
+    // Top-right actions
+    let close = head.cut_right(32.0);
+    ui.icon_button(close.center(30.0, 30.0), g::CLOSE, tr("Close"), Act::Close);
+    head.cut_right(4.0);
+    match st.t3_chat.tab {
+        AiTab::Chat => {
+            let ext = head.cut_right(32.0);
+            ui.icon_button(ext.center(30.0, 30.0), g::WINDOW, "Open in T3 Code", Act::T3OpenExternal).tip = Some("Open in T3 Code".into());
+            head.cut_right(4.0);
+            let add = head.cut_right(32.0);
+            let s = ui.icon_button(add.center(30.0, 30.0), g::ADD, "New thread", Act::T3New);
+            s.tip = Some("New thread".into());
+            head.cut_right(8.0);
+        }
+        AiTab::Limits => {
+            let gear = head.cut_right(32.0);
+            ui.icon_button(gear.center(30.0, 30.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
+            head.cut_right(8.0);
+        }
+    }
+
+    let seg_w = head.w.min(204.0);
+    let tabs = [("T3 Code".to_string(), st.t3_chat.tab == AiTab::Chat, Act::AiTab(AiTab::Chat)), ("Limits".to_string(), st.t3_chat.tab == AiTab::Limits, Act::AiTab(AiTab::Limits))];
+    ui.segments(head.cut_left(seg_w), &tabs);
+
+    match st.t3_chat.tab {
+        AiTab::Chat => t3_chat(ui, a),
+        AiTab::Limits => limits(ui, a),
+    }
+}
+
+const CHAT_PAD_X: f32 = 12.0;
+const CHAT_PAD_Y: f32 = 9.0;
+const CHAT_GAP: f32 = 10.0;
+const CHAT_TEXT_SIZE: f32 = 13.0;
+const CHAT_CODE_SIZE: f32 = 12.0;
+const CHAT_CODE_PAD_X: f32 = 10.0;
+const CHAT_CODE_PAD_Y: f32 = 7.0;
+const CHAT_BLOCK_GAP: f32 = 6.0;
+
+fn chat_blocks_for(m: &smooth_core::agents::ChatMessage) -> Vec<smooth_core::agents::MsgBlock> {
+    let blocks = smooth_core::agents::parse_markdown_blocks(&m.text);
+    if blocks.is_empty() && m.streaming {
+        vec![smooth_core::agents::MsgBlock::Text("…".into())]
+    } else if blocks.is_empty() {
+        vec![smooth_core::agents::MsgBlock::Text(m.text.trim().to_string())]
+    } else {
+        blocks
+    }
+}
+
+fn chat_bubble_size(ui: &Ui, blocks: &[smooth_core::agents::MsgBlock], max_w: f32) -> (f32, f32) {
+    let inner_max = (max_w - CHAT_PAD_X * 2.0).max(40.0);
+    let mut widest = 28.0f32;
+    let mut has_code = false;
+    for b in blocks {
+        match b {
+            smooth_core::agents::MsgBlock::Text(t) => {
+                for line in t.lines() {
+                    widest = widest.max(ui.p.measure(line, CHAT_TEXT_SIZE, 400));
+                }
+            }
+            smooth_core::agents::MsgBlock::Code(code) => {
+                has_code = true;
+                for line in code.lines() {
+                    widest = widest.max(ui.p.measure(line, CHAT_CODE_SIZE, 400) + CHAT_CODE_PAD_X * 2.0);
+                }
+            }
+        }
+    }
+    let content_w = if has_code { inner_max } else { widest.min(inner_max) };
+    let mut content_h = 0.0f32;
+    for (idx, b) in blocks.iter().enumerate() {
+        if idx > 0 {
+            content_h += CHAT_BLOCK_GAP;
+        }
+        match b {
+            smooth_core::agents::MsgBlock::Text(t) => {
+                content_h += ui.p.height(t, CHAT_TEXT_SIZE, 400, content_w).max(18.0);
+            }
+            smooth_core::agents::MsgBlock::Code(code) => {
+                let code_w = (content_w - CHAT_CODE_PAD_X * 2.0).max(40.0);
+                content_h += ui.p.height(code, CHAT_CODE_SIZE, 400, code_w).max(16.0) + CHAT_CODE_PAD_Y * 2.0;
+            }
+        }
+    }
+    ((content_w + CHAT_PAD_X * 2.0).min(max_w), content_h + CHAT_PAD_Y * 2.0)
+}
+
+fn t3_active_phase(st: &State) -> Option<smooth_core::agents::Phase> {
+    let id = st.t3_chat.active_thread.as_deref()?;
+    st.agents.as_deref().unwrap_or(&st.t3_chat.threads).iter().find(|a| a.id == id).or_else(|| st.t3_chat.threads.iter().find(|a| a.id == id)).map(|a| a.phase)
+}
+
+fn t3_chat_body_height(ui: &Ui, area_w: f32) -> f32 {
+    let st = ui.st;
+    let mut h = 8.0;
+    let max_user = (area_w * 0.80).max(120.0);
+    let max_ai = (area_w - 28.0).min(area_w * 0.88).max(120.0);
+    for m in &st.t3_chat.messages {
+        let blocks = chat_blocks_for(m);
+        let max_w = if m.role == smooth_core::agents::ChatRole::User { max_user } else { max_ai };
+        let (_, bh) = chat_bubble_size(ui, &blocks, max_w);
+        h += bh + CHAT_GAP;
+    }
+    let phase = t3_active_phase(st);
+    if st.t3_chat.sending || matches!(phase, Some(smooth_core::agents::Phase::Working | smooth_core::agents::Phase::Question | smooth_core::agents::Phase::Approval)) {
+        h += 34.0 + CHAT_GAP;
+    }
+    h + 6.0
+}
+
+fn t3_chat(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let chat = &st.t3_chat;
+
+    // Thread / project pill strip right below the header
+    let mut strip = a.cut_top(30.0);
+    a.cut_top(8.0);
+    if chat.composing_new {
+        if !chat.threads.is_empty() {
+            let bw = ui.p.measure("← Back", 11.5, 500) + 18.0;
+            let r = strip.cut_left(bw);
+            ui.p.fill(r, 15.0, c.card);
+            ui.center("← Back", r, 11.5, 500, c.dim);
+            ui.spot(r, "Back to the threads", 15.0, Act::T3Thread(chat.threads[0].id.clone()));
+            strip.cut_left(6.0);
+        }
+        for p in chat.projects.iter().take(3) {
+            let active = chat.new_project.as_deref() == Some(p.id.as_str());
+            let label = if p.title.chars().count() > 16 { format!("{}…", p.title.chars().take(15).collect::<String>()) } else { p.title.clone() };
+            let pw = (ui.p.measure(&label, 11.5, if active { 600 } else { 400 }) + 20.0).min(strip.w);
+            if pw < 28.0 {
+                break;
+            }
+            let r = strip.cut_left(pw);
+            ui.p.fill(r, 15.0, if active { c.accent.alpha(0.28) } else { c.card });
+            if active {
+                ui.p.stroke(r, 15.0, 1.0, c.accent.alpha(0.55));
+            }
+            ui.center(&label, r, 11.5, if active { 600 } else { 400 }, if active { c.text } else { c.dim });
+            ui.spot(r, &p.title, 15.0, Act::T3Project(p.id.clone())).role = Role::Radio(active);
+            strip.cut_left(6.0);
+        }
+
+        // Provider / model selector strip for the new thread
+        if !chat.providers.is_empty() {
+            let mut prov_row = a.cut_top(28.0);
+            a.cut_top(8.0);
+            let auto_on = chat.new_provider.is_none();
+            let aw = ui.p.measure("Auto", 11.0, if auto_on { 600 } else { 400 }) + 18.0;
+            let ar = prov_row.cut_left(aw);
+            ui.p.fill(ar, 14.0, if auto_on { c.accent.alpha(0.26) } else { c.card });
+            if auto_on {
+                ui.p.stroke(ar, 14.0, 1.0, c.accent.alpha(0.50));
+            }
+            ui.center("Auto", ar, 11.0, if auto_on { 600 } else { 400 }, if auto_on { c.text } else { c.dim });
+            ui.spot(ar, "The model the project uses", 14.0, Act::T3Provider(None)).role = Role::Radio(auto_on);
+            prov_row.cut_left(6.0);
+
+            for pr in chat.providers.iter().take(4) {
+                let on = chat.new_provider.as_deref() == Some(pr.id.as_str());
+                let pw = (ui.p.measure(&pr.label, 11.0, if on { 600 } else { 400 }) + 20.0).min(prov_row.w);
+                if pw < 32.0 {
+                    break;
+                }
+                let r = prov_row.cut_left(pw);
+                ui.p.fill(r, 14.0, if on { c.accent.alpha(0.26) } else { c.card });
+                if on {
+                    ui.p.stroke(r, 14.0, 1.0, c.accent.alpha(0.50));
+                }
+                ui.center(&pr.label, r, 11.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+                let s = ui.spot(r, &format!("{} ({})", pr.label, pr.model), 14.0, Act::T3Provider(Some(pr.id.clone())));
+                s.role = Role::Radio(on);
+                s.tip = Some(format!("{} · {}", pr.label, pr.model));
+                prov_row.cut_left(6.0);
+            }
+        }
+    } else if !chat.threads.is_empty() {
+        for t in chat.threads.iter().take(3) {
+            let active = chat.active_thread.as_deref() == Some(t.id.as_str());
+            let raw = if t.title.is_empty() { "Thread" } else { t.title.as_str() };
+            let label = if raw.chars().count() > 17 { format!("{}…", raw.chars().take(16).collect::<String>()) } else { raw.to_string() };
+            let dot_space = if matches!(t.phase, smooth_core::agents::Phase::Working | smooth_core::agents::Phase::Question | smooth_core::agents::Phase::Approval) { 12.0 } else { 0.0 };
+            let pw = (ui.p.measure(&label, 11.5, if active { 600 } else { 400 }) + 20.0 + dot_space).min(strip.w);
+            if pw < 36.0 {
+                break;
+            }
+            let r = strip.cut_left(pw);
+            ui.p.fill(r, 15.0, if active { c.accent.alpha(0.26) } else { c.card });
+            if active {
+                ui.p.stroke(r, 15.0, 1.0, c.accent.alpha(0.50));
+            }
+            let mut inner = r.inset(10.0, 0.0);
+            if dot_space > 0.0 {
+                let col = if t.phase.waits() { c.warn } else { c.accent };
+                let d = inner.cut_left(10.0);
+                ui.p.circle(d.cx() - 1.0, d.cy(), 3.2, col);
+                inner.cut_left(2.0);
+            }
+            ui.text(&label, inner, 11.5, if active { 600 } else { 400 }, if active { c.text } else { c.dim });
+            let s = ui.spot(r, raw, 15.0, Act::T3Thread(t.id.clone()));
+            s.role = Role::Radio(active);
+            s.tip = Some(raw.to_string());
+            strip.cut_left(6.0);
+        }
+    } else {
+        let status = if chat.server_online { "Connected to T3 Code" } else { "Open T3 Code to chat" };
+        ui.text(status, strip, 12.0, 400, c.dim);
+    }
+
+    // Bottom composer area: [Camera] [Input field] [Mic (Win+H)] [Send]
+    let mut composer = a.cut_bottom(44.0);
+    a.cut_bottom(8.0);
+    let send_box = composer.cut_right(38.0);
+    composer.cut_right(5.0);
+    let mic_box = composer.cut_right(36.0);
+    composer.cut_right(6.0);
+    let cam_box = composer.cut_left(36.0);
+    composer.cut_left(6.0);
+
+    let cam_btn = cam_box.center(34.0, 34.0);
+    ui.p.fill(cam_btn, 17.0, if chat.attached_shot.is_some() { c.accent.alpha(0.28) } else { c.card });
+    ui.p.icon(g::CAMERA, cam_btn, 14.5, if chat.attached_shot.is_some() { c.text } else { c.dim });
+    ui.spot(cam_btn, "Capture the screen for T3 Code", 17.0, Act::T3Capture).tip = Some("Attach a picture of the screen".into());
+
+    let placeholder = if chat.composing_new { "New message to T3 Code…" } else { "Write to T3 Code…" };
+    ui.field(composer.inset(0.0, 2.0), Field::T3Chat, placeholder, None, 13.5);
+
+    let mic_btn = mic_box.center(34.0, 34.0);
+    if chat.listening {
+        let red = smooth_core::color::rgb(0xef4444);
+        ui.p.fill(mic_btn, 17.0, red.alpha(0.88));
+        ui.p.stroke(mic_btn, 17.0, 1.2, smooth_core::color::Color::WHITE.alpha(0.35));
+        ui.p.icon(g::STOP, mic_btn, 12.5, smooth_core::color::Color::WHITE);
+        ui.spot(mic_btn, "Stop dictating", 17.0, Act::T3Dictate).tip = Some("Stop dictating".into());
+    } else {
+        ui.p.fill(mic_btn, 17.0, c.card);
+        ui.p.icon(g::MIC, mic_btn, 14.5, c.dim);
+        ui.spot(mic_btn, "Dictate", 17.0, Act::T3Dictate).tip = Some("Dictate. Windows sends the sound to Microsoft".into());
+    }
+
+    let can_send = !chat.sending && (!st.draft(Field::T3Chat).trim().is_empty() || !chat.partial_speech.trim().is_empty() || chat.attached_shot.is_some());
+    let send_btn = send_box.center(36.0, 36.0);
+    ui.p.fill(send_btn, 18.0, if can_send { c.accent } else { c.card });
+    ui.p.icon(g::SEND, send_btn, 14.0, if can_send { c.on_accent } else { c.faint });
+    if can_send {
+        ui.spot(send_btn, "Send", 18.0, Act::Submit(Field::T3Chat));
+    }
+
+    // Native Liquid Glass live listening pill (no Windows popup!)
+    if chat.listening {
+        let bar = a.cut_bottom(28.0);
+        a.cut_bottom(6.0);
+        let red = smooth_core::color::rgb(0xef4444);
+        let live_txt = if chat.partial_speech.trim().is_empty() { "Listening…".to_string() } else { format!("“{}”", chat.partial_speech.trim()) };
+        ui.p.fill(bar, 14.0, red.alpha(if c.dark { 0.18 } else { 0.12 }));
+        ui.p.stroke(bar, 14.0, 1.0, red.alpha(0.45));
+        let mut q = bar.inset(10.0, 0.0);
+        let dot = q.cut_left(10.0);
+        ui.p.circle(dot.cx(), dot.cy(), 3.6, red);
+        q.cut_left(6.0);
+        let stop_lbl = q.cut_right(44.0);
+        ui.right("Stop", stop_lbl, 11.0, 600, c.dim);
+        ui.text(&live_txt, q, 11.5, 500, c.text);
+        ui.spot(bar, "Stop dictating", 14.0, Act::T3Dictate);
+    }
+
+    // Optional attachment pill above composer
+    if chat.attached_shot.is_some() {
+        let mut bar = a.cut_bottom(26.0);
+        a.cut_bottom(6.0);
+        let pill_w = (ui.p.measure("Picture of the screen attached", 11.5, 500) + 52.0).min(bar.w);
+        let pill = bar.cut_left(pill_w);
+        ui.p.fill(pill, 13.0, c.accent.alpha(0.22));
+        ui.p.stroke(pill, 13.0, 1.0, c.accent.alpha(0.45));
+        let mut q = pill.inset(8.0, 0.0);
+        ui.p.icon(g::ATTACH, q.cut_left(16.0), 11.5, c.text);
+        q.cut_left(4.0);
+        let x = q.cut_right(18.0);
+        ui.p.icon(g::CLOSE, x, 9.5, c.dim);
+        ui.text("Picture of the screen attached", q, 11.5, 500, c.text);
+        ui.spot(pill, "Remove the picture", 13.0, Act::T3ClearAttach);
+    }
+
+    // Optional error strip
+    if let Some(err) = &chat.error {
+        let err_r = a.cut_bottom(26.0);
+        a.cut_bottom(6.0);
+        ui.p.fill(err_r, 10.0, c.warn.alpha(0.20));
+        ui.text(err, err_r.inset(10.0, 0.0), 11.5, 500, c.warn);
+    }
+
+    // Scrollable conversation viewport
+    if chat.messages.is_empty() {
+        let (title_txt, sub_txt) = if chat.composing_new {
+            let pname = chat.projects.iter().find(|p| chat.new_project.as_deref() == Some(p.id.as_str())).map(|p| p.title.as_str()).unwrap_or("Default project");
+            let mname =
+                chat.new_provider.as_deref().and_then(|pid| chat.providers.iter().find(|p| p.id == pid)).map(|p| format!("{} · {}", p.label, p.model)).unwrap_or_else(|| "Default model".into());
+            ("New thread", format!("{pname} — {mname}"))
+        } else if !chat.server_online {
+            ("T3 Code is not running", "Open T3 Code, then write here".into())
+        } else {
+            ("T3 Code is ready", "Ask something, dictate, or attach your screen".into())
+        };
+        ui.empty(a, g::SPARKLE, title_txt, &sub_txt);
+        return;
+    }
+
+    let total = t3_chat_body_height(ui, a.w);
+    ui.out.stick_bottom = true;
+    ui.out.body = Some((a, total));
+}
+
+fn t3_chat_body(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let max_user = (a.w * 0.80).max(120.0);
+    let max_ai = (a.w - 28.0).min(a.w * 0.88).max(120.0);
+    let copied_idx = st.t3_chat.copied.filter(|(_, until)| std::time::Instant::now() < *until).map(|(i, _)| i);
+    a.cut_top(8.0);
+
+    for (msg_idx, m) in st.t3_chat.messages.iter().enumerate() {
+        let blocks = chat_blocks_for(m);
+        let is_user = m.role == smooth_core::agents::ChatRole::User;
+        let max_w = if is_user { max_user } else { max_ai };
+        let (bw, bh) = chat_bubble_size(ui, &blocks, max_w);
+        let row = a.cut_top(bh);
+        a.cut_top(CHAT_GAP);
+
+        let bubble = if is_user {
+            rect(row.right() - bw - 4.0, row.y, bw, bh)
+        } else {
+            let badge = rect(row.x + 2.0, row.y + 6.0, 18.0, 18.0);
+            ui.p.icon(g::SPARKLE, badge, 12.5, c.accent);
+            rect(row.x + 24.0, row.y, bw, bh)
+        };
+
+        if is_user {
+            ui.p.fill(bubble, 16.0, c.accent.alpha(if c.dark { 0.28 } else { 0.20 }));
+            ui.p.stroke(bubble, 16.0, 1.0, c.accent.alpha(0.45));
+        } else {
+            ui.p.fill(bubble, 16.0, c.card);
+            ui.p.stroke(bubble, 16.0, 1.0, smooth_core::color::Color::WHITE.alpha(if c.dark { 0.12 } else { 0.28 }));
+        }
+
+        // Click anywhere on the bubble to copy the full message (code blocks below register on top to copy just the code!)
+        let copy_spot = ui.spot(bubble, "Copy the message", 16.0, Act::T3Copy(msg_idx, m.text.clone()));
+        copy_spot.tip = Some("Click to copy".into());
+
+        let mut inner = bubble.inset(CHAT_PAD_X, CHAT_PAD_Y);
+        for (b_idx, block) in blocks.iter().enumerate() {
+            if b_idx > 0 {
+                inner.cut_top(CHAT_BLOCK_GAP);
+            }
+            match block {
+                smooth_core::agents::MsgBlock::Text(t) => {
+                    let th = ui.p.height(t, CHAT_TEXT_SIZE, 400, inner.w).max(18.0);
+                    let tr = inner.cut_top(th);
+                    ui.p.text(t, tr, smooth_compose::TextStyle { size: CHAT_TEXT_SIZE, weight: 400, color: c.text, align: smooth_compose::Align::Left, wrap: true });
+                }
+                smooth_core::agents::MsgBlock::Code(code) => {
+                    let cw = (inner.w - CHAT_CODE_PAD_X * 2.0).max(40.0);
+                    let ch = ui.p.height(code, CHAT_CODE_SIZE, 400, cw).max(16.0) + CHAT_CODE_PAD_Y * 2.0;
+                    let cr = inner.cut_top(ch);
+                    ui.p.fill(cr, 10.0, smooth_core::color::Color::BLACK.alpha(if c.dark { 0.46 } else { 0.09 }));
+                    ui.p.stroke(cr, 10.0, 1.0, smooth_core::color::Color::WHITE.alpha(if c.dark { 0.11 } else { 0.22 }));
+                    ui.p.text(
+                        code,
+                        cr.inset(CHAT_CODE_PAD_X, CHAT_CODE_PAD_Y),
+                        smooth_compose::TextStyle { size: CHAT_CODE_SIZE, weight: 400, color: c.text.alpha(0.95), align: smooth_compose::Align::Left, wrap: true },
+                    );
+                    let cs = ui.spot(cr, "Copy the code", 10.0, Act::T3Copy(msg_idx, code.clone()));
+                    cs.tip = Some("Click to copy the code".into());
+                }
+            }
+        }
+
+        if copied_idx == Some(msg_idx) {
+            let pw = ui.p.measure("✓ Copied", 10.5, 600) + 16.0;
+            let pill = rect(bubble.right() - pw - 6.0, bubble.y + 5.0, pw, 20.0);
+            ui.p.fill(pill, 10.0, c.good.alpha(0.88));
+            ui.center("✓ Copied", pill, 10.5, 600, c.on_accent);
+        }
+    }
+
+    let phase = t3_active_phase(st);
+    if st.t3_chat.sending || matches!(phase, Some(smooth_core::agents::Phase::Working | smooth_core::agents::Phase::Question | smooth_core::agents::Phase::Approval)) {
+        let row = a.cut_top(34.0);
+        let (msg, col) = match phase {
+            Some(smooth_core::agents::Phase::Question) => ("T3 Code is waiting for your answer", c.warn),
+            Some(smooth_core::agents::Phase::Approval) => ("T3 Code needs your permission: open it", c.warn),
+            _ if st.t3_chat.sending => ("Sending…", c.accent),
+            _ => ("T3 Code is working…", c.accent),
+        };
+        let pw = (ui.p.measure(msg, 12.0, 500) + 36.0).min(row.w - 28.0);
+        let pill = rect(row.x + 24.0, row.y + 2.0, pw, 28.0);
+        ui.p.fill(pill, 14.0, col.alpha(0.18));
+        ui.p.stroke(pill, 14.0, 1.0, col.alpha(0.42));
+        let mut q = pill.inset(10.0, 0.0);
+        ui.p.circle(q.cut_left(10.0).cx(), q.cy(), 3.2, col);
+        q.cut_left(4.0);
+        ui.text(msg, q, 12.0, 500, c.text);
+    }
+}
+
 fn limits(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
-    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
     let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
-    let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
-    ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
-    title(ui, &mut a, tr("AI limits"), "");
-    ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
+    let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
+    if st.cfg.ai.chat {
+        title(ui, &mut a, tr("AI limits"), what);
+    } else {
+        // No tabs above it, so the way to its settings is here.
+        let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
+        ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
+        title(ui, &mut a, tr("AI limits"), "");
+        ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
+    }
     a.cut_top(4.0);
     if plans(st).next().is_none() {
         let foot = a.cut_bottom(36.0);
@@ -717,12 +1221,19 @@ pub fn body(ui: &mut Ui, w: &What) {
         return;
     }
     if *w == What::Widget(Island::Ai) {
+        if st.t3_chat.tab == AiTab::Chat {
+            t3_chat_body(ui);
+            return;
+        }
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {
             let r = a.cut_top(plan_height(p, utc(st)));
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
         }
         return;
+    }
+    if *w == What::Widget(Island::Steam) {
+        return super::steam::body(ui);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;

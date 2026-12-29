@@ -3,6 +3,48 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### New
+
+- **Your Steam games on the bar.** The Steam island opens your installed games as covers: click one to play, drag it to its place,
+  right-click it for more. A download is on top of them, with its speed, graph and pause.
+- **The graphics card**: how busy it is on the bar, the programs that use it most, and a second tab with its memory, temperatures,
+  clocks, power and fan, as the driver of AMD or NVIDIA tells them.
+- **Notifications at the top of the screen**, in glass, with a countdown ring and stacking. By ChamathSadaru.
+- **New animations**, by Darkmuzishn0001. Islands open, close and switch along drawn curves, content slides instead of fading, app
+  icons grow together with their island, and windows minimise into their icon. Springs can be switched off.
+- **The search is at the bottom of Start**, and with several screens you choose which islands the others show.
+- **Chat with T3 Code** in the panel of the AI limits, by adame: your threads, new ones, dictation and pictures of the screen. It needs
+  T3 Code on the same PC, and can be switched off under *AI and T3 Code*.
+- **Choose what stands beside the song**: the sound wave, whose place the buttons take under the pointer, buttons that are always
+  there, or those with a progress bar you can drag.
+- **A music player in quick settings** (Win+A). Off at first: *Music* → *Player in quick settings*.
+- **Lyrics can keep the pill at one width**, which you set.
+- **Settings in groups.** Music, Steam, devices and the AI have pages of their own. Every setting is still there.
+- **Speeds in MB/s or Mbps**, and a button to close a window in Alt+Tab.
+
+### Better
+
+- Moving glass is drawn once for every frame of the monitor. Before, it could not keep up above 60 Hz.
+- The programs in the panels of the memory and the processor are there at once.
+- The covers in the Steam panel are there at once, and take less memory.
+- Liquid Glass looks clearer when you switch it on for the first time. Settings you already have stay.
+
+### Fixed
+
+- Notifications could make Windows write to the disk without end. Based on work by avram-florin.
+- A click on a notification opens what it is about, such as the chat, when its app listens for clicks. Before, it mostly only
+  brought the app forward.
+- A Steam download that was called off stayed on the bar as paused.
+- Window previews flickered, most of all while a video was playing.
+- The colour picker flickered and could show the window underneath.
+- A hidden bar came back, and Alt+Tab began, with an old picture in the glass.
+- Memory kept growing while you used it. Windows keeps a part of every magnifier that is closed, so those behind the
+  live glass are now used again.
+- The fog symbol in the weather was a white box.
+- A wireless mouse that answers late could bring Smooth down while it read the battery.
+
 ## 0.6.0-fork.3.3
 
 ### New

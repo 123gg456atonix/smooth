@@ -52,6 +52,9 @@ pub struct Thumbs {
     win: HWND,
     tree: Option<Tree>,
     shown: Vec<Pic>,
+    /// Those from before, until the ones that take their place can be seen. Each with where it was then, and
+    /// where the first of the new ones was: they all move together.
+    before: Vec<(Pic, Rect, Rect)>,
     /// The last list applied on the current tree, including windows DWM refused to register.
     wanted: Vec<(isize, Rect)>,
     /// Source windows for which DWM could not provide a thumbnail on the last apply.
@@ -91,13 +94,19 @@ fn after_commit(ok: bool, rebuilt: bool) -> Recovery {
     }
 }
 
+/// How much there still is of a picture from before, when its successor has come this far. Together they always cover
+/// what is behind them, whichever is on top.
+fn remains(alpha: u8) -> u8 {
+    ((255 - alpha) as u32 * 2).min(255) as u8
+}
+
 fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -> bool {
     tree_valid && wanted == list
 }
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![], failed: vec![], last_opacity: 255 }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], before: vec![], wanted: vec![], failed: vec![], last_opacity: 255 }
     }
     /// Whether the composition device, if created, is still valid.
     pub fn healthy(&self) -> bool {
@@ -192,8 +201,32 @@ impl Thumbs {
                 None => self.failed.push(*source),
             }
         }
-        for p in old {
-            self.drop_pic(p);
+        let lead = list.first().map(|l| l.1);
+        match lead.filter(|_| alpha < 255) {
+            Some(lead) => {
+                self.before.extend(old.into_iter().map(|p| {
+                    let at = p.at;
+                    (p, at, lead)
+                }));
+                let left = remains(alpha);
+                self.before = std::mem::take(&mut self.before)
+                    .into_iter()
+                    .map(|(p, at, from)| {
+                        let to = at.offset(lead.x - from.x, lead.y - from.y);
+                        let mut p = if p.at != to { p.moved(to) } else { p };
+                        // One that had not come far itself does not get stronger now.
+                        if left < p.opacity {
+                            p.set_opacity(left);
+                        }
+                        (p, at, from)
+                    })
+                    .collect();
+            }
+            None => {
+                for p in old.into_iter().chain(std::mem::take(&mut self.before).into_iter().map(|b| b.0)) {
+                    self.drop_pic(p);
+                }
+            }
         }
     }
     /// Whether any of these windows is on show.
@@ -203,13 +236,13 @@ impl Thumbs {
     pub fn clear(&mut self) {
         self.wanted.clear();
         self.failed.clear();
-        if self.shown.is_empty() {
+        if self.shown.is_empty() && self.before.is_empty() {
             if !self.healthy() {
                 self.tree = None;
             }
             return;
         }
-        for p in std::mem::take(&mut self.shown) {
+        for p in std::mem::take(&mut self.shown).into_iter().chain(std::mem::take(&mut self.before).into_iter().map(|b| b.0)) {
             self.drop_pic(p);
         }
         if let Some(t) = &self.tree {
@@ -360,6 +393,15 @@ mod tests {
         assert_eq!(after_commit(true, true), Recovery::Done);
         assert_eq!(after_commit(false, false), Recovery::Rebuild);
         assert_eq!(after_commit(false, true), Recovery::Plain);
+    }
+
+    #[test]
+    fn nothing_shines_through_between_two_pictures() {
+        for a in 0..=255u8 {
+            let (new, old) = (a as f32 / 255.0, remains(a) as f32 / 255.0);
+            assert!(1.0 - (1.0 - new) * (1.0 - old) > 0.87, "{a}");
+        }
+        assert_eq!((remains(0), remains(255)), (255, 0));
     }
 
     #[test]

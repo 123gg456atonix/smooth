@@ -9,11 +9,15 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
+use windows::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_FILTER,
+};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
@@ -330,6 +334,37 @@ pub fn sender_name(id: &str) -> String {
     let own = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "DisplayName"));
     own.filter(|n| !n.is_empty() && !n.starts_with("ms-resource:") && !n.starts_with('@')).or_else(|| unsafe { item(id).ok()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok().map(take) }).unwrap_or_default()
 }
+/// The part of a program that hears about clicks on its notifications, if it has one. Takes a while.
+pub(crate) fn listener(id: &str) -> Option<GUID> {
+    // Edge puts the page behind the name of its package.
+    let id = if id.starts_with("Microsoft.MicrosoftEdge.") && id.contains("!http") { "MSEdge" } else { id };
+    let key = format!(r"Software\Classes\AppUserModelId\{id}");
+    let class = |s: String| unsafe { CLSIDFromString(&HSTRING::from(format!("{{{}}}", s.trim_matches(['{', '}'])))).ok() };
+    if let Some(c) = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| reg_text(root, &key, "CustomActivator")).and_then(class) {
+        return Some(c);
+    }
+    // An app from the Store says so in its manifest, any other in its shortcut.
+    if let Some(place) = item(id).ok().and_then(|i| i.cast::<IShellItem2>().ok()).map(|i| prop(&i, &PACKAGE_PLACE)).filter(|p| !p.is_empty()) {
+        return smooth_core::toast::listener(&std::fs::read_to_string(Path::new(&place).join("AppxManifest.xml")).ok()?).and_then(class);
+    }
+    let mut dirs: Vec<PathBuf> =
+        [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu].into_iter().filter_map(|f| unsafe { SHGetKnownFolderPath(f, KF_FLAG_DEFAULT, None).ok() }).map(|p| take(p).into()).collect();
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let path = f.path();
+            if f.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                let i: Option<IShellItem2> = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_path()), None).ok() };
+                let c = i.filter(|i| prop(i, &PKEY_AppUserModel_ID) == id).and_then(|i| unsafe { i.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID).ok() });
+                if c.is_some() {
+                    return c;
+                }
+            }
+        }
+    }
+    None
+}
 /// The picture a program registered for its notifications, when it is no app Windows knows.
 pub fn sender_icon(id: &str) -> Option<Pixels> {
     let key = format!(r"Software\Classes\AppUserModelId\{id}");
@@ -507,16 +542,31 @@ pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     }
 }
 
-enum Source {
+/// Something Windows tells about when it changes.
+pub(crate) enum Source {
     Dir(HANDLE),
-    Reg(HKEY, HANDLE),
+    Reg(HKEY, HANDLE, REG_NOTIFY_FILTER),
 }
 impl Source {
-    fn dir(path: &Path, subtree: bool) -> Option<Source> {
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
+    pub(crate) fn dir(path: &Path, subtree: bool) -> Option<Source> {
+        Source::folder(path, subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME)
+    }
+    /// Also when a file right in the folder is written.
+    pub(crate) fn writes(path: &Path) -> Option<Source> {
+        Source::folder(path, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)
+    }
+    fn folder(path: &Path, subtree: bool, what: FILE_NOTIFY_CHANGE) -> Option<Source> {
+        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, what) }.ok()?;
         (!h.is_invalid()).then_some(Source::Dir(h))
     }
     fn reg(root: HKEY, path: &str) -> Option<Source> {
+        Source::key(root, path, REG_NOTIFY_CHANGE_NAME)
+    }
+    /// The values of a key.
+    pub(crate) fn values(root: HKEY, path: &str) -> Option<Source> {
+        Source::key(root, path, REG_NOTIFY_CHANGE_LAST_SET)
+    }
+    fn key(root: HKEY, path: &str, what: REG_NOTIFY_FILTER) -> Option<Source> {
         unsafe {
             let mut key = HKEY::default();
             RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_NOTIFY | KEY_READ, &mut key).ok().ok()?;
@@ -524,20 +574,20 @@ impl Source {
                 let _ = RegCloseKey(key);
                 return None;
             };
-            let s = Source::Reg(key, event);
+            let s = Source::Reg(key, event, what);
             s.arm().then_some(s)
         }
     }
     fn handle(&self) -> HANDLE {
         match *self {
-            Source::Dir(h) | Source::Reg(_, h) => h,
+            Source::Dir(h) | Source::Reg(_, h, _) => h,
         }
     }
     fn arm(&self) -> bool {
         unsafe {
             match *self {
                 Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME | windows::Win32::System::Registry::REG_NOTIFY_CHANGE_LAST_SET, Some(event), true).is_ok(),
+                Source::Reg(key, event, what) => RegNotifyChangeKeyValue(key, false, what, Some(event), true).is_ok(),
             }
         }
     }
@@ -549,7 +599,7 @@ impl Drop for Source {
                 Source::Dir(h) => {
                     let _ = FindCloseChangeNotification(h);
                 }
-                Source::Reg(key, event) => {
+                Source::Reg(key, event, _) => {
                     // Cancel any pending notification on the key before closing its event handle.
                     let _ = RegCloseKey(key);
                     let _ = CloseHandle(event);
@@ -566,7 +616,7 @@ fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
 }
 
-fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
+pub(crate) fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
     while !sources.is_empty() {
         let mut handles: Vec<HANDLE> = sources.iter().map(Source::handle).collect();
         if let Some(s) = stop {
@@ -608,7 +658,7 @@ pub fn watch(post: Post<()>) {
 pub fn watch_pins(post: Post<Vec<Shortcut>>) {
     crate::util::thread("pins-watch", move || {
         let mut sources = vec![];
-        sources.extend(Source::reg(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"));
+        sources.extend(Source::values(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"));
         if let Some(roaming) = std::env::var_os("APPDATA") {
             let dir = PathBuf::from(roaming).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
             if dir.is_dir() {

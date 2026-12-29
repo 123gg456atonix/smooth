@@ -1,16 +1,18 @@
 //! A piece of glass: backdrop, tint, rim, shadow and content that all follow one shape.
 //!
-//! The shape is five numbers in one property set. Springs run on those numbers inside the
+//! The shape is five numbers in one property set. Movements run on those numbers inside the
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
 use crate::painter::Bitmap;
+use crate::parts::Lens;
 use crate::Layer;
-use smooth_motion::{Animated, Spring};
+use smooth_motion::{Moving, Pair, Path, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::{IReference, PropertyValue, TimeSpan};
@@ -438,10 +440,53 @@ struct LiquidCache {
     last_key: Option<(i32, i32, i32, i32, i32)>,
 }
 
+/// How far content is from its place on the glass, in physical pixels.
+pub struct Slide {
+    props: CompositionPropertySet,
+    pub x: Moving,
+    pub y: Moving,
+}
+impl Slide {
+    pub fn new(gfx: &Gfx) -> Result<Slide> {
+        let props = gfx.compositor.CreatePropertySet()?;
+        props.InsertScalar(h!("x"), 0.0)?;
+        props.InsertScalar(h!("y"), 0.0)?;
+        Ok(Slide { props, x: Moving::new(0.0), y: Moving::new(0.0) })
+    }
+    pub fn at(&self, now: Instant) -> (f32, f32) {
+        (self.x.value(now), self.y.value(now))
+    }
+    /// Go to `to`, from where it is, `after` that time. What moves runs out softly first.
+    pub fn go(&mut self, now: Instant, to: (f32, f32), how: Path, after: Duration) -> Result<()> {
+        let c = self.props.Compositor()?;
+        for (name, a, to) in [(h!("x"), &mut self.x, to.0), (h!("y"), &mut self.y, to.1)] {
+            let mut turn = a.turning(now, to, RUN_ON);
+            turn.wait = turn.wait.max(after.as_secs_f32());
+            a.go(now, to, how, turn, None);
+            start(&c, &self.props, name, a, now)?;
+        }
+        Ok(())
+    }
+    /// Something that is only moved by this.
+    pub fn carries(&self, v: &ContainerVisual) -> Result<()> {
+        let x = v.Compositor()?.CreateExpressionAnimationWithExpression(h!("Vector3(s.x, s.y, 0)"))?;
+        x.SetReferenceParameter(h!("s"), &self.props)?;
+        v.StartAnimation(h!("Offset"), &x)
+    }
+    pub fn left(&self, now: Instant) -> Duration {
+        self.x.left(now, 0.5).max(self.y.left(now, 0.5))
+    }
+}
+
+/// Frames of the monitor, counted while something moves.
+pub static FRAMES: AtomicU64 = AtomicU64::new(0);
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
     props: CompositionPropertySet,
+    /// The movements behind the numbers in `props`.
+    parts: CompositionPropertySet,
     backdrop: SpriteVisual,
     lens: Layer,
     gpu_lens: RefCell<Option<crate::liquid_gpu::GpuLens>>,
@@ -449,24 +494,50 @@ pub struct Glass {
     tint: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
-    /// Clipped to the shape; its origin is the overlay's origin.
+    body: ContainerVisual,
+    /// Holds the content, and cuts it to the shape while something moves (see `cut`).
+    pane: ContainerVisual,
+    inside: CompositionGeometricClip,
+    is_cut: Cell<bool>,
+    /// Its origin is the overlay's origin.
     pub content: ContainerVisual,
     /// Not clipped; its origin is the overlay's origin too.
     pub above: ContainerVisual,
     anchor: Cell<(f32, f32)>,
-    values: RefCell<[Animated; 5]>,
+    values: RefCell<[Moving; 5]>,
     visible: Cell<bool>,
     pressed: Cell<bool>,
     lifted: Cell<f32>,
+    /// How much higher and rounder it is under the lens.
+    swells: Cell<(f32, f32)>,
+    /// How much of that there is, 0 to 1: the strength of the lens, followed here for the picture in the glass.
+    swollen: RefCell<Moving>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
     liquid_cache: RefCell<Option<LiquidCache>>,
-    baked: Cell<Option<Instant>>,
+    /// It was on the move at the last look.
     settling: Cell<bool>,
+    /// When its picture was last made.
+    baked: Cell<Option<Instant>>,
+    /// The frame of the monitor that was for.
+    frame: Cell<u64>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
+/// What still moves may go past where it was heading by so many pixels, when it has to turn round.
+const RUN_ON: f32 = 12.0;
+
+/// Number `i` of a shape follows its movement, and is larger by so much while the lens is at work.
+fn sum(props: &CompositionPropertySet, parts: &CompositionPropertySet, i: usize, more: Option<(&Lens, f32)>) -> Result<()> {
+    let extra = more.map_or(String::new(), |m| format!(" + l.k * {}", m.1));
+    let e = props.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("p.{}{extra}", NAMES[i])))?;
+    e.SetReferenceParameter(h!("p"), parts)?;
+    if let Some((l, _)) = more {
+        l.bind(&e)?;
+    }
+    props.StartAnimation(NAMES[i], &e)
+}
 
 impl Glass {
     pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32)) -> Result<Glass> {
@@ -474,6 +545,11 @@ impl Glass {
         let props = c.CreatePropertySet()?;
         for n in NAMES.iter().chain(&[h!("ax"), h!("ay")]) {
             props.InsertScalar(n, 0.0)?;
+        }
+        let parts = c.CreatePropertySet()?;
+        for (i, n) in NAMES.iter().enumerate() {
+            parts.InsertScalar(n, 0.0)?;
+            sum(&props, &parts, i, None)?;
         }
         let expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
             let x = c.CreateExpressionAnimationWithExpression(e)?;
@@ -516,7 +592,15 @@ impl Glass {
         }
         sheen.SetIsVisible(false)?;
         let content = c.CreateContainerVisual()?;
-        body.Children()?.InsertAtTop(&content)?;
+        let pane = c.CreateContainerVisual()?;
+        pane.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
+        pane.Children()?.InsertAtTop(&content)?;
+        // Within the rim, which then covers the cut.
+        let inner = c.CreateRoundedRectangleGeometry()?;
+        inner.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 1, g.py - g.h * g.ay + 1)"))?)?;
+        inner.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 2, 0), Max(g.h - 2, 0))"))?)?;
+        inner.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, g.h / 2) - 1, 0), Max(Min(g.r, g.h / 2) - 1, 0))"))?)?;
+        let inside = c.CreateGeometricClipWithGeometry(&inner)?;
         let above = c.CreateContainerVisual()?;
 
         let rim = c.CreateShapeVisual()?;
@@ -532,6 +616,7 @@ impl Glass {
         let kids = root.Children()?;
         kids.InsertAtTop(&shadow)?;
         kids.InsertAtTop(&body)?;
+        kids.InsertAtTop(&pane)?;
         kids.InsertAtTop(&rim)?;
         kids.InsertAtTop(&above)?;
         root.SetIsVisible(false)?;
@@ -539,6 +624,7 @@ impl Glass {
             gfx: gfx.clone(),
             root,
             props,
+            parts,
             backdrop,
             lens,
             gpu_lens: RefCell::new(None),
@@ -546,18 +632,25 @@ impl Glass {
             tint,
             shadow,
             rim,
+            body,
+            pane,
+            inside,
+            is_cut: Cell::new(false),
             content,
             above,
             anchor: Cell::new((0.0, 0.0)),
-            values: RefCell::new([Animated::new(0.0); 5]),
+            values: RefCell::new(std::array::from_fn(|_| Moving::new(0.0))),
             visible: Cell::new(false),
             pressed: Cell::new(false),
             lifted: Cell::new(0.0),
+            swells: Cell::new((0.0, 0.0)),
+            swollen: RefCell::new(Moving::new(0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             liquid_cache: RefCell::new(None),
-            baked: Cell::new(None),
             settling: Cell::new(false),
+            baked: Cell::new(None),
+            frame: Cell::new(0),
         })
     }
 
@@ -603,7 +696,7 @@ impl Glass {
             return Ok(());
         }
         self.baked.set(Some(Instant::now()));
-        let goal = self.target().rect;
+        let goal = self.seen_target().rect;
         // Prefer hardware D3D11 HLSL shader (< 0.3 ms/frame, full 60 FPS, silky GPU Gaussian frost).
         // Falls back cleanly to CPU rasterization if no hardware GPU is available.
         let mut rendered_gpu = false;
@@ -618,7 +711,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), self.settled(Instant::now()), &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
+                if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), self.still(Instant::now()), &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
                     let _ = gl.visual.SetIsVisible(true);
                     let _ = self.lens.visual.SetIsVisible(false);
                     rendered_gpu = true;
@@ -658,7 +751,7 @@ impl Glass {
         if self.visible() {
             // Bake at the live animated shape (not target!) so opening/closing Start never squishes.
             let now = Instant::now();
-            let cur = self.shape(now);
+            let cur = self.seen(now);
             let _ = self.bake_liquid(cur, true);
         }
         Ok(())
@@ -694,7 +787,7 @@ impl Glass {
         drop(slot);
         let _ = self.apply_liquid_rim(params.border);
         if self.visible() {
-            let cur = self.shape(Instant::now());
+            let cur = self.seen(Instant::now());
             let _ = self.bake_liquid(cur, true);
         }
         Ok(())
@@ -797,7 +890,7 @@ impl Glass {
             } else {
                 let ov = self.rim.Size()?;
                 self.liquid_cache.replace(Some(LiquidCache { params: liq, wall: s.raw_wall.clone(), overlay: (ov.X, ov.Y), scale: s.scale, dark: s.dark, bevel_only: s.live_mode, last_key: None }));
-                let cur = self.shape(Instant::now());
+                let cur = self.seen(Instant::now());
                 let _ = self.bake_liquid(cur, true);
             }
         } else {
@@ -851,20 +944,90 @@ impl Glass {
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
+        self.pane.SetSize(s)?;
+        self.body.SetSize(s)?;
         if let Some(cache) = self.liquid_cache.borrow_mut().as_mut() {
             cache.overlay = (w, h);
             cache.last_key = None;
         }
-        self.content.Parent()?.cast::<Visual>()?.SetSize(s)
+        Ok(())
+    }
+
+    /// Cut the content to the shape, with smooth edges. Only needed while the glass or the content moves:
+    /// at rest it fits, and is left alone.
+    pub fn cut(&self, on: bool) -> Result<()> {
+        if self.is_cut.replace(on) == on {
+            return Ok(());
+        }
+        self.pane.SetBorderMode(if on { CompositionBorderMode::Soft } else { CompositionBorderMode::Inherit })?;
+        if on {
+            self.pane.SetClip(&self.inside)
+        } else {
+            self.pane.SetClip(None)
+        }
     }
 
     /// Tie content of size `w`×`h` to the resting point: while the glass grows from its bottom
     /// edge the content stays on that edge and is only uncovered.
-    pub fn pin(&self, v: &ContainerVisual, w: f32, h: f32) -> Result<()> {
+    pub fn pin(&self, v: &ContainerVisual, w: f32, h: f32, slide: &Slide) -> Result<()> {
         v.SetSize(Vector2 { X: w, Y: h })?;
-        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - {w} * g.ax, g.py - {h} * g.ay, 0)")))?;
+        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - {w} * g.ax + s.x, g.py - {h} * g.ay + s.y, 0)")))?;
+        x.SetReferenceParameter(h!("g"), &self.props)?;
+        x.SetReferenceParameter(h!("s"), &slide.props)?;
+        v.StartAnimation(h!("Offset"), &x)
+    }
+
+    /// Tie a visual to `(dx, dy)` relative to the glass's animated top-left corner.
+    pub fn pin_offset(&self, v: &Visual, dx: f32, dy: f32) -> Result<()> {
+        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax + {dx}, g.py - g.h * g.ay + {dy}, 0)")))?;
         x.SetReferenceParameter(h!("g"), &self.props)?;
         v.StartAnimation(h!("Offset"), &x)
+    }
+
+    /// Tie something small to the edge the glass rests on: at `x` when the glass is `whole` wide, and from there it
+    /// gets the part `along` of what the glass is wider.
+    pub fn moor(&self, v: &ContainerVisual, (w, h): (f32, f32), x: f32, whole: f32, along: f32) -> Result<()> {
+        v.SetSize(Vector2 { X: w, Y: h })?;
+        let at = self.expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax + {x} + (g.w - {whole}) * {along}, g.py - {h} * g.ay, 0)")))?;
+        v.StartAnimation(h!("Offset"), &at)
+    }
+
+    /// Have something show only while the glass is large: not at all up to a height of `from`, and wholly from `to` on.
+    pub fn show_from(&self, v: &impl Interface, from: f32, to: f32) -> Result<()> {
+        let x = self.expr(&HSTRING::from(format!("Clamp((g.h - {from}) / {}, 0, 1)", to - from)))?;
+        v.cast::<Visual>()?.StartAnimation(h!("Opacity"), &x)
+    }
+
+    /// Make room for what the lens magnifies: so much higher, away from the edge it rests on, and rounder.
+    pub fn swell(&self, lens: &Lens, by: (f32, f32)) -> Result<()> {
+        if self.swells.replace(by) == by {
+            return Ok(());
+        }
+        sum(&self.props, &self.parts, 3, Some((lens, by.0)))?;
+        sum(&self.props, &self.parts, 4, Some((lens, by.1)))
+    }
+
+    /// The lens is on its way to the strength `k`, on the same spring.
+    pub fn swelling(&self, k: f32, on: Option<Spring>) {
+        self.swollen.borrow_mut().go(Instant::now(), k, on.into(), Default::default(), None);
+    }
+    fn swelled(&self, s: Shape, k: f32) -> Shape {
+        let ((up, round), ay) = (self.swells.get(), self.anchor.get().1);
+        let r = s.rect;
+        Shape { rect: rect(r.x, r.y - up * k * ay, r.w, r.h + up * k), radius: s.radius + round * k }
+    }
+    /// The shape with what the lens adds to it, as it is seen.
+    pub fn seen(&self, now: Instant) -> Shape {
+        let k = self.swollen.borrow().value(now);
+        self.swelled(self.shape(now), k)
+    }
+    /// Where that is heading.
+    pub fn seen_target(&self) -> Shape {
+        let k = self.swollen.borrow().target();
+        self.swelled(self.target(), k)
+    }
+    fn still(&self, now: Instant) -> bool {
+        self.settled(now) && self.swollen.borrow().settled(now)
     }
 
     fn numbers(&self, s: Shape) -> [f32; 5] {
@@ -886,21 +1049,31 @@ impl Glass {
     }
 
     /// Head for a shape. `None` jumps there.
-    pub fn move_to(&self, s: Shape, spring: Option<Spring>) -> Result<()> {
+    pub fn move_to(&self, s: Shape, how: impl Into<Pair>) -> Result<()> {
+        let Pair { across, down, heave } = how.into();
         let now = Instant::now();
         let target = self.numbers(s);
         let mut vals = self.values.borrow_mut();
+        let taller = if vals[3].target() == target[3] { 0.0 } else { (target[3] - vals[3].value(now)).abs() };
+        // Away from the edge it rests on.
+        let aside = heave.filter(|_| taller > 0.0).map(|h| (h, taller * (1.0 - 2.0 * self.anchor.get().1)));
+        // The place goes with the size on the same side, or the edges would wobble.
+        let turns = [2, 3].map(|i| vals[i].turning(now, target[i], RUN_ON));
         for (i, a) in vals.iter_mut().enumerate() {
-            if a.target() == target[i] && (spring.is_some() || a.settled(now)) {
-                continue;
+            let (path, turn) = if matches!(i, 1 | 3) { (down, turns[1]) } else { (across, turns[0]) };
+            let aside = aside.filter(|_| i == 1);
+            let stays = a.target() == target[i] && (path != Path::Jump || a.settled(now));
+            if !stays || aside.is_some() {
+                a.go(now, target[i], path, turn, aside);
+                start(&self.gfx.compositor, &self.parts, NAMES[i], a, now)?;
             }
-            drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
         }
         drop(vals);
         // Bake at the current animated shape rather than the final target so spring
         // open/close transitions (like the Win/Start menu) never stretch the glass texture.
-        let cur = if spring.is_some() { self.shape(now) } else { s };
+        let cur = self.seen(now);
         let _ = self.bake_liquid(cur, false);
+        self.frame.set(FRAMES.load(Relaxed));
         Ok(())
     }
     /// Where it is on screen right now.
@@ -955,12 +1128,6 @@ impl Glass {
         }
         go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
     }
-    /// The point that stays while the glass grows, for expressions about it.
-    pub(crate) fn rest(&self, v: &Visual) -> Result<()> {
-        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(h!("Vector3(g.px, g.py, 0)"))?;
-        x.SetReferenceParameter(h!("g"), &self.props)?;
-        v.StartAnimation(h!("CenterPoint"), &x)
-    }
     pub fn anchor(&self) -> (f32, f32) {
         self.anchor.get()
     }
@@ -989,19 +1156,23 @@ impl Glass {
     }
     /// Finish a `pop_out` and keep Liquid Glass synchronized while a spring transition settles.
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
-        if self.visible() && self.liquid_cache.borrow().is_some() && !self.settled(now) {
+        if self.visible() && self.liquid_cache.borrow().is_some() && !self.still(now) {
             self.settling.set(true);
-            // Pace spring rebakes to ~60 Hz so we do not flood the 2-buffer FLIP_SEQUENTIAL swap chain.
-            const FRAME: Duration = Duration::from_millis(16);
-            if let Some(t) = self.baked.get().map(|t| t + FRAME).filter(|t| now < *t) {
-                return Ok(Some(t));
+            // Everything that happens asks for a look here. One picture for each frame of the monitor is what it takes:
+            // fewer, and the glass is stretched in between; more are a waste. The wait is for when nobody counts them.
+            const FRAME: Duration = Duration::from_millis(6);
+            const LOST: Duration = Duration::from_millis(16);
+            let frame = FRAMES.load(Relaxed);
+            if self.frame.get() == frame && self.baked.get().is_some_and(|t| now < t + LOST) {
+                return Ok(Some(now + FRAME));
             }
-            let _ = self.bake_liquid(self.shape(now), true);
+            self.frame.set(frame);
+            let _ = self.bake_liquid(self.seen(now), true);
             return Ok(Some(now + FRAME));
         }
         if self.settling.take() && self.visible() {
             // Once more at the size it has now: anything else is stretched to fit, and looks soft.
-            let _ = self.bake_liquid(self.target(), true);
+            let _ = self.bake_liquid(self.seen_target(), true);
         }
         match self.fade_until.get() {
             Some(t) if now >= t => self.hide().map(|_| None),
@@ -1010,25 +1181,19 @@ impl Glass {
     }
 }
 
-/// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
-pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
-    let from = a.value(now);
-    let v = a.go(now, target, spring);
-    match spring {
-        Some(s) if !a.settled(now) => {
-            let x = c.CreateSpringScalarAnimation()?;
-            x.SetDampingRatio(s.zeta)?;
-            x.SetPeriod(span(s.period()))?;
-            x.SetInitialValue(&single(from)?)?;
-            x.SetInitialVelocity(v)?;
-            x.SetFinalValue(&single(target)?)?;
-            props.StartAnimation(name, &x)
-        }
-        _ => {
-            props.InsertScalar(name, target)?;
-            put(props, name, target)
-        }
+/// Have the compositor do what `a` does from now on. `a` has just set out.
+fn start(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &Moving, now: Instant) -> Result<()> {
+    if a.settled(now) {
+        props.InsertScalar(name, a.target())?;
+        return put(props, name, a.target());
     }
+    let points = a.points(0.1);
+    let (x, line, all) = (c.CreateScalarKeyFrameAnimation()?, c.CreateLinearEasingFunction()?, points[points.len() - 1].0);
+    for (t, v) in &points {
+        x.InsertKeyFrameWithEasingFunction((t / all).min(1.0), *v, &line)?;
+    }
+    x.SetDuration(span(Duration::from_secs_f32(all)))?;
+    props.StartAnimation(name, &x)
 }
 
 pub fn fade(v: &impl Interface, from: Option<f32>, to: f32, time: Duration, delay: Duration) -> Result<()> {
@@ -1102,6 +1267,33 @@ pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Op
 }
 pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
     SIDES.iter().try_for_each(|n| go(v, n, from, to, on, after))
+}
+
+/// Liquid water-drop squash-and-stretch keyframe curve on `Scale.X` / `Scale.Y`.
+pub fn water_drop(v: &impl Interface, time: Duration, enter: bool) -> Result<()> {
+    let v: Visual = v.cast()?;
+    let c = v.Compositor()?;
+    let dur = span(time.max(Duration::from_millis(1)));
+    type Curve = &'static [(f32, f32)];
+    let (kx, ky): (Curve, Curve) = if enter {
+        (&[(0.0, 0.56), (0.35, 0.78), (0.68, 1.12), (0.86, 0.97), (1.0, 1.0)], &[(0.0, 1.48), (0.35, 1.24), (0.68, 0.88), (0.86, 1.03), (1.0, 1.0)])
+    } else {
+        (&[(0.0, 1.0), (0.45, 0.86), (1.0, 0.60)], &[(0.0, 1.0), (0.45, 1.16), (1.0, 1.42)])
+    };
+    for (prop, keys) in [(h!("Scale.X"), kx), (h!("Scale.Y"), ky)] {
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        let e = ease(&c)?;
+        for (i, &(t, val)) in keys.iter().enumerate() {
+            if i == 0 {
+                a.InsertKeyFrame(t, val)?;
+            } else {
+                a.InsertKeyFrameWithEasingFunction(t, val, &e)?;
+            }
+        }
+        a.SetDuration(dur)?;
+        v.StartAnimation(prop, &a)?;
+    }
+    Ok(())
 }
 
 /// Quick start, long soft landing.

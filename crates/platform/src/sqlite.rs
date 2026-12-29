@@ -9,6 +9,7 @@ extern "system" {
     fn sqlite3_close(db: *mut c_void) -> c_int;
     fn sqlite3_prepare_v2(db: *mut c_void, sql: *const c_char, len: c_int, st: *mut *mut c_void, tail: *mut *const c_char) -> c_int;
     fn sqlite3_bind_int64(st: *mut c_void, i: c_int, v: i64) -> c_int;
+    fn sqlite3_bind_text(st: *mut c_void, i: c_int, v: *const c_char, n: c_int, d: isize) -> c_int;
     fn sqlite3_step(st: *mut c_void) -> c_int;
     fn sqlite3_column_count(st: *mut c_void) -> c_int;
     fn sqlite3_column_blob(st: *mut c_void, i: c_int) -> *const c_void;
@@ -51,6 +52,27 @@ impl Db {
             (end == DONE).then_some(out)
         }
     }
+    /// Same as `rows`, binding `?1` as UTF-8 text and `?2` as an integer.
+    pub fn rows_text(&self, sql: &CStr, arg1: &str, arg2: i64) -> Option<Vec<Vec<String>>> {
+        let mut st = null_mut();
+        let mut out = vec![];
+        unsafe {
+            if sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut st, null_mut()) != 0 {
+                return None;
+            }
+            // SQLITE_TRANSIENT (-1) copies the string immediately.
+            sqlite3_bind_text(st, 1, arg1.as_ptr() as *const c_char, arg1.len() as c_int, -1);
+            sqlite3_bind_int64(st, 2, arg2);
+            let end = loop {
+                match sqlite3_step(st) {
+                    ROW => out.push((0..sqlite3_column_count(st)).map(|i| text(st, i)).collect()),
+                    end => break end,
+                }
+            };
+            sqlite3_finalize(st);
+            (end == DONE).then_some(out)
+        }
+    }
 }
 impl Drop for Db {
     fn drop(&mut self) {
@@ -73,6 +95,7 @@ mod tests {
     fn values_come_as_text() {
         let db = Db::open(Path::new(":memory:")).unwrap();
         assert_eq!(db.rows(c"SELECT 'zażółć', ?1 + 1, NULL UNION ALL SELECT x'41', 2.5, ''", 41).unwrap(), [["zażółć", "42", ""], ["A", "2.5", ""]]);
+        assert_eq!(db.rows_text(c"SELECT ?1, ?2 * 2", "hello", 21).unwrap(), [["hello", "42"]]);
         assert!(db.rows(c"SELECT x FROM nothing", 0).is_none());
         assert!(Db::open(Path::new(r"C:\no\such.db")).is_none());
     }

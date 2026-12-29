@@ -15,7 +15,7 @@ This is the map: what the parts are, which rules hold them together, and the rea
 ## Crates
 
 ```
-motion   springs; no dependencies            ┐
+motion   springs, drawn curves; no deps       ┐
 shapes   colours, palettes, rectangles       ├ MIT or Apache-2.0, usable on their own
 compose  glass, text, small moving parts     ┘
 core     settings, dates, search, parsers, which button belongs to which window
@@ -41,7 +41,7 @@ Above the painted content come live window pictures from the window manager (`co
 ## Glass
 
 A `Glass` is a backdrop, a tint, a rim, a shadow and content. All of them are tied by expressions to **five numbers in one property
-set**: x, y, width, height, corner radius. The springs run on those numbers. The parts cannot drift apart while the shape
+set**: x, y, width, height, corner radius. The movements run on those numbers. The parts cannot drift apart while the shape
 changes, because none of them has a size of its own.
 
 Three backdrops: *live* (blurred windows behind, from the host backdrop brush), *wallpaper* (a blurred picture painted once, the
@@ -52,18 +52,24 @@ blur between backdrop and tint that takes care of those (`Glass::over`).
 
 ## Movement
 
-`motion` describes springs by angular frequency and damping, and keeps an exact model of each one that runs. When a movement is
-interrupted, the model supplies the position and the velocity at that moment and the next spring starts from there. This avoids asking
-the compositor, whose answer would be a frame old.
+How an island opens and closes was drawn, and `motion/drawn.rs` has the keys and handles of that drawing, with a spring and without. A longer way takes the same
+time, and what goes past the end is limited (`Motion::open`, `Motion::close`). Everything else runs on springs, described by angular
+frequency and damping.
+
+A movement of the glass or of its content is a list of steps (`Moving`), and the compositor plays exactly those. When it is
+interrupted, the list supplies the place and the speed at that moment, which avoids asking the compositor, whose answer would be a
+frame old. The speed runs out softly within 80 ms, and the next movement sets out from rest meanwhile. The two are simply added, so a
+drawn curve stays what it is, and nothing is yanked round.
 
 Measured, because the documentation says otherwise: what the Windows spring animation calls `Period` is `1/ω`, not the time of one
 oscillation.
 
 Three things move on layers of their own, so that they never have to know about each other:
 
-- An island sits in a *carrier* (`compose/play.rs`) that takes it over the edge of the screen and back. All islands set out from the pointer: the delay grows
-  with the distance to it, and what is close starts smaller and is damped less, so it swings further. That is why the bar looks fullest where the
-  pointer is. A carrier that is called back halfway turns around where it is.
+- An island sits in a *carrier* (`compose/play.rs`) that takes it over the edge of the screen and back, as drawn (`Motion::reveal`,
+  `Motion::hide`). They set out one after another, beginning at the pointer. A carrier that is called back halfway turns around where it is.
+- The island with the time keeps its buttons in sight when it turns into a panel (`views::Still::Button`). Each is a small page of its own, tied
+  to the edge of the glass, and the panel gets the room beside them. They spread as the glass gets wider, and what is above them slides past.
 - An app icon is two visuals. The outer one glides along the bar and grows under the pointer, by an expression; the inner one is squashed by a click
   and hops.
 - The highlight of a button is squeezed, and a round light clipped to the button spreads from the click. It is thrown away afterwards.
@@ -221,10 +227,11 @@ titles and states, never for messages. `core/agents.rs` decides what they mean, 
 understand is the same as none.
 
 Windows gives other programs the words of a notification but not its picture. That is in the original text, which Windows keeps in
-`wpndatabase.db`; it is opened read-only, with the SQLite that comes with Windows, and only when there is a new notification. That there is one shows in the size and
-the time of that file and its write-ahead log: asking Windows for the list takes several calls into another process for every notification in it, which with
-50 of them was all the work an idle Smooth did (`core/looks.rs`). If reading ever stops working, the icon of the app
-is shown instead.
+`wpndatabase.db`. Everything is read from there: it is opened read-only, with the SQLite that comes with Windows, and only when its size or time, or that
+of its write-ahead log, has changed (`core/looks.rs`). Windows does not tell of changes while the file stays open, so size and time are compared twice a second, which
+costs next to nothing. Asking Windows for the list has it write all of it anew, 280 MB each time with 30 notifications,
+which a program that looks for changes takes for one. So that is only done when reading stops working, once a minute at most, and not again until something other than the
+question itself has changed the file. Then the icon of the app is shown instead of the picture.
 
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.

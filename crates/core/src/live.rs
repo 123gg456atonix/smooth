@@ -138,10 +138,10 @@ impl Rush {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rect;
 
     #[test]
     fn only_fast_things_are_a_rush() {
+        // What one magnifier sees at best is 47 pictures a second.
         let ever = |fps: u32| {
             let mut r = Rush::default();
             (0..fps * 5).any(|n| {
@@ -157,6 +157,7 @@ mod tests {
         assert!(r.fast(Duration::from_millis(960)));
         assert!(!r.fast(Duration::from_millis(1300)), "it is over when nothing changes any more");
     }
+    use crate::rect;
 
     #[test]
     fn an_area_holds_all_glass_and_stays_on_the_screen() {
@@ -169,7 +170,6 @@ mod tests {
         assert_eq!(around([rect(-50.0, -50.0, 4000.0, 4000.0)], 40.0, s), Some((0, 0, 1920, 1080)));
         assert_eq!(around([rect(3000.0, 10.0, 50.0, 50.0)], 40.0, s), None, "beside the screen");
     }
-
     #[test]
     fn what_follows_the_pointer_has_room() {
         let s = (1920, 1080);
@@ -184,13 +184,11 @@ mod tests {
         assert!(places.len() < 20, "{}", places.len());
         assert_eq!(roaming(rect(10.0, 10.0, 50.0, 20.0), (640, 480)), (0, 0, 640, 480));
     }
-
     #[test]
     fn small_moves_keep_the_area() {
         let a = |x| around([rect(x, 500.0, 300.0, 300.0)], 40.0, (1920, 1080));
         assert_eq!(a(501.0), a(503.0));
     }
-
     #[test]
     fn finds_what_changed_and_nothing_else() {
         let (w, h) = (10, 8);
@@ -202,6 +200,7 @@ mod tests {
         }
         let a = changed(&old, &new, w).unwrap();
         assert_eq!(a, (3, 2, 5, 4));
+        // Putting the piece into the old picture gives the new one.
         let piece = cut(&new, w, a);
         let mut made = old.clone();
         for r in 0..a.3 as usize {
@@ -216,19 +215,16 @@ mod tests {
             assert_eq!(changed(&old, &new, w), Some(((corner % w) as i32, (corner / w) as i32, 1, 1)));
         }
     }
-
     #[test]
     fn an_area_holds_itself_and_what_is_smaller() {
         assert!(holds((10, 10, 50, 50), (10, 10, 50, 50)) && holds((10, 10, 50, 50), (20, 20, 40, 40)));
         assert!(!holds((10, 10, 50, 50), (20, 20, 41, 40)) && !holds((10, 10, 50, 50), (9, 20, 5, 5)));
     }
-
     #[test]
     fn areas_that_only_share_an_edge_do_not_touch() {
         assert!(touch((0, 0, 10, 10), (9, 9, 5, 5)));
         assert!(!touch((0, 0, 10, 10), (10, 0, 5, 5)));
     }
-
     #[test]
     fn rests_when_nothing_happens_and_wakes_at_once() {
         let (fast, slow) = (Duration::from_millis(16), Duration::from_millis(100));
@@ -240,7 +236,6 @@ mod tests {
         assert_eq!(p.next(false), slow);
         assert_eq!(p.next(true), fast);
     }
-
     #[test]
     fn follows_the_monitor_only_while_something_is_on_the_move() {
         let (fast, slow) = (Duration::from_millis(16), Duration::from_millis(40));
