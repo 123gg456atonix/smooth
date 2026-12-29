@@ -1,5 +1,6 @@
 //! Windows and their messages. A window procedure only writes down what happened; the program
 //! reads it later, so nothing is ever called back in the middle of something else.
+use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -81,6 +82,8 @@ thread_local! {
     static HIGH: Cell<u16> = const { Cell::new(0) };
     static CALLED: Cell<bool> = const { Cell::new(false) };
     static WATCHED: Cell<isize> = const { Cell::new(0) };
+    /// Where the icon of each window is on the desktop.
+    static SEATS: RefCell<Vec<(isize, Rect)>> = const { RefCell::new(vec![]) };
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
 }
 
@@ -121,6 +124,25 @@ pub fn text_cursor(on: bool) {
             }
         }
     }
+}
+
+/// From now on windows are minimised to these places, not to the taskbar that is hidden.
+pub fn seats(list: Vec<(isize, Rect)>) {
+    SEATS.set(list);
+}
+/// The answer to Windows, which waits for it: is the place known?
+unsafe fn seat_of(info: isize) -> bool {
+    // Not what the headers of Windows say it is: the place is four short numbers.
+    #[repr(C)]
+    struct Info {
+        window: HWND,
+        place: [i16; 4],
+    }
+    // Windows copies this over for the time of the message.
+    let Some(info) = (unsafe { (info as *mut Info).as_mut() }) else { return false };
+    let Some(r) = SEATS.with_borrow(|s| s.iter().find(|s| s.0 == id(info.window)).map(|s| s.1)) else { return false };
+    info.place = [r.x, r.y, r.right(), r.bottom()].map(|v| v as i16);
+    true
 }
 
 fn call_message() -> u32 {
@@ -297,6 +319,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             // ABN_FULLSCREENAPP (2) and friends: look at the windows again.
             STRIP if w.0 == 1 => push(Ev::Strip),
             STRIP => push(Ev::Shell(4, 0)),
+            // HSHELL_GETMINRECT: Windows wants to know where a window goes when it is minimised, and where it comes from.
+            _ if m == shell && shell != 0 && w.0 == 5 => return LRESULT(seat_of(l.0) as isize),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),

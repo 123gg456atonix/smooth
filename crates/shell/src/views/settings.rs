@@ -302,7 +302,9 @@ fn rows(l: &mut List, p: Page) {
             }
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
-            l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
+            l.toggle(tr("Spring animations"), "", cfg.look.style == MotionStyle::Springy, |c| {
+                c.look.style = if c.look.style == MotionStyle::Calm { MotionStyle::Springy } else { MotionStyle::Calm };
+            });
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.pick(
                 "Press style",
@@ -350,6 +352,14 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.order.contains(&Island::Wallpaper) {
                 l.toggle("Wallpaper Engine", "Show Wallpaper Engine projects in the Wallpaper menu", cfg.bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);
             }
+            if cfg.bar.all_screens {
+                l.section(tr("On the other screens"));
+                l.note(tr("The main screen shows every island you chose above. The pill is on all of them."));
+                for i in Island::ALL.iter().copied().filter(|i| *i != Island::Pill && cfg.bar.order.contains(i)) {
+                    let on = !cfg.bar.main_only.contains(&i);
+                    l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.main_only.push(i) } else { c.bar.main_only.retain(|x| *x != i) })));
+                }
+            }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
@@ -361,6 +371,9 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+            if cfg.bar.magnify {
+                l.toggle(tr("Grow the island with its icons"), tr("They keep the same room on every side"), cfg.bar.swell, |c| c.bar.swell ^= true);
+            }
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
                 let k = id.clone();
@@ -377,6 +390,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            l.toggle(tr("Open the brief where I click"), tr("From the date and time too, not only from the middle"), cfg.home.in_place, |c| c.home.in_place ^= true);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
