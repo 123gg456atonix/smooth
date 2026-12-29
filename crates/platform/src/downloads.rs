@@ -9,7 +9,7 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 /// Ignore partial files that have not changed in this long.
 const STALE: Duration = Duration::from_secs(120);
 /// Retry reading browser metadata at most this often while size, browser, or final filename is unknown.
-const META_RETRY: Duration = Duration::from_secs(2);
+const META_RETRY: Duration = Duration::from_secs(1);
 /// Seconds between Windows FILETIME epoch (1601-01-01) and Unix epoch (1970-01-01).
 const FILETIME_EPOCH_OFFSET_SECS: u64 = 11_644_473_600;
 
@@ -88,8 +88,8 @@ impl Watch {
             state.meta_at = Some(now);
             let is_firefox = default_browser == "Firefox";
             let raw_name = path.file_name().and_then(|s| s.to_str()).unwrap_or(&fallback_name);
-            let created_us = created.and_then(to_chromium_micros);
-            let meta = if is_firefox { lookup_firefox_meta(&fallback_name) } else { lookup_chromium_meta(raw_name, &fallback_name, created_us) };
+            let ref_us = created.or(Some(now_sys)).and_then(to_chromium_micros);
+            let meta = if is_firefox { lookup_firefox_meta(&fallback_name) } else { lookup_chromium_meta(raw_name, &fallback_name, ref_us) };
             if let Some((total, label, real_name)) = meta {
                 if total > 0 {
                     state.total = total;
@@ -175,13 +175,14 @@ fn expand_env(raw: &str) -> String {
     out
 }
 
-/// Opens a browser SQLite DB directly via zero-copy `immutable=1` URI when possible
-/// (fast even on 70 MB Chrome History DBs), falling back to a temp copy if a `-wal` file is active.
+/// Opens a browser SQLite DB directly via zero-copy `nolock=1` URI when possible
+/// (fast even on 70 MB Chrome History DBs and sees live changes), falling back to a
+/// temp copy only if a `-wal` file is active or direct open fails.
 fn with_db<T>(db_path: &Path, tmp_tag: &str, f: impl FnOnce(&Db) -> Option<T>) -> Option<T> {
     let wal = PathBuf::from(format!("{}-wal", db_path.display()));
     let has_wal = std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0);
     if !has_wal {
-        if let Some(db) = Db::open_immutable(db_path) {
+        if let Some(db) = Db::open_nolock(db_path) {
             return f(&db);
         }
     }
@@ -293,8 +294,10 @@ fn lookup_chromium_meta(raw_name: &str, target_name: &str, created_us: Option<u6
                 return exact;
             }
             // 2) Active `Unconfirmed *.crdownload`: Chromium leaves `current_path` empty in History
-            //    while downloading, so match by active state (0) + recent start_time.
+            //    while downloading, so match by active state (0) and recency (handles NTFS file tunneling
+            //    and long downloads without dropping valid rows).
             if is_unconfirmed {
+                let now_us = to_chromium_micros(SystemTime::now());
                 return rows.iter().find_map(|r| {
                     let target = r.first()?;
                     let current = r.get(1)?;
@@ -304,10 +307,9 @@ fn lookup_chromium_meta(raw_name: &str, target_name: &str, created_us: Option<u6
                     if state != 0 || target.is_empty() || (!current.is_empty() && !current.to_ascii_lowercase().ends_with(&raw_needle)) {
                         return None;
                     }
-                    if let Some(c_us) = created_us {
-                        if start_us.abs_diff(c_us) > 120_000_000 {
-                            return None;
-                        }
+                    let recent = now_us.is_some_and(|n| start_us.abs_diff(n) <= 1_800_000_000) || created_us.is_some_and(|c| start_us.abs_diff(c) <= 1_800_000_000);
+                    if !recent {
+                        return None;
                     }
                     let real_name = Path::new(target).file_name().and_then(|s| s.to_str()).map(str::to_string);
                     Some((total, browser.to_string(), real_name))
