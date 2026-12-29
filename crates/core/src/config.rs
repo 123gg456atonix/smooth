@@ -53,6 +53,10 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// What stands beside the song in the pill: the sound itself, the buttons, or those and how far it is.
+    Beside { Wave, Buttons, Playback }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// Surface material mode: classic frosted blur or iOS-style Liquid Glass.
@@ -281,6 +285,10 @@ impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
 }
+impl Home {
+    pub const LYRICS_MIN: f32 = 100.0;
+    pub const LYRICS_MAX: f32 = 400.0;
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -294,6 +302,13 @@ pub struct Home {
     /// Fetch synced lyrics from LRCLIB for the playing song. Off by default:
     /// it is the one media feature that sends a song title off the PC.
     pub lyrics: bool,
+    /// With lyrics the pill keeps one width, whatever the length of the line that is sung.
+    pub steady_lyrics: bool,
+    /// That width, of the words alone.
+    pub lyrics_width: f32,
+    pub beside: Beside,
+    /// The player also stands at the top of the quick settings, while there is something to play.
+    pub in_quick: bool,
     /// Prefer Spotify when several media apps expose Windows SMTC sessions.
     pub prefer_spotify: bool,
     pub focus_minutes: i64,
@@ -473,7 +488,21 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, prefer_spotify: true, focus_minutes: 25 }
+        Self {
+            media: true,
+            timer: true,
+            stash: true,
+            todo: true,
+            notifications: true,
+            calendar: true,
+            lyrics: false,
+            steady_lyrics: true,
+            beside: Beside::Wave,
+            lyrics_width: 210.0,
+            in_quick: false,
+            prefer_spotify: true,
+            focus_minutes: 25,
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -595,6 +624,7 @@ impl Config {
         self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -45.0);
         self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 54.0);
         self.look.glass_splay = clamp(self.look.glass_splay, 0.0, 100.0, 76.0);
+        self.home.lyrics_width = clamp(self.home.lyrics_width, Home::LYRICS_MIN, Home::LYRICS_MAX, 210.0).round();
         self.look.glass_border = clamp(self.look.glass_border, 0.0, 100.0, 0.0);
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         self.bar.maximized_shade = clamp(self.bar.maximized_shade, 0.0, 1.0, 0.0);

@@ -158,6 +158,7 @@ pub enum Slide {
     AccentValue,
     IconSize,
     MaximizedShade,
+    LyricsWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

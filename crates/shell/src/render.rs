@@ -41,6 +41,12 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
+        match val("beside") {
+            Some("buttons") => st.cfg.home.beside = smooth_core::config::Beside::Buttons,
+            Some("playback") => st.cfg.home.beside = smooth_core::config::Beside::Playback,
+            Some("hover") => (st.pill_hover, st.pill_btn_alpha) = (true, 1.0),
+            _ => {}
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -157,6 +163,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "quick-player" => {
+            st.cfg.home.in_quick = true;
+            if let Some(t) = &mut st.track {
+                t.sources = 2;
+            }
+            What::Quick(Quick::Main)
+        }
         "tray-quick" | "tray-pins" | "tray-bar" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),

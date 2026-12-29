@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{Agents, Beside, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -88,6 +88,8 @@ pub enum Tick {
     Glass,
     Display,
     Trim,
+    /// The wheel has stopped on the bar of a song.
+    Seek,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
@@ -195,6 +197,8 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    /// The wheel is moving through the song, which has not been told yet.
+    pub seeking: bool,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -323,6 +327,7 @@ impl App {
             switch_cursor: None,
             key_used: false,
             turned: 0,
+            seeking: false,
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -417,6 +422,10 @@ impl App {
     }
     pub fn cancel(&mut self, t: Tick) {
         self.timers.retain(|x| x.0 != t);
+    }
+    /// Whether an open panel tells how far the song is.
+    fn shows_song_time(&self) -> bool {
+        self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home || p.what == What::Quick(Quick::Main) && self.st.cfg.home.in_quick)
     }
     pub fn waiting(&self, t: Tick) -> bool {
         self.timers.iter().any(|x| x.0 == t)
@@ -576,7 +585,7 @@ impl App {
             self.cancel(Tick::PeripheralBatteries);
         }
         // The second hand: a running timer, seconds on the clock, or a song that is being looked at.
-        let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
+        let watched = self.shows_song_time();
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         let show_secs = self.st.cfg.general.clock_seconds && self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
@@ -586,7 +595,7 @@ impl App {
         } else if show_secs {
             let ms = 1000 - std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_millis() as u64 + 10;
             self.after(Tick::Second, ms);
-        } else if home && playing {
+        } else if (watched || bar && self.st.cfg.home.beside == Beside::Playback && self.st.pill() == Pill::Media) && self.st.track.as_ref().is_some_and(|t| t.playing) {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -642,7 +651,7 @@ impl App {
                 if lyrics_tick {
                     self.after(Tick::Second, 500);
                 }
-                self.dirty |= topic::TIMER | if lyrics_tick || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                self.dirty |= topic::TIMER | if lyrics_tick || self.shows_song_time() || self.st.cfg.home.beside == Beside::Playback { topic::MEDIA } else { 0 };
             }
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -835,6 +844,7 @@ impl App {
                 }
             }
             Tick::Display => self.rebuild(),
+            Tick::Seek => self.seek(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -1101,7 +1111,17 @@ impl App {
                     }
                     None => st.cover = None,
                 }
+                // The player goes on telling where it is while somebody chooses another place.
+                let moving = self.seeking || matches!(self.grab, crate::input::Grab::Slide(Slide::Seek, ..));
+                let held = st.track.as_ref().filter(|_| moving).map(|o| (o.title.clone(), o.position, o.at));
                 st.track = t;
+                if let (Some(t), Some((title, position, at))) = (&mut st.track, held) {
+                    if t.title == title {
+                        (t.position, t.at) = (position, at);
+                    } else {
+                        self.seeking = false;
+                    }
+                }
                 if let Some(t) = &st.track {
                     if st.cfg.home.lyrics && !t.title.is_empty() {
                         let key = smooth_core::lyrics::key(&t.artist, &t.title);
@@ -2336,6 +2356,8 @@ impl App {
     }
     /// Smoothly fade the pill's hover-only music controls in or out.
     pub fn set_pill_hover(&mut self, on: bool) {
+        // With buttons that are always there, none have to come.
+        let on = on && self.st.cfg.home.beside == Beside::Wave;
         if on == self.st.pill_hover {
             return;
         }
