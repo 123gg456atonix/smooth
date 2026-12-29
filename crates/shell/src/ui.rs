@@ -71,6 +71,7 @@ pub mod g {
     pub const SPEAKER: char = '\u{E7F5}';
     pub const KEYBOARD: char = '\u{E765}';
     pub const MOUSE: char = '\u{E962}';
+    pub const TOUCHPAD: char = '\u{EFA5}';
     pub const GAMEPAD: char = '\u{E7FC}';
     pub const PHONE: char = '\u{E8EA}';
     pub const PERSON: char = '\u{E77B}';

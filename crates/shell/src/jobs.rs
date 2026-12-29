@@ -71,6 +71,7 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
     MemoryCleaned(os::stats::CleanedMemory),
+    PeripheralBatteries(Vec<smooth_core::battery::Peripheral>),
     Copied(Copied),
     /// Pictures dropped on the bar that were no files, and the text that came with them.
     Brought(Vec<Copied>, Option<String>),

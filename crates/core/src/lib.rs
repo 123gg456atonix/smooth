@@ -2,6 +2,7 @@
 pub mod agents;
 pub mod applist;
 pub mod banner;
+pub mod battery;
 pub mod blink;
 pub mod bluetooth;
 pub mod bubble;
@@ -28,6 +29,7 @@ pub mod layout;
 pub mod live;
 pub mod looks;
 pub mod lyrics;
+pub mod mouse;
 pub mod night;
 pub mod qr;
 pub mod quickadd;

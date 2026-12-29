@@ -335,6 +335,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Batteries => tr("Device batteries"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -420,7 +421,6 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "status.calendar",
             "status.hidden",
             "status.battery_percent",
-            "status.devices",
             "status.keyboard",
             "status.keyboard_pill",
             "pill.at_rest",
@@ -912,9 +912,6 @@ fn islands(l: &mut List) {
                 picks!(cfg.status.battery_percent, status.battery_percent; tr("Always") => Percentage::Always, tr("When low") => Percentage::Low, tr("Never") => Percentage::Never),
             );
         }
-    }
-    if st.net.bluetooth.is_some() {
-        l.toggle(tr("Batteries of devices"), tr("A small ring for each one that is connected over Bluetooth"), cfg.status.devices, |c| c.status.devices ^= true);
     }
     if !super::bar::opens_quick(st) {
         l.note(tr("Right-click the bar to open the quick settings."));
@@ -1597,6 +1594,7 @@ mod tests {
             "search.hidden",
             "alerts.muted",
             "alerts.no_flash",
+            "status.devices",
             "weather.town",
             "feeds.github",
             "feeds.calendars",

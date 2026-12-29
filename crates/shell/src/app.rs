@@ -62,6 +62,7 @@ pub enum Tick {
     /// The next second on the clock of the bar.
     Clock,
     Stats,
+    PeripheralBatteries,
     /// Something the pill shows has run out.
     Pill,
     /// The pause was more than the gap between two songs.
@@ -236,6 +237,7 @@ pub struct Services {
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<stats::Ask>>,
+    pub peripheral_batteries: Sender<()>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -468,6 +470,7 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            peripheral_batteries: os::peripherals::start(link.post(Msg::PeripheralBatteries)),
             loader: Loader::new(&link),
         };
         let writer = {
@@ -814,6 +817,13 @@ impl App {
             self.after(Tick::Clock, 0);
         }
         self.look_at_devices();
+        if self.shows(|i| i == Island::Batteries) || matches!(self.panel(), Some(What::Widget(Island::Batteries))) {
+            if !self.waiting(Tick::PeripheralBatteries) {
+                self.after(Tick::PeripheralBatteries, 0);
+            }
+        } else {
+            self.cancel(Tick::PeripheralBatteries);
+        }
         let mixing = match self.panel() {
             Some(What::Quick(Quick::Sound)) => true,
             Some(What::Quick(Quick::Main)) => self.st.mixer,
@@ -902,6 +912,10 @@ impl App {
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::StartGroup => self.arm_start_group(),
+            Tick::PeripheralBatteries => {
+                let _ = self.to.peripheral_batteries.send(());
+                self.after(Tick::PeripheralBatteries, 60_000);
+            }
             Tick::Minute => {
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
                 let was_day = was.div_euclid(86_400);
@@ -1090,6 +1104,13 @@ impl App {
                 let secs = if std::mem::take(&mut self.devices.fresh) { 15 } else { 600 };
                 self.devices.next = Instant::now() + Duration::from_secs(secs);
                 self.look_at_devices();
+        if self.shows(|i| i == Island::Batteries) || matches!(self.panel(), Some(What::Widget(Island::Batteries))) {
+            if !self.waiting(Tick::PeripheralBatteries) {
+                self.after(Tick::PeripheralBatteries, 0);
+            }
+        } else {
+            self.cancel(Tick::PeripheralBatteries);
+        }
             }
             Tick::Weather => {
                 if let Some(t) = &self.st.cfg.weather.town {
@@ -1389,6 +1410,13 @@ impl App {
         (self.devices.next, self.devices.fresh) = (Instant::now() + Duration::from_millis(ms), true);
         self.cancel(Tick::Devices);
         self.look_at_devices();
+        if self.shows(|i| i == Island::Batteries) || matches!(self.panel(), Some(What::Widget(Island::Batteries))) {
+            if !self.waiting(Tick::PeripheralBatteries) {
+                self.after(Tick::PeripheralBatteries, 0);
+            }
+        } else {
+            self.cancel(Tick::PeripheralBatteries);
+        }
     }
     /// The rings for batteries hear at once who comes and goes. What is left in them is read now and then, while they are seen.
     fn look_at_devices(&mut self) {
@@ -1748,6 +1776,12 @@ impl App {
                 let msg = if res.freed > 0 { tr("Freed {}").replace("{}", &crate::ui::bytes(res.freed)) } else { tr("Already optimized").to_string() };
                 self.say(tr("Memory cleaned"), &msg);
                 self.after(Tick::Stats, 100);
+            }
+            Msg::PeripheralBatteries(devices) => {
+                if st.peripheral_batteries.as_ref() != Some(&devices) {
+                    st.peripheral_batteries = Some(devices);
+                    self.dirty |= topic::POWER;
+                }
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Brought(all, text) => self.brought(all, text),

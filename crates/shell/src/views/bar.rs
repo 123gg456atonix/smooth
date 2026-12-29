@@ -225,6 +225,24 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             all.join(comma())
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Batteries => st
+            .device_batteries()
+            .iter()
+            .map(|d| {
+                let mut parts = vec![d.name.as_str()];
+                let value = device_battery_text(d);
+                if !value.is_empty() {
+                    parts.push(&value);
+                }
+                if d.charging {
+                    parts.push(tr("Charging"));
+                } else if !d.live {
+                    parts.push(tr("Last known"));
+                }
+                parts.join(" · ")
+            })
+            .collect::<Vec<_>>()
+            .join(comma()),
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
             _ => resting(st),
@@ -259,6 +277,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Batteries => w("Device batteries"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
     }
@@ -951,9 +970,62 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             return;
         }
+        Island::Batteries => {
+            f.x = 0.0;
+            let devices = st.device_batteries();
+            if devices.is_empty() {
+                f.add(H, |ui, r| ui.p.icon(g::BATTERY[0], r, 17.0, c.dim));
+                return;
+            }
+            const PAD: f32 = 13.0;
+            f.gap(PAD);
+            for (i, d) in devices.iter().enumerate() {
+                if i > 0 {
+                    f.gap(12.0);
+                }
+                let col = if !d.live {
+                    c.dim
+                } else if d.percent.is_some_and(|p| p <= 15) && !d.charging {
+                    c.bad
+                } else {
+                    c.text
+                };
+                f.add(16.0, |ui, r| ui.p.icon(device_battery_glyph(d), r, 16.0, col));
+                let level = device_battery_text(d);
+                if !level.is_empty() {
+                    f.gap(4.0);
+                    let w = f.sh.measure(&level, 13.0, 600, None).0.ceil();
+                    f.add(w, |ui, r| ui.center(&level, r, 13.0, 600, col));
+                }
+                if d.charging {
+                    f.gap(2.0);
+                    f.add(11.0, |ui, r| ui.p.icon(g::BOLT, r, 11.0, c.accent));
+                }
+            }
+            f.gap(PAD);
+            return;
+        }
         _ => {}
     }
     f.gap(after);
+}
+
+/// The glyph for a peripheral battery device.
+pub(super) fn device_battery_glyph(d: &smooth_core::battery::Peripheral) -> char {
+    use smooth_core::battery::DeviceKind as K;
+    match d.kind {
+        K::Mouse => g::MOUSE,
+        K::Touchpad => g::TOUCHPAD,
+        K::Headset => g::HEADPHONES,
+        K::Keyboard => g::KEYBOARD,
+        K::Gamepad => g::GAMEPAD,
+        K::Phone => g::PHONE,
+        K::Speaker => g::SPEAKER,
+        K::Other => g::BATTERY[((d.percent.unwrap_or(0) as usize + 5) / 10).min(10)],
+    }
+}
+fn device_battery_text(d: &smooth_core::battery::Peripheral) -> String {
+    d.level_label().unwrap_or_else(|| d.detail.clone())
 }
 
 /// What was done on GitHub today, and how much on each of the last seven days.

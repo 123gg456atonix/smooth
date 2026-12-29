@@ -47,6 +47,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Batteries => (340.0, (PAD * 2.0 + 30.0 + battery_rows_height(st).max(80.0)).min(max).min(460.0)),
             Island::Tray => super::quick::tray_size(st, ctx),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -167,6 +168,15 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
+        Island::Batteries => {
+            title(ui, &mut a, tr("Device batteries"), "");
+            if st.device_batteries().is_empty() {
+                let message = if st.peripheral_batteries.is_none() { tr("Refreshing…") } else { tr("No device battery readings") };
+                ui.center(message, a, 13.0, 400, c.dim);
+            } else {
+                ui.out.body = Some((a, battery_rows_height(st)));
+            }
+        }
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -337,6 +347,42 @@ fn net_apps(ui: &mut Ui, mut a: Rect) {
         let (label, col) = if rate >= 1.0 { (speed(bar, rate), c.text) } else { (format!("{} conn", p.connections), c.dim) };
         ui.right(&label, r.cut_right(86.0), 12.5, if rate >= 1.0 { 600 } else { 400 }, col);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+    }
+}
+
+const BATTERY_ROW: f32 = 46.0;
+fn battery_rows_height(st: &State) -> f32 {
+    BATTERY_ROW * st.device_batteries().len() as f32
+}
+fn battery_rows(ui: &mut Ui, mut a: Rect) {
+    let c = ui.c;
+    for d in ui.st.device_batteries() {
+        let row = a.cut_top(BATTERY_ROW).inset(12.0, 2.0);
+        let level = d.level_label().unwrap_or_default();
+        let sub = if !d.live {
+            tr("Last known")
+        } else if !d.detail.is_empty() {
+            &d.detail
+        } else if d.charging {
+            tr("Charging")
+        } else {
+            ""
+        };
+        let mut r = row;
+        let col = if d.live { c.text } else { c.dim };
+        ui.p.icon(device_battery_glyph(d), r.cut_left(20.0), 17.0, col);
+        r.cut_left(12.0);
+        if !level.is_empty() {
+            let width = (ui.p.measure(&level, 12.5, 600) + 10.0).min(r.w / 3.0);
+            ui.right(&level, r.cut_right(width), 12.5, 600, col);
+            r.cut_right(8.0);
+        }
+        if sub.is_empty() {
+            ui.text(&d.name, r, 13.0, 600, col);
+        } else {
+            ui.text(&d.name, rect(r.x, r.y + 2.0, r.w, 20.0), 13.0, 600, col);
+            ui.text(sub, rect(r.x, r.y + 21.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
     }
 }
 
@@ -811,6 +857,10 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Batteries) {
+        battery_rows(ui, a);
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         if st.cfg.ai.grouped {
             for g in groups(st) {

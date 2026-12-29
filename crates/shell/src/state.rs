@@ -732,6 +732,7 @@ pub struct State {
     pub net_apps: Vec<os::stats::NetApp>,
     /// True while a background RAM + standby cleanup pass is running.
     pub cleaning_memory: bool,
+    pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -958,6 +959,7 @@ impl State {
             top: vec![],
             net_apps: vec![],
             cleaning_memory: false,
+            peripheral_batteries: None,
             notes: vec![],
             notes_denied: false,
             unfolded: None,
@@ -1035,6 +1037,9 @@ impl State {
             accent_open: false,
             settings_at: (0.0, 0.0),
         }
+    }
+    pub fn device_batteries(&self) -> &[smooth_core::battery::Peripheral] {
+        self.peripheral_batteries.as_deref().unwrap_or(&[])
     }
     /// Whether things move, or are where they belong at once.
     pub fn moves(&self) -> bool {
