@@ -18,21 +18,24 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    // A panel brings its island along, also where that is not shown.
+    let here = |i: &&Island| st.on_screen(**i, ctx.monitor) || grown.is_some_and(|g| g.0 == **i);
+    let mut items: Vec<_> = order.iter().filter(here).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // The apps take what the others leave.
-    let n = st.tasks_on(ctx.monitor).len();
+    let apps = items.iter().any(|i| i.kind == Island::Apps);
+    let n = if apps { st.tasks_on(ctx.monitor).len() } else { 0 };
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
+        let (least, room) = (if apps { bar::ends(st) * 2.0 + bar::SLOT } else { 0.0 }, ctx.w - MARGIN * 2.0 - others);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
         // Too tight: apps matter more than the widgets, and those furthest from the pill go first.
         let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
-        let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
+        let Some(out) = items.iter().filter(|i| !i.kind.fixed() && grown.is_none_or(|g| g.0 != i.kind)).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
         items.retain(|i| i.kind != out);
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
@@ -67,7 +70,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::pill_height(st),
+            _ if p.kind == Island::Pill => bar::pill_height(st, ctx.monitor),
             _ => bar::H,
         };
         // Panels grow away from the edge.
@@ -76,10 +79,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
+/// The strip of a panel at `r` in which the buttons of its island stay.
+pub fn strip(r: Rect, edge: Edge) -> Rect {
+    rect(0.0, if edge == Edge::Bottom { r.h - bar::H } else { 0.0 }, r.w, bar::H)
+}
+
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = MARGIN + bar::pill_height(st) + gap;
+    let inset = MARGIN + bar::pill_height(st, ctx.monitor) + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
@@ -110,6 +118,7 @@ pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{Quick, What};
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
@@ -117,6 +126,32 @@ mod tests {
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
+    }
+    #[test]
+    fn the_buttons_of_an_island_stay_in_its_panel() {
+        let sh = shared();
+        let status = |v: Vec<(Island, Rect)>| v.into_iter().find(|p| p.0 == Island::Status).unwrap().1;
+        for edge in [Edge::Bottom, Edge::Top] {
+            for before in [false, true] {
+                let (mut ctx, mut st) = screen(1920.0, 1080.0);
+                st.cfg.bar.edge = edge;
+                st.cfg.bar.order = if before { vec![Island::Status, Island::Pill, Island::Apps] } else { vec![Island::Apps, Island::Pill, Island::Status] };
+                let was = status(islands(&st, &sh, &mut ctx, None));
+                for what in [What::Home, What::Weather, What::Quick(Quick::Main)] {
+                    let size = crate::views::grown(&st, &sh, ctx, Island::Status, &what);
+                    let r = status(islands(&st, &sh, &mut ctx, Some((Island::Status, size))));
+                    let row = strip(r, edge);
+                    assert_eq!((r.y + row.y, row.w, row.h), (was.y, r.w, was.h), "{what:?} {edge:?} {before}");
+                    // From end to end, as far from both as before.
+                    let all = bar::buttons(&st, &sh, ctx);
+                    let x = |i: usize| all[i].x + (r.w - was.w) * bar::spread(i, all.len());
+                    let last = all.len() - 1;
+                    assert_eq!(x(0), all[0].x);
+                    assert!((r.w - x(last) - all[last].w - x(0)).abs() < 1.0);
+                    assert!((0..last).all(|i| x(i) + all[i].w <= x(i + 1)));
+                }
+            }
+        }
     }
     #[test]
     fn tray_only_takes_space_for_visible_pins() {
@@ -149,7 +184,7 @@ mod tests {
     fn neighbours_make_room_for_an_open_panel() {
         let sh = shared();
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (1080.0, 1920.0)] {
-            for grown in [None, Some((Island::Pill, (456.0, 700.0))), Some((Island::Status, (384.0, 500.0)))] {
+            for grown in [None, Some((Island::Pill, (456.0, 700.0))), Some((Island::Status, (384.0, 500.0))), Some((Island::Memory, (340.0, 420.0)))] {
                 let (mut ctx, st) = screen(w, h);
                 let v = islands(&st, &sh, &mut ctx, grown);
                 assert!(v.iter().any(|i| i.0 == Island::Pill));
@@ -162,6 +197,24 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn other_screens_leave_out_what_only_the_main_one_shows() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.main = 1;
+        let other = islands(&st, &sh, &mut ctx, None);
+        st.cfg.bar.main_only = Island::ALL.iter().copied().filter(|i| *i != Island::Pill).collect();
+        let kinds = |v: Vec<(Island, Rect)>| v.into_iter().map(|i| i.0).collect::<Vec<_>>();
+        let v = islands(&st, &sh, &mut ctx, None);
+        assert!((v[0].1.cx() - ctx.w / 2.0).abs() <= 1.0);
+        assert_eq!(kinds(v), [Island::Pill]);
+        // The switches can still be opened there, and then their island is there too.
+        let v = islands(&st, &sh, &mut ctx, Some((Island::Status, (384.0, 500.0))));
+        assert_eq!(v.iter().find(|i| i.0 == Island::Status).map(|i| (i.1.w, i.1.h)), Some((384.0, 500.0)));
+        assert_eq!(v.len(), 2);
+        ctx.monitor = 1;
+        assert_eq!(islands(&st, &sh, &mut ctx, None), other, "the main screen keeps everything");
     }
     #[test]
     fn popovers_clear_the_bar_on_both_edges() {

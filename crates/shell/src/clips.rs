@@ -17,7 +17,7 @@ use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::stash::{is_shot, Picture, Sort, StashKind};
 use smooth_platform::image::Pixels;
-use smooth_platform::{apps, clipboard, keys, util, wins};
+use smooth_platform::{apps, clipboard, keys, notify, util, wins};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -309,6 +309,9 @@ impl App {
         if self.st.toast.as_ref().is_some_and(|t| t.note.aumid.starts_with(SNIPPING)) {
             self.st.toast = None;
         }
+        // The Snipping Tool says the same in a banner of Windows, which goes as soon as it comes.
+        self.to.notes(notify::Cmd::Expect);
+        self.hush_shots();
         // The old one makes room.
         if self.panel() == Some(&What::Shot) {
             self.close(false);
@@ -371,6 +374,14 @@ impl App {
     /// Is this the Snipping Tool telling what the pill already shows?
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
+    }
+    /// Take back what the Snipping Tool has just told Windows about it.
+    pub fn hush_shots(&mut self) {
+        let since = util::now() - 5;
+        let told: Vec<u32> = self.st.notes.iter().filter(|n| n.at >= since && self.told_by_shot(&n.aumid)).map(|n| n.id).collect();
+        for id in told {
+            self.dismiss(id);
+        }
     }
     pub fn draw_on(&mut self, path: String) {
         self.expect();

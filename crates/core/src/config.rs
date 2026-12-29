@@ -236,6 +236,8 @@ pub struct Bar {
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
+    /// Islands that only the main screen shows.
+    pub main_only: Vec<Island>,
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
@@ -246,6 +248,8 @@ pub struct Bar {
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
+    /// The island of the apps grows with its icons, so that they stay in it.
+    pub swell: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     /// A wireless mouse's battery beside the laptop's, asked of its
@@ -296,6 +300,8 @@ pub struct Home {
     pub lyrics: bool,
     /// Prefer Spotify when several media apps expose Windows SMTC sessions.
     pub prefer_spotify: bool,
+    /// Opens from the date and the time too when they are clicked, not only from the pill.
+    pub in_place: bool,
     pub focus_minutes: i64,
 }
 
@@ -452,12 +458,14 @@ impl Default for Bar {
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
+            main_only: vec![],
             floating_panels: false,
             hide: Hide::Never,
             maximized_shade: 0.0,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
+            swell: true,
             middle_click_closes: false,
             labels: true,
             mouse_battery: true,
@@ -473,7 +481,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, lyrics: false, prefer_spotify: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, in_place: true, lyrics: false, prefer_spotify: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -583,6 +591,9 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        // The pill is where the news and most panels appear.
+        let mut seen = std::collections::HashSet::from([Island::Pill]);
+        self.bar.main_only.retain(|i| seen.insert(*i));
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0) } else { 34.0 };
         self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
