@@ -23,14 +23,15 @@ const SCREEN_PAD: f32 = 6.0;
 const STRIP_THICKNESS: f32 = 12.0;
 const STRIP_RADIUS: f32 = 5.0;
 const PILL_LEN_H: f32 = 34.0;
-const PILL_LEN_V: f32 = 20.0;
 const APPS_LEN_H: f32 = 44.0;
-const APPS_LEN_V: f32 = 26.0;
 const STATUS_LEN_H: f32 = 28.0;
-const STATUS_LEN_V: f32 = 16.0;
 const UNIT_RADIUS: f32 = 3.5;
 const UNIT_INSET: f32 = 2.5;
 const UNIT_GAP: f32 = 4.0;
+const UPRIGHT_APPS_RATIO: f32 = 0.34;
+const UPRIGHT_PILL_RATIO: f32 = 0.24;
+const UPRIGHT_STATUS_RATIO: f32 = 0.20;
+const UPRIGHT_GAP: f32 = 2.5;
 const CHECK_BADGE_SIZE: f32 = 18.0;
 const CHECK_ICON_SIZE: f32 = 11.0;
 
@@ -110,8 +111,10 @@ fn draw_mini_screen(ui: &Ui, screen: Rect, layout: Layout, edge: Edge, backing: 
         ui.p.fill(strip, STRIP_RADIUS, c.text.alpha(STRIP_BACKING_ALPHA));
     }
 
-    let (pill_len, apps_len, status_len) = if upright { (PILL_LEN_V, APPS_LEN_V, STATUS_LEN_V) } else { (PILL_LEN_H, APPS_LEN_H, STATUS_LEN_H) };
     let span = if upright { strip.h } else { strip.w };
+    let gap = if upright { UPRIGHT_GAP } else { UNIT_GAP };
+    let (pill_len, apps_len, status_len) =
+        if upright { ((span * UPRIGHT_PILL_RATIO).max(6.0), (span * UPRIGHT_APPS_RATIO).max(8.0), (span * UPRIGHT_STATUS_RATIO).max(6.0)) } else { (PILL_LEN_H, APPS_LEN_H, STATUS_LEN_H) };
     let unit = |along: f32, len: f32| -> Rect {
         if upright {
             rect(strip.x + UNIT_INSET, strip.y + along, strip.w - UNIT_INSET * 2.0, len)
@@ -122,9 +125,9 @@ fn draw_mini_screen(ui: &Ui, screen: Rect, layout: Layout, edge: Edge, backing: 
 
     let (apps, pill, status) = match layout {
         Layout::Middle => {
-            let total = apps_len + UNIT_GAP + pill_len + UNIT_GAP + status_len;
+            let total = apps_len + gap + pill_len + gap + status_len;
             let start = (span - total) * 0.5;
-            (unit(start, apps_len), unit(start + apps_len + UNIT_GAP, pill_len), unit(start + apps_len + pill_len + UNIT_GAP * 2.0, status_len))
+            (unit(start, apps_len), unit(start + apps_len + gap, pill_len), unit(start + apps_len + pill_len + gap * 2.0, status_len))
         }
         Layout::Windows => {
             let pill_start = (span - pill_len) * 0.5;
