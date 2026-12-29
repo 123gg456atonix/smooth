@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -60,6 +61,9 @@ impl App {
             }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
+                    if w == What::Widget(Island::Steam) && self.st.download.is_some() {
+                        return self.act(Act::Downloads, at);
+                    }
                     self.close(true)
                 } else {
                     let from = (self.st.cfg.bar.floating_panels && panel_owner(&w).is_some() || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
@@ -435,6 +439,24 @@ impl App {
                     }
                 });
             }
+            Act::Game(id) => {
+                let open: Vec<(isize, &str)> = self.st.wins.iter().map(|w| (w.hwnd, w.exe.as_str())).collect();
+                match smooth_core::tasks::to_show(&self.st.steam.windows(&id, &open), self.st.active) {
+                    Some(w) => {
+                        self.close(false);
+                        wins::activate(w);
+                    }
+                    // Running without a window: Steam knows better what to do.
+                    None => self.launch(crate::views::steam::app(&id), false),
+                }
+            }
+            Act::SteamStatus(s) => {
+                if let Some(to) = crate::views::steam::status_link(s) {
+                    self.st.steam_status = Some((s, self.st.steam.status, Instant::now() + Duration::from_secs(180)));
+                    self.dirty |= topic::STEAM;
+                    self.act(Act::Url(to.into()), at);
+                }
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -451,6 +473,34 @@ impl App {
                 self.expect();
                 self.close(false);
                 util::thread("open-sound", notify::open_sound_settings);
+            }
+            Act::SteamHold(on) => {
+                // It does so within a second; the next look shows what has come of it.
+                if let Some(p) = &mut self.st.download {
+                    (p.paused, p.speed) = (on, 0.0);
+                }
+                self.dirty |= topic::STEAM;
+                util::thread("steam hold", move || smooth_platform::download::hold(on));
+                self.cancel(Tick::Download);
+                self.after(Tick::Download, 2000);
+            }
+            Act::Downloads => {
+                // Steam takes a moment to answer a link, but its window can come at once.
+                let own = |w: &&wins::Win| w.title == "Steam" && ["\\steamwebhelper.exe", "\\steam.exe"].iter().any(|e| w.exe.to_lowercase().ends_with(e));
+                let window = self.st.wins.iter().find(own).map(|w| w.hwnd);
+                match window {
+                    Some(h) => {
+                        self.close(false);
+                        wins::activate(h);
+                    }
+                    None => {
+                        self.expect();
+                        self.close(false);
+                    }
+                }
+                util::thread("open", || {
+                    util::open("steam://open/downloads");
+                });
             }
             Act::Reveal(p) => {
                 self.expect();

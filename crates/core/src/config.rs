@@ -53,6 +53,10 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// How a speed is told: megabytes or megabits a second.
+    Rate { Bytes, Bits }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// Surface material mode: classic frosted blur or iOS-style Liquid Glass.
@@ -119,6 +123,8 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Custom,
+    /// The games, and what Steam downloads.
+    Steam,
 }
 
 impl Island {
@@ -138,6 +144,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
         Island::Custom,
+        Island::Steam,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -156,6 +163,7 @@ pub struct Config {
     pub search: SearchCfg,
     pub alerts: Alerts,
     pub games: Games,
+    pub steam: SteamCfg,
     pub feeds: Feeds,
     pub ai: Ai,
     /// User-defined JSON metric widgets; empty means no fetching at all.
@@ -254,6 +262,7 @@ pub struct Bar {
     /// Show Wallpaper Engine projects inside the Wallpaper menu.
     pub wallpaper_engine: bool,
     pub disk: DiskShows,
+    pub rate: Rate,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -338,6 +347,23 @@ pub struct Games {
     /// Switch Liquid Glass to Blur and prune unused memory while a game or fullscreen app runs.
     pub blur_in_fullscreen: bool,
     pub exes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteamCfg {
+    pub favourites_only: bool,
+    /// The island is there only while Steam downloads something.
+    pub only_downloads: bool,
+    /// A row of the games played last, below the others.
+    pub recent: bool,
+    /// The user's own status, next to the name.
+    pub status: bool,
+    /// The order given to the games by dragging, by their numbers. Those that are gone keep their place; whoever is
+    /// not in here comes last.
+    pub order: Vec<String>,
+    /// Games that are not shown, by their numbers.
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -463,6 +489,7 @@ impl Default for Bar {
             mouse_battery: true,
             wallpaper_engine: true,
             disk: DiskShows::Free,
+            rate: Rate::Bytes,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -494,6 +521,11 @@ impl Default for Alerts {
 impl Default for Games {
     fn default() -> Self {
         Self { step_aside: true, blur_in_fullscreen: false, exes: vec![] }
+    }
+}
+impl Default for SteamCfg {
+    fn default() -> Self {
+        Self { favourites_only: false, only_downloads: false, recent: true, status: true, order: vec![], hidden: vec![] }
     }
 }
 impl Default for Feeds {
@@ -560,6 +592,7 @@ impl Config {
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
             games: section(&t, "games"),
+            steam: section(&t, "steam"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             widgets: t.get("widgets").and_then(|v| v.clone().try_into::<Vec<WidgetCfg>>().ok()).unwrap_or_default(),
@@ -664,6 +697,14 @@ mod tests {
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+    }
+    #[test]
+    fn steam_is_off_until_asked_for() {
+        let mut c = Config::default();
+        assert!(!c.bar.order.contains(&Island::Steam) && c.steam.status && !c.steam.favourites_only);
+        c.bar.order.push(Island::Steam);
+        c.steam = SteamCfg { favourites_only: true, only_downloads: true, recent: false, status: false, order: vec!["620".into(), "10".into()], hidden: vec!["7".into()] };
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
     fn languages_round_trip() {

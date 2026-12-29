@@ -75,7 +75,9 @@ pub enum Tick {
     Limits,
     Widgets,
     Mouse,
+    Download,
     Agents,
+    Steam,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -247,6 +249,8 @@ pub struct App {
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
+    /// Whether somebody listens to the changes of Steam already.
+    steam_watched: bool,
     /// About updates, from one run to the next.
     memory: Memory,
     /// The pins the order of the apps was made for.
@@ -356,6 +360,7 @@ impl App {
             reveal: false,
             apps_at: None,
             apps_again: vec![],
+            steam_watched: false,
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             explorer_pins: None,
@@ -382,13 +387,14 @@ impl App {
         os::wallpaper_engine::watch(a.link.post(|()| Msg::WallpaperChanged));
         let _ = a.to.media.send(media::Cmd::PreferSpotify(a.st.cfg.home.prefer_spotify));
         a.refresh_apps();
+        a.follow_steam();
         a.wallpaper();
         if a.effective_material() == smooth_core::config::Material::Glass && a.st.cfg.look.glass != Glass::Solid {
             a.after(Tick::Glass, 16);
         }
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Widgets, Tick::Mouse, Tick::Download, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -719,6 +725,11 @@ impl App {
                     self.after(Tick::Apps, ms);
                 }
             }
+            Tick::Steam => {
+                if self.st.cfg.bar.order.contains(&Island::Steam) {
+                    jobs::steam(&self.link);
+                }
+            }
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
@@ -798,6 +809,9 @@ impl App {
                 }
                 self.after(Tick::Agents, 2000);
             }
+            // The answer asks for the next look.
+            Tick::Download if self.st.cfg.bar.order.contains(&Island::Steam) => jobs::download(&self.link),
+            Tick::Download => (self.st.download, self.st.download_picture) = (None, None),
             Tick::Agents => {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL;
@@ -1231,6 +1245,10 @@ impl App {
                 if st.icons.borrow().len() > 500 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
+                // A cover that was looked at again is mostly the same, and then there is nothing to draw.
+                if crate::icons::of_game(&k) && st.icons.borrow().get(&k).is_some_and(|b| b.as_ref().map(|b| &b.bgra) == p.as_ref().map(|p| &p.bgra)) {
+                    return;
+                }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
@@ -1251,6 +1269,20 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+            }
+            Msg::Steam(l) => {
+                if st.steam != l {
+                    st.steam = l;
+                    self.dirty |= topic::STEAM;
+                    self.see_games();
+                }
+                self.fetch_covers(false);
+            }
+            // During a download there are many of these, and one look a second is enough.
+            Msg::SteamChanged => {
+                if st.cfg.bar.order.contains(&Island::Steam) && !self.waiting(Tick::Steam) {
+                    self.after(Tick::Steam, 1000);
+                }
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
@@ -1404,6 +1436,27 @@ impl App {
             Msg::Readings(v) => {
                 st.readings = v;
                 self.dirty |= topic::ALL;
+            }
+            Msg::Download(p, picture) => {
+                match picture {
+                    Some(p) if st.download_picture.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) => {}
+                    p => st.download_picture = p.map(|p| (p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()))),
+                }
+                if st.download.as_ref().map(|s| s.app) != p.as_ref().map(|s| s.app) {
+                    st.download_speeds.clear();
+                }
+                if let Some(p) = p.as_ref().filter(|p| p.speed > 0.0) {
+                    st.download_speeds.push_back(p.speed as f32);
+                    if st.download_speeds.len() > 90 {
+                        st.download_speeds.pop_front();
+                    }
+                }
+                if st.download != p || p.is_some() {
+                    st.download = p;
+                    self.dirty |= topic::STEAM;
+                }
+                let seen = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                self.after(Tick::Download, if self.st.download.is_some() && seen { 2000 } else { 6000 });
             }
             Msg::Mouse(m) => {
                 match m {
@@ -1659,6 +1712,11 @@ impl App {
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
+        let fine = self.screens.iter().map(|s| (s.scale * 100.0).round() as i32).max().unwrap_or(100);
+        if crate::icons::FINE.swap(fine, Relaxed) != fine {
+            self.st.icons.borrow_mut().retain(|k, _| !crate::icons::of_game(k));
+        }
+        self.fetch_covers(false);
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
         let _ = self.to.light.send(power::Cmd::Refresh);
@@ -1772,6 +1830,16 @@ impl App {
         }
     }
 
+    /// Read the library of Steam and hear of its changes, once somebody wants to see it.
+    fn follow_steam(&mut self) {
+        if !self.st.cfg.bar.order.contains(&Island::Steam) {
+            return;
+        }
+        if !std::mem::replace(&mut self.steam_watched, true) {
+            os::steam::watch(self.link.post(|()| Msg::SteamChanged));
+        }
+        self.after(Tick::Steam, 0);
+    }
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
@@ -1805,6 +1873,35 @@ impl App {
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+    }
+
+    /// Which games are being played now.
+    /// The covers that the Steam panel opens with, on the screen that shows most of them.
+    pub fn first_covers(&self) -> Vec<String> {
+        if !self.st.cfg.bar.order.contains(&Island::Steam) {
+            return vec![];
+        }
+        self.screens.iter().map(|s| crate::views::steam::first(&self.st, s.ctx)).max_by_key(|v| v.len()).unwrap_or_default()
+    }
+    /// Have them there before anybody opens it. With `again` also those that are, as Steam or the user may have changed them.
+    fn fetch_covers(&mut self, again: bool) {
+        for k in self.first_covers() {
+            let there = self.st.icons.borrow().contains_key(&k);
+            if !there {
+                self.st.icons.borrow_mut().insert(k.clone(), None);
+            }
+            if !there || again {
+                self.to.loader.load(k, None);
+            }
+        }
+    }
+    fn see_games(&mut self) {
+        let exes: Vec<&str> = self.st.wins.iter().map(|w| w.exe.as_str()).collect();
+        let playing = self.st.steam.playing(&exes);
+        if playing != self.st.playing {
+            self.st.playing = playing;
+            self.dirty |= topic::STEAM;
+        }
     }
 
     /// Read the list of windows and match them with apps.
@@ -1851,6 +1948,7 @@ impl App {
         st.attention.retain(|h| owner.contains_key(h));
         self.mru.retain(|h| list.iter().any(|w| w.hwnd == *h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        self.see_games();
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
@@ -2179,7 +2277,12 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Steam) => {
+                // Steam may have fetched a cover since it was looked for.
+                self.st.icons.borrow_mut().retain(|k, b| b.is_some() || !crate::icons::of_game(k));
+                self.fetch_covers(true);
+                self.after(Tick::Steam, 0);
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -2702,6 +2805,9 @@ impl App {
         if was.widgets != now.widgets || (was.bar.order != now.bar.order && now.bar.order.contains(&Island::Custom)) {
             self.after(Tick::Widgets, 0);
         }
+        if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Steam) != was.bar.order.contains(&Island::Steam) {
+            self.after(Tick::Download, 0);
+        }
         if was.bar.mouse_battery != now.bar.mouse_battery {
             self.after(Tick::Mouse, 0);
         }
@@ -2737,6 +2843,9 @@ impl App {
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
+        }
+        if was.bar.order != now.bar.order && !was.bar.order.contains(&Island::Steam) {
+            self.follow_steam();
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size || was.look.logo != now.look.logo {
             self.after(Tick::Restyle, 0);

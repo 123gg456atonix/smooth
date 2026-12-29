@@ -52,6 +52,9 @@ pub enum Msg {
     Apps(Vec<os::apps::App>),
     /// Installed apps changed on this computer.
     AppsChanged,
+    Steam(smooth_core::steam::Library),
+    /// Steam has written something down.
+    SteamChanged,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     /// What is pinned to the Windows 11 Start menu.
@@ -66,6 +69,7 @@ pub enum Msg {
     Lyrics(String, Option<Lyrics>),
     Readings(Vec<Reading>),
     Mouse(Option<os::mouse::Mouse>),
+    Download(Option<smooth_core::download::Progress>, Option<Arc<Pixels>>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -299,6 +303,10 @@ pub fn uninstall(link: &Link, a: os::apps::App) {
         };
         link.send(Msg::Uninstalled(a.id, a.name, done));
     });
+}
+pub fn steam(link: &Link) {
+    let link = link.clone();
+    thread("steam", move || link.send(Msg::Steam(os::steam::library())));
 }
 pub fn describe(link: &Link, exe: String) {
     let link = link.clone();
@@ -1139,6 +1147,21 @@ pub fn mouse(link: &Link) {
     let link = link.clone();
     thread("mouse", move || {
         link.send(Msg::Mouse(os::mouse::battery()));
+    });
+}
+
+/// How far Steam is with a download.
+pub fn download(link: &Link) {
+    static WATCH: Mutex<Option<os::download::Watch>> = Mutex::new(None);
+    let link = link.clone();
+    thread("download", move || {
+        let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if w.is_none() {
+            *w = os::download::Watch::new();
+        }
+        let p = w.as_mut().and_then(|w| w.look());
+        let picture = w.as_ref().filter(|_| p.is_some()).and_then(|w| w.picture());
+        link.send(Msg::Download(p, picture));
     });
 }
 

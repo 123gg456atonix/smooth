@@ -6,6 +6,7 @@ pub mod menu;
 pub mod quick;
 pub mod settings;
 pub mod start;
+pub mod steam;
 pub mod switcher;
 pub mod update;
 pub mod welcome;
@@ -43,6 +44,7 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const PERIPHERALS: u32 = 1 << 25;
+    pub const STEAM: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -86,6 +88,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Batteries) | What::Widget(I::Batteries) => PERIPHERALS,
+        What::Island(I::Steam) => STEAM | ICONS,
+        What::Widget(I::Steam) => STEAM | ICONS | VIEW,
         What::Island(I::Custom) | What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
@@ -171,6 +175,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
+        What::Tip(t) if t.contains('\n') => {
+            let wide = t.lines().enumerate().map(|(n, l)| sh.measure(l, 12.5, if n == 0 { 600 } else { 400 }, None).0).fold(0.0, f32::max);
+            (wide.min(420.0).ceil() + 26.0, 14.0 + 18.0 * t.lines().count() as f32)
+        }
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
@@ -211,6 +219,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
+        // A name, and more about it below.
+        What::Tip(t) if t.contains('\n') => {
+            let mut a = ui.p.area().inset(12.0, 7.0);
+            for (n, l) in t.lines().enumerate() {
+                let (weight, color) = if n == 0 { (600, ui.c.text) } else { (400, ui.c.dim) };
+                ui.text(l, a.cut_top(18.0), 12.5, weight, color);
+            }
+        }
         What::Tip(t) => {
             let mut a = ui.p.area();
             if let Some(c) = swatch(t) {
