@@ -1517,7 +1517,7 @@ impl App {
     fn activated(&mut self) {
         let front = wins::foreground();
         let h = wins::root_owner(front);
-        if self.screens.iter().any(|s| s.input == h) || h == 0 {
+        if self.screens.iter().any(|s| s.input == h) || h == 0 || wins::is_desktop(h) || wins::shell_overlay(h) {
             return;
         }
         // A window can belong to another one and still have a place of its own in the list.

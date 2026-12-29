@@ -593,6 +593,14 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     !framed || exclusive()
 }
 
+fn is_desktop_class(cls: &str) -> bool {
+    matches!(cls, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+/// Whether a window handle belongs to the Windows desktop shell surface (Progman, WorkerW, or Explorer's taskbar).
+pub fn is_desktop(h: isize) -> bool {
+    h != 0 && is_desktop_class(&class(hwnd(h)))
+}
+
 /// Windows behind the desktop. There are none, until Win+D raises it over a game that does not let itself be minimised.
 pub fn behind_desktop() -> Vec<isize> {
     let below = |h: &HWND| unsafe { GetWindow(*h, GW_HWNDNEXT).ok() };

@@ -1905,8 +1905,11 @@ impl App {
         } else if st.cfg.switcher.this_screen {
             list = nearby(list, |h| st.wins.iter().any(|w| w.hwnd == h && w.monitor == self.switch_on));
         }
-        let minimized = list.first().is_some_and(|h| wins::minimized(*h));
-        st.selected = begin(&list, &self.recent, minimized, back);
+        let fg = wins::root_owner(wins::foreground());
+        let on_desktop = wins::is_desktop(fg) || self.screens.iter().any(|s| s.input == fg);
+        let behind = wins::behind_desktop();
+        let away = on_desktop || list.first().is_some_and(|h| wins::minimized(*h) || behind.contains(h));
+        st.selected = begin(&list, &self.recent, away, back);
         st.switch = list.clone();
         self.switch_all = list;
         st.drafts.remove(&Field::Filter);
