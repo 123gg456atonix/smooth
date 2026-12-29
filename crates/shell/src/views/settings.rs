@@ -193,6 +193,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => "GPU",
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
@@ -346,6 +347,9 @@ fn rows(l: &mut List, p: Page) {
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+            }
+            if cfg.bar.order.contains(&Island::Network) {
+                l.pick("Network speed in", "", picks!(cfg.bar.rate, bar.rate; "MB/s" => Rate::Bytes, "Mbps" => Rate::Bits));
             }
             if cfg.bar.order.contains(&Island::Wallpaper) {
                 l.toggle("Wallpaper Engine", "Show Wallpaper Engine projects in the Wallpaper menu", cfg.bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);

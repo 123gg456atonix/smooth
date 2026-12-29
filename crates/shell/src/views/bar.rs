@@ -6,7 +6,7 @@ use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::battery::{DeviceKind, Peripheral};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, Ring};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, Rate, Ring};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -95,11 +95,12 @@ fn detail(st: &State, i: Island) -> String {
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
+        Island::Gpu => percent(s.gpu),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
             DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
         }),
-        Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
+        Island::Network => format!("{} {}, {} {}", tr("Download"), speed(st, s.down), tr("Upload"), speed(st, s.up)),
         Island::Ai => {
             let now = utc(st);
             let all: Vec<_> = on_bar(st)
@@ -165,6 +166,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         }),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
+        Island::Gpu => w("GPU"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
@@ -212,10 +214,20 @@ pub fn limit(ai: &Ai, used: f32) -> String {
         Count::Used => p,
     }
 }
-pub fn speed(v: f64) -> String {
-    format!("{}{}", bytes(v as u64), tr("/s"))
+/// `v`: bytes a second.
+pub fn speed(st: &State, v: f64) -> String {
+    if st.cfg.bar.rate == Rate::Bytes {
+        return format!("{}{}", bytes(v as u64), tr("/s"));
+    }
+    // Bits are counted in thousands.
+    let v = v * 8.0;
+    match v {
+        1e9.. => format!("{:.2} Gbps", v / 1e9),
+        1e8.. => format!("{:.0} Mbps", v / 1e6),
+        1e6.. => format!("{:.1} Mbps", v / 1e6),
+        _ => format!("{:.0} Kbps", v / 1e3),
+    }
 }
-
 fn gauge(f: &mut Flow, v: f32, glyph: char) {
     let c = f.c;
     f.add(24.0, |ui, r| {
@@ -387,14 +399,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(6.0);
             f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
         }
-        Island::Cpu => {
-            let v = st.stats.cpu;
-            f.icon(g::CPU, 15.0, c.dim);
+        Island::Cpu | Island::Gpu => {
+            let (v, all) = if i == Island::Cpu { (st.stats.cpu, &st.cpu) } else { (st.stats.gpu, &st.gpu) };
+            if i == Island::Cpu {
+                f.icon(g::CPU, 15.0, c.dim);
+            } else {
+                // There is no sign for it that everyone knows.
+                f.text("GPU", 11.5, 600, c.dim);
+            }
             f.gap(7.0);
             f.sized(&percent(v), "88%", 13.0, 600, c.text);
             f.gap(8.0);
             f.add(52.0, |ui, r| {
-                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+                let mut h: Vec<f32> = all.iter().copied().collect();
                 while h.len() < 30 {
                     h.insert(0, 0.0);
                 }
@@ -423,7 +440,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);
                 f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
+                f.sized(&speed(st, v), if st.cfg.bar.rate == Rate::Bits { "888.8 Mbps" } else { "88.8 MB/s" }, 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
             }
         }

@@ -53,6 +53,10 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// How a speed is told: megabytes or megabits a second.
+    Rate { Bytes, Bits }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
     /// Surface material mode: classic frosted blur or iOS-style Liquid Glass.
@@ -109,6 +113,7 @@ pub enum Island {
     Apps,
     Memory,
     Cpu,
+    Gpu,
     Disk,
     Network,
     Ai,
@@ -128,6 +133,7 @@ impl Island {
         Island::Apps,
         Island::Memory,
         Island::Cpu,
+        Island::Gpu,
         Island::Disk,
         Island::Network,
         Island::Ai,
@@ -254,6 +260,7 @@ pub struct Bar {
     /// Show Wallpaper Engine projects inside the Wallpaper menu.
     pub wallpaper_engine: bool,
     pub disk: DiskShows,
+    pub rate: Rate,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -463,6 +470,7 @@ impl Default for Bar {
             mouse_battery: true,
             wallpaper_engine: true,
             disk: DiskShows::Free,
+            rate: Rate::Bytes,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),

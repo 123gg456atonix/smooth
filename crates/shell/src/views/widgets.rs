@@ -8,6 +8,7 @@ use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
+use smooth_platform::stats::{sort, By};
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
@@ -30,6 +31,13 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(i) => match i {
             Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + 44.0),
             Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Gpu => {
+                let below = match st.gpu_tab {
+                    GpuTab::Programs => 34.0 + TOP as f32 * 38.0,
+                    GpuTab::Card => TILE + (st.card.as_ref().map_or(4, |c| facts(c).len()).div_ceil(2) as f32 * TILE - 10.0).max(24.0),
+                };
+                (340.0, (PAD * 2.0 + 30.0 + 44.0 + 92.0 + below).min(max))
+            }
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 12.0 + 34.0 + TOP as f32 * 38.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Batteries => (340.0, (PAD * 2.0 + 30.0 + battery_rows_height(st).max(80.0)).min(max).min(460.0)),
@@ -45,6 +53,58 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    }
+}
+
+/// A place for one fact, and the room below it.
+const TILE: f32 = 62.0;
+/// What the driver tells, in words. What it does not know is left out.
+fn facts(c: &smooth_platform::gpu::Card) -> Vec<(&'static str, String)> {
+    let with = |v: Option<u32>, unit: &str| v.map(|v| format!("{v}{unit}"));
+    let power = c.power.map(|w| c.power_limit.map_or(format!("{w} W"), |l| format!("{w} / {l} W")));
+    let fan = match (c.fan, c.fan_part) {
+        (Some(0), _) | (None, Some(0)) => Some("Off".into()),
+        (Some(n), Some(p)) => Some(format!("{n} RPM · {p}%")),
+        (Some(n), None) => Some(format!("{n} RPM")),
+        (None, p) => with(p, "%"),
+    };
+    let all = [
+        ("Temperature", with(c.heat, " °C")),
+        ("Hot spot", with(c.hottest, " °C")),
+        ("Memory temperature", with(c.memory_heat, " °C")),
+        ("Power", power),
+        ("Core clock", with(c.clock, " MHz")),
+        ("Memory clock", with(c.memory_clock, " MHz")),
+        ("Fan", fan),
+        ("Voltage", c.volts.map(|v| format!("{:.2} V", v as f32 / 1000.0))),
+    ];
+    all.into_iter().filter_map(|(name, v)| Some((name, v?))).collect()
+}
+fn graphics(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(card) = &st.card else { return ui.center("Asking the driver…", a, 13.0, 400, c.dim) };
+    let r = a.cut_top(TILE - 10.0);
+    a.cut_top(10.0);
+    ui.card(r);
+    let mut q = r.inset(14.0, 8.0);
+    let v = card.used as f32 / card.total.max(1) as f32;
+    let mut line = q.cut_top(20.0);
+    ui.right(&format!("{} / {}", bytes(card.used), bytes(card.total)), line.cut_right(180.0), 12.5, 600, c.text);
+    ui.text("VRAM", line, 12.0, 400, c.dim);
+    let b = rect(q.x, q.bottom() - 8.0, q.w, 7.0);
+    ui.p.fill(b, 3.5, c.track);
+    ui.p.fill(rect(b.x, b.y, (b.w * v.min(1.0)).max(7.0), b.h), 3.5, load_color(&c, v));
+    let all = facts(card);
+    if all.is_empty() {
+        return ui.center("The driver does not tell more than this", a, 12.5, 400, c.dim);
+    }
+    for two in all.chunks(2) {
+        for (r, (name, v)) in a.cut_top(TILE - 10.0).columns(2, 10.0).into_iter().zip(two) {
+            ui.card(r);
+            ui.text(name, rect(r.x + 14.0, r.y + 8.0, r.w - 20.0, 17.0), 12.0, 400, c.dim);
+            ui.text(v, rect(r.x + 14.0, r.y + 25.0, r.w - 20.0, 21.0), 14.5, 600, c.text);
+        }
+        a.cut_top(10.0);
     }
 }
 
@@ -79,23 +139,34 @@ pub fn draw(ui: &mut Ui, w: &What) {
             big(ui, &mut a, v, tr("in use"));
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
-            top(ui, a, true);
+            top(ui, a, By::Memory);
             let label = if st.cleaning_memory { "Cleaning…" } else { "Clean memory" };
             ui.button(foot, Some(g::MEMORY), label, Kind::Normal, if st.cleaning_memory { Act::None } else { Act::CleanMemory });
         }
-        Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
+        Island::Cpu | Island::Gpu => {
+            let (name, v, all, by) = if i == Island::Cpu { (tr("Processor"), st.stats.cpu, &st.cpu, By::Cpu) } else { ("GPU", st.stats.gpu, &st.gpu, By::Gpu) };
+            let card = st.card.as_ref().filter(|_| i == Island::Gpu && st.gpu_tab == GpuTab::Card);
+            title(ui, &mut a, name, card.map_or("", |c| &c.name));
+            if i == Island::Gpu {
+                let tab = |name: &str, t: GpuTab| (name.to_string(), st.gpu_tab == t, Act::GpuTab(t));
+                ui.segments(a.cut_top(34.0), &[tab(tr("Apps"), GpuTab::Programs), tab("Graphics card", GpuTab::Card)]);
+                a.cut_top(10.0);
+            }
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
             r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+            ui.text(&percent(v), r.cut_left(86.0), 26.0, 600, c.text);
+            let mut h: Vec<f32> = all.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            ui.p.chart(r, &h, 2.0, load_color(&c, v), true);
+            if i == Island::Gpu && st.gpu_tab == GpuTab::Card {
+                graphics(ui, a);
+            } else {
+                top(ui, a, by);
+            }
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
@@ -110,13 +181,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 }
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
-            ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
+            ui.right(&speed(st, peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
             let cards = a.cut_top(66.0);
             for (r, (l, v, col, glyph)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent, g::ARROW_DOWN), (tr("Upload"), st.stats.up, c.good, g::ARROW_UP)]) {
                 ui.card(r);
                 ui.p.icon(glyph, rect(r.x + 12.0, r.y + 13.0, 14.0, 14.0), 11.5, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
-                ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+                ui.text(&speed(st, v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
             a.cut_top(12.0);
             net_apps(ui, a);
@@ -234,15 +305,22 @@ fn share(v: f32) -> String {
     let s = if p < 9.95 { format!("{p:.1}") } else { format!("{p:.0}") };
     smooth_core::i18n::percent(if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s })
 }
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
+fn top(ui: &mut Ui, mut a: Rect, by: By) {
     let (st, c) = (ui.st, ui.c);
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
+    ui.text(if by == By::Memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    let mut list = st.top.clone();
+    sort(&mut list, by);
+    for p in list.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        let v = match by {
+            By::Memory => bytes(p.memory),
+            By::Cpu => share(p.cpu),
+            By::Gpu => share(p.gpu),
+        };
+        ui.right(&v, r.cut_right(74.0), 12.5, 600, c.text);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -260,7 +338,7 @@ fn net_apps(ui: &mut Ui, mut a: Rect) {
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         let rate = p.down + p.up;
-        let (label, col) = if rate >= 1.0 { (speed(rate), c.text) } else { (format!("{} conn", p.connections), c.dim) };
+        let (label, col) = if rate >= 1.0 { (speed(st, rate), c.text) } else { (format!("{} conn", p.connections), c.dim) };
         ui.right(&label, r.cut_right(86.0), 12.5, if rate >= 1.0 { 600 } else { 400 }, col);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
