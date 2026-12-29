@@ -162,40 +162,36 @@ fn describe(path: Vec<u16>) -> Option<Coll> {
     }
 }
 
+/// What came of a transfer that was just started, or nothing after `ms`. It is over for certain afterwards:
+/// until then Windows may still write to `ov` and to the buffer, so neither can be let go before.
+unsafe fn finish(h: HANDLE, ov: &OVERLAPPED, started: Result<()>, ms: u32) -> Option<u32> {
+    if started.is_err_and(|e| e.code() != ERROR_IO_PENDING.to_hresult()) {
+        return None;
+    }
+    let in_time = WaitForSingleObject(ov.hEvent, ms) == WAIT_OBJECT_0;
+    if !in_time {
+        let _ = CancelIoEx(h, Some(ov));
+    }
+    let mut n = 0u32;
+    let done = GetOverlappedResult(h, ov, &mut n, true);
+    (in_time && done.is_ok()).then_some(n)
+}
+
 /// Write one report and read one back, giving up after `ms`.
 fn ask(h: HANDLE, out: &[u8], in_len: usize, ms: u32) -> Option<Vec<u8>> {
     unsafe {
         let ev = CreateEventW(None, true, false, None).ok()?;
-        let mut ov = OVERLAPPED { hEvent: ev, ..Default::default() };
-        let mut done = 0u32;
-        let wrote = WriteFile(h, Some(out), Some(&mut done), Some(&mut ov));
-        if wrote.is_err() && GetLastError() == ERROR_IO_PENDING {
-            if WaitForSingleObject(ev, ms) != WAIT_OBJECT_0 {
-                let _ = CancelIoEx(h, Some(&ov));
-                let _ = CloseHandle(ev);
-                return None;
-            }
-        } else if wrote.is_err() {
-            let _ = CloseHandle(ev);
-            return None;
-        }
         let mut buf = vec![0u8; in_len];
         let mut ov = OVERLAPPED { hEvent: ev, ..Default::default() };
-        let mut got = 0u32;
-        let read = ReadFile(h, Some(&mut buf), Some(&mut got), Some(&mut ov));
-        if read.is_err() && GetLastError() == ERROR_IO_PENDING {
-            if WaitForSingleObject(ev, ms) != WAIT_OBJECT_0 {
-                let _ = CancelIoEx(h, Some(&ov));
-                let _ = CloseHandle(ev);
-                return None;
-            }
-            let _ = GetOverlappedResult(h, &ov, &mut got, false);
-        } else if read.is_err() {
-            let _ = CloseHandle(ev);
-            return None;
-        }
+        let started = WriteFile(h, Some(out), None, Some(&mut ov));
+        let wrote = finish(h, &ov, started, ms);
+        let got = wrote.and_then(|_| {
+            ov = OVERLAPPED { hEvent: ev, ..Default::default() };
+            let started = ReadFile(h, Some(&mut buf), None, Some(&mut ov));
+            finish(h, &ov, started, ms)
+        });
         let _ = CloseHandle(ev);
-        buf.truncate(got as usize);
+        buf.truncate(got? as usize);
         Some(buf)
     }
 }
@@ -345,5 +341,44 @@ fn generic(c: &Coll) -> Option<Charge> {
         HidD_FreePreparsedData(pp);
         let _ = CloseHandle(h);
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Pipes::*;
+
+    /// The two ends of a pipe, one of them in place of the mouse.
+    fn pair(name: &str) -> (HANDLE, HANDLE) {
+        let path: Vec<u16> = format!(r"\\.\pipe\smooth-test-{name}-{}", std::process::id()).encode_utf16().chain([0]).collect();
+        let mouse = unsafe { CreateNamedPipeW(PCWSTR(path.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 64, 64, 0, None) };
+        assert!(!mouse.is_invalid());
+        (open(&path).unwrap(), mouse)
+    }
+
+    #[test]
+    fn a_silent_mouse_is_given_up_and_can_be_asked_again() {
+        let (h, mouse) = pair("silent");
+        let since = std::time::Instant::now();
+        for _ in 0..20 {
+            assert_eq!(ask(h, &[1, 2, 3], 16, 10), None);
+        }
+        assert!(since.elapsed() < std::time::Duration::from_secs(5));
+        // Nothing of the given up questions is still waiting to take the answer.
+        unsafe { WriteFile(mouse, Some(&[7, 8, 9]), None, None).unwrap() };
+        assert_eq!(ask(h, &[1], 16, 1000), Some(vec![7, 8, 9]));
+        unsafe {
+            CloseHandle(h).unwrap();
+            CloseHandle(mouse).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_mouse_that_is_gone_has_no_answer() {
+        let (h, mouse) = pair("gone");
+        unsafe { CloseHandle(mouse).unwrap() };
+        assert_eq!(ask(h, &[1], 16, 1000), None);
+        unsafe { CloseHandle(h).unwrap() };
     }
 }

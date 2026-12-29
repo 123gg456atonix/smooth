@@ -50,7 +50,8 @@ pub fn draw(ui: &mut Ui, step: u8) {
             ui.text(tr("Place on the screen"), a.cut_top(26.0), 12.5, 600, c.dim);
             let e = st.cfg.bar.edge;
             let set = |e: Edge| Act::Set(Rc::new(move |c| c.bar.edge = e));
-            ui.segments(a.cut_top(42.0), &[(tr("Bottom").into(), e == Edge::Bottom, set(Edge::Bottom)), (tr("Top").into(), e == Edge::Top, set(Edge::Top))]);
+            let edges = [(tr("Bottom"), Edge::Bottom), (tr("Top"), Edge::Top), (tr("Left"), Edge::Left), (tr("Right"), Edge::Right)];
+            ui.segments(a.cut_top(42.0), &edges.map(|(name, to)| (name.into(), e == to, set(to))));
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }
@@ -85,13 +86,14 @@ fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
     ui.text(sub, a.cut_top(24.0), 13.5, 400, ui.c.dim);
     a.cut_top(18.0);
 }
-/// The mark of the app: a custom logo if chosen, otherwise four drops around a point.
+/// The mark of the app: four drops around a point, or the chosen Start picture if one is set.
 pub fn mark(ui: &Ui, r: Rect) {
-    let logo = &ui.st.cfg.look.logo;
-    if !logo.is_empty() {
-        if let Some(b) = ui.st.icon(&format!("{}{logo}", crate::icons::FACE)) {
-            ui.p.image_fit(&b, r, 1.0);
-            return;
+    if ui.st.cfg.bar.start_button == smooth_core::config::StartButton::Picture {
+        if let Some(p) = ui.st.cfg.bar.icons.get(crate::views::bar::START) {
+            if let Some(bmp) = ui.st.icon(&format!("{}{p}", crate::icons::FACE)) {
+                ui.p.image(&bmp, r, r.w * 0.22, 1.0);
+                return;
+            }
         }
     }
     let c = ui.c;

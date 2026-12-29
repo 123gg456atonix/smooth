@@ -1,13 +1,28 @@
 //! The desktop picture: which it is, what it looks like, and changing it.
 use crate::image::{self, Pixels};
-use crate::util::take;
+use crate::util::{take, thread};
+use crate::Post;
 use windows::core::*;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{RECT, WAIT_OBJECT_0};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Shell::*;
 
 fn desktop() -> Result<IDesktopWallpaper> {
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
+}
+
+/// The screen at a point of the desktop, by the name this interface has for it.
+fn monitor(d: &IDesktopWallpaper, x: i32, y: i32) -> Option<HSTRING> {
+    unsafe {
+        let all: Vec<HSTRING> = (0..d.GetMonitorDevicePathCount().ok()?).filter_map(|i| Some(HSTRING::from(take(d.GetMonitorDevicePathAt(i).ok()?)))).collect();
+        let rects: Vec<RECT> = all.iter().map(|m| d.GetMonitorRECT(m).unwrap_or_default()).collect();
+        rects.iter().position(|r| holds(r, x, y)).map(|i| all[i].clone())
+    }
+}
+fn holds(r: &RECT, x: i32, y: i32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
 /// The picture shown at a point of the desktop, or a plain colour if there is none.
@@ -19,23 +34,15 @@ pub fn current(x: i32, y: i32) -> Picture {
     let read = || -> Result<Picture> {
         unsafe {
             let d = desktop()?;
-            let mut path = String::new();
-            let mut monitor = String::new();
-            for i in 0..d.GetMonitorDevicePathCount()? {
-                let m = d.GetMonitorDevicePathAt(i)?;
-                let r: RECT = d.GetMonitorRECT(PCWSTR(m.0)).unwrap_or_default();
-                let here = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-                let (id, p) = if here { (m.to_string().unwrap_or_default(), d.GetWallpaper(PCWSTR(m.0)).map(take).unwrap_or_default()) } else { (String::new(), String::new()) };
-                CoTaskMemFree(Some(m.0 as _));
-                if here {
-                    monitor = id;
-                    path = p;
-                    break;
+            let mon = monitor(&d, x, y);
+            if let Some(m) = &mon {
+                if let Some(we) = crate::wallpaper_engine::active(&m.to_string()) {
+                    if std::path::Path::new(&we).is_file() {
+                        return Ok(Picture::File(we));
+                    }
                 }
             }
-            if let Some(we) = crate::wallpaper_engine::active(&monitor) {
-                return Ok(Picture::File(we));
-            }
+            let mut path = mon.and_then(|m| d.GetWallpaper(&m).ok()).map(take).unwrap_or_default();
             if path.is_empty() {
                 path = d.GetWallpaper(PCWSTR::null()).map(take).unwrap_or_default();
             }
@@ -77,6 +84,8 @@ pub struct MagCapture {
     seen: std::cell::Cell<u64>,
     w: i32,
     h: i32,
+    /// The most bytes a picture of it ever had.
+    largest: usize,
     host: windows::Win32::Foundation::HWND,
     mag: windows::Win32::Foundation::HWND,
     exclude: Vec<isize>,
@@ -238,7 +247,7 @@ impl MagCapture {
                 }
                 return None;
             }
-            let mut cap = Self { w, h, host, mag, exclude: Vec::new(), doubt: std::cell::Cell::new(DOUBT), place: Default::default(), seen: Default::default() };
+            let mut cap = Self { w, h, largest: 0, host, mag, exclude: Vec::new(), doubt: std::cell::Cell::new(DOUBT), place: Default::default(), seen: Default::default() };
             cap.set_excluded(exclude);
             Some(cap)
         }
@@ -298,6 +307,16 @@ impl MagCapture {
         true
     }
 
+    /// It has not looked for a while, so its first picture may be an old one.
+    pub fn anew(&self) {
+        self.doubt.set(DOUBT);
+    }
+
+    /// The most bytes a picture of it ever had (retained by Windows after close).
+    pub fn largest(&self) -> usize {
+        self.largest
+    }
+
     /// The last picture was not believed, and the next may be good.
     pub fn in_doubt(&self) -> bool {
         self.doubt.get() > 0
@@ -315,6 +334,7 @@ impl MagCapture {
             return;
         }
         (self.w, self.h) = (w, h);
+        self.largest = self.largest.max(w as usize * h as usize * 4);
         self.doubt.set(DOUBT);
         unsafe {
             for win in [self.host, self.mag] {
@@ -347,116 +367,6 @@ impl Drop for MagCapture {
                 let _ = MagUninitialize();
             }
         }
-    }
-}
-
-/// Reusable GDI capture context that avoids allocating/freeing a full-screen DC & bitmap every frame.
-pub struct ScreenCapture {
-    w: i32,
-    h: i32,
-    screen_dc: windows::Win32::Graphics::Gdi::HDC,
-    mem_dc: windows::Win32::Graphics::Gdi::HDC,
-    bmp: windows::Win32::Graphics::Gdi::HBITMAP,
-    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
-}
-
-impl ScreenCapture {
-    pub fn new(w: i32, h: i32) -> Option<Self> {
-        use windows::Win32::Graphics::Gdi::*;
-        if w <= 0 || h <= 0 {
-            return None;
-        }
-        unsafe {
-            let screen_dc = GetDC(None);
-            if screen_dc.is_invalid() {
-                return None;
-            }
-            let mem_dc = CreateCompatibleDC(Some(screen_dc));
-            let bmp = CreateCompatibleBitmap(screen_dc, w, h);
-            let old = SelectObject(mem_dc, bmp.into());
-            Some(Self { w, h, screen_dc, mem_dc, bmp, old })
-        }
-    }
-
-    /// Captures `(x, y, w, h)` into `bgra` (resized only if dimensions changed).
-    pub fn capture_into(&self, x: i32, y: i32, bgra: &mut Vec<u8>) -> bool {
-        use windows::Win32::Graphics::Gdi::*;
-        let needed = self.w as usize * self.h as usize * 4;
-        if bgra.len() != needed {
-            bgra.resize(needed, 0);
-        }
-        unsafe {
-            if BitBlt(self.mem_dc, 0, 0, self.w, self.h, Some(self.screen_dc), x, y, SRCCOPY).is_err() {
-                return false;
-            }
-            let mut bi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: self.w, biHeight: -self.h, biPlanes: 1, biBitCount: 32, ..Default::default() },
-                ..Default::default()
-            };
-            if GetDIBits(self.mem_dc, self.bmp, 0, self.h as u32, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS) == 0 {
-                return false;
-            }
-            for px in bgra.as_chunks_mut::<4>().0 {
-                px[3] = 255;
-            }
-            true
-        }
-    }
-
-    pub fn dims(&self) -> (i32, i32) {
-        (self.w, self.h)
-    }
-}
-
-impl Drop for ScreenCapture {
-    fn drop(&mut self) {
-        use windows::Win32::Graphics::Gdi::*;
-        unsafe {
-            SelectObject(self.mem_dc, self.old);
-            let _ = DeleteObject(self.bmp.into());
-            let _ = DeleteDC(self.mem_dc);
-            ReleaseDC(None, self.screen_dc);
-        }
-    }
-}
-
-/// Captures the live screen rectangle `(x, y, w, h)` including open app windows, browsers,
-/// videos, and Wallpaper Engine. Callers must enable `WDA_EXCLUDEFROMCAPTURE` on overlay windows
-/// so Smooth never captures itself.
-pub fn capture_screen(x: i32, y: i32, w: i32, h: i32) -> Option<Pixels> {
-    use windows::Win32::Graphics::Gdi::*;
-    if w <= 0 || h <= 0 {
-        return None;
-    }
-    unsafe {
-        let screen_dc = GetDC(None);
-        if screen_dc.is_invalid() {
-            return None;
-        }
-        let mem_dc = CreateCompatibleDC(Some(screen_dc));
-        let bmp = CreateCompatibleBitmap(screen_dc, w, h);
-        let old = SelectObject(mem_dc, bmp.into());
-        let ok = BitBlt(mem_dc, 0, 0, w, h, Some(screen_dc), x, y, SRCCOPY).is_ok();
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
-        let mut got = 0;
-        if ok {
-            let mut bi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
-                ..Default::default()
-            };
-            got = GetDIBits(mem_dc, bmp, 0, h as u32, Some(bgra.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
-        }
-        SelectObject(mem_dc, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(mem_dc);
-        ReleaseDC(None, screen_dc);
-        if !ok || got == 0 {
-            return None;
-        }
-        for px in bgra.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-        Some(Pixels { w: w as u32, h: h as u32, bgra })
     }
 }
 
@@ -572,15 +482,49 @@ fn crop(i: &Pixels, w: u32, h: u32) -> Pixels {
     Pixels { w, h, bgra: out }
 }
 
-pub fn set(path: &str) -> bool {
-    set_on(path, None)
+/// Reports possible wallpaper changes. Slideshow changes are not broadcast reliably, but Windows writes
+/// them to this registry key.
+pub fn watch(post: Post<()>) {
+    thread("desktop", move || unsafe {
+        let mut k = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!(r"Control Panel\Desktop"), None, KEY_NOTIFY, &mut k).is_err() {
+            return;
+        }
+        let Ok(e) = CreateEventW(None, false, false, None) else { return };
+        let arm = || RegNotifyChangeKeyValue(k, false, REG_NOTIFY_CHANGE_LAST_SET, Some(e), true).is_ok();
+        if !arm() {
+            return;
+        }
+        while WaitForSingleObject(e, INFINITE) == WAIT_OBJECT_0 {
+            // One change is written in several steps, so wait for it to settle.
+            loop {
+                if !arm() {
+                    return;
+                }
+                if WaitForSingleObject(e, 500) != WAIT_OBJECT_0 {
+                    break;
+                }
+            }
+            post(());
+        }
+    });
 }
 
-pub fn set_on(path: &str, monitor: Option<u32>) -> bool {
+/// Change the picture of the screen at that point only.
+pub fn set(path: &str, x: i32, y: i32) -> bool {
+    set_on(path, x, y, None)
+}
+
+/// Change the wallpaper on a monitor, routing Wallpaper Engine `project.json` files through `-control openWallpaper`.
+pub fn set_on(path: &str, x: i32, y: i32, monitor_index: Option<u32>) -> bool {
     if smooth_core::wallpaper_engine::is_project(path) {
-        return crate::wallpaper_engine::set(path, monitor);
+        return crate::wallpaper_engine::set(path, monitor_index);
     }
-    unsafe { desktop().and_then(|d| d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path))).is_ok() }
+    let change = |d: IDesktopWallpaper| match monitor(&d, x, y) {
+        Some(m) => unsafe { d.SetWallpaper(&m, &HSTRING::from(path)) },
+        None => unsafe { d.SetWallpaper(PCWSTR::null(), &HSTRING::from(path)) },
+    };
+    desktop().and_then(change).is_ok()
 }
 
 /// All active wallpaper paths (Wallpaper Engine projects when running, plus Windows monitor wallpapers).
@@ -617,7 +561,6 @@ pub fn choices_named(max_engine: usize, max_windows: usize) -> Vec<(String, Stri
             out.push((p, label));
         }
     }
-    // Always keep currently active wallpapers present even in very large libraries.
     for p in active_all() {
         if !std::path::Path::new(&p).is_file() || out.iter().any(|(x, _)| smooth_core::wallpaper_engine::same_path(x, &p)) {
             continue;
@@ -660,4 +603,19 @@ pub fn choices(max: usize) -> Vec<String> {
     }
     out.truncate(max);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_belongs_to_one_screen() {
+        // A main screen above two others, as Windows numbers the desktop.
+        let screens = [(0, 0, 2560, 1440), (-640, 1440, 1280, 2520), (1280, 1440, 3200, 2520)].map(|(left, top, right, bottom)| RECT { left, top, right, bottom });
+        let at = |x, y| screens.iter().enumerate().filter(|(_, r)| holds(r, x, y)).map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!([at(1280, 720), at(320, 1980), at(2240, 1980)], [[0], [1], [2]]);
+        assert_eq!((at(1279, 1440), at(1280, 1440)), (vec![1], vec![2]), "the edge between two screens");
+        assert!(at(-700, 0).is_empty());
+    }
 }

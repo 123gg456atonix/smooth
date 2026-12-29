@@ -97,7 +97,20 @@ pub fn read() -> Vec<Peripheral> {
     if !net::bluetooth_on() {
         return Vec::new();
     }
-    net::paired().into_iter().filter_map(|d| Some(Peripheral { name: d.name, kind: d.kind, percent: Some(d.battery?), live: true, ..Default::default() })).collect()
+    let bt_kind = |k: smooth_core::bluetooth::DeviceKind| {
+        use smooth_core::battery::DeviceKind as B;
+        use smooth_core::bluetooth::DeviceKind as K;
+        match k {
+            K::Mouse => B::Mouse,
+            K::Headphones => B::Headset,
+            K::Keyboard => B::Keyboard,
+            K::Gamepad => B::Gamepad,
+            K::Phone => B::Phone,
+            K::Speaker => B::Speaker,
+            K::Other => B::Other,
+        }
+    };
+    net::paired().into_iter().filter_map(|d| Some(Peripheral { name: d.name, kind: bt_kind(d.kind), percent: Some(d.battery?), live: true, ..Default::default() })).collect()
 }
 
 pub fn start(post: Post<Vec<Peripheral>>) -> SyncSender<()> {
