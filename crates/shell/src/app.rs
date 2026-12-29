@@ -185,6 +185,7 @@ pub struct App {
     /// When T3 Code last wrote something.
     agents_at: Option<(u64, std::time::SystemTime)>,
     batteries_due: Instant,
+    pub dictation: Option<os::speech::Dictation>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
@@ -317,6 +318,7 @@ impl App {
             used_up: HashMap::new(),
             agents_at: None,
             batteries_due: Instant::now(),
+            dictation: None,
             hover: None,
             pointer: None,
             last: (0, 0),
@@ -799,8 +801,29 @@ impl App {
                 self.after(Tick::Agents, 2000);
             }
             Tick::Agents => {
-                (self.agents_at, self.st.agents) = (None, None);
-                self.dirty |= topic::APPS | topic::PILL;
+                if self.st.t3_chat.copied.is_some_and(|(_, until)| Instant::now() >= until) {
+                    self.st.t3_chat.copied = None;
+                    self.dirty |= topic::T3CHAT;
+                }
+                let chat_open = self.panel() == Some(&What::Widget(Island::Ai)) && self.st.t3_chat.tab == AiTab::Chat;
+                let chat_active = chat_open || self.st.t3_chat.sending;
+                if self.st.cfg.alerts.agents != Agents::Off || chat_active {
+                    let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
+                    if now != self.agents_at {
+                        self.agents_at = now;
+                        if self.st.cfg.alerts.agents != Agents::Off {
+                            jobs::agents(&self.link);
+                        }
+                        if chat_active {
+                            let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                            jobs::t3_load(&self.link, target);
+                        }
+                    }
+                    self.after(Tick::Agents, if chat_active { 450 } else { 2000 });
+                } else {
+                    (self.agents_at, self.st.agents) = (None, None);
+                    self.dirty |= topic::APPS | topic::PILL | topic::T3CHAT;
+                }
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
@@ -1453,7 +1476,93 @@ impl App {
             Msg::Agents(now) => {
                 if now != st.agents {
                     self.agents(now);
+                    self.dirty |= topic::T3CHAT;
                 }
+            }
+            Msg::T3Snapshot { threads, projects, providers, thread_id, messages, server_online } => {
+                st.t3_chat.threads = threads;
+                st.t3_chat.projects = projects;
+                st.t3_chat.providers = providers;
+                st.t3_chat.server_online = server_online;
+                if st.t3_chat.new_project.is_none() {
+                    st.t3_chat.new_project = st.t3_chat.projects.first().map(|p| p.id.clone());
+                }
+                if !st.t3_chat.composing_new {
+                    let changed_thread = st.t3_chat.active_thread != thread_id;
+                    st.t3_chat.active_thread = thread_id;
+                    if !st.t3_chat.sending || changed_thread || messages.len() >= st.t3_chat.messages.len() {
+                        st.t3_chat.messages = messages;
+                    }
+                }
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Msg::T3Sent(res) => {
+                st.t3_chat.sending = false;
+                match res {
+                    Ok(Some(new_id)) => {
+                        st.t3_chat.composing_new = false;
+                        st.t3_chat.active_thread = Some(new_id.clone());
+                        st.t3_chat.error = None;
+                        self.agents_at = None;
+                        jobs::t3_load(&self.link, Some(new_id));
+                        self.after(Tick::Agents, 350);
+                    }
+                    Ok(None) => {
+                        st.t3_chat.error = None;
+                        self.agents_at = None;
+                        jobs::t3_load(&self.link, st.t3_chat.active_thread.clone());
+                        self.after(Tick::Agents, 350);
+                    }
+                    Err(e) => {
+                        st.t3_chat.error = Some(e);
+                    }
+                }
+                self.dirty |= topic::T3CHAT | topic::VIEW;
+            }
+            Msg::T3Captured(path) => {
+                if let Some(p) = path {
+                    st.t3_chat.attached_shot = Some(p);
+                    st.t3_chat.error = None;
+                } else {
+                    st.t3_chat.error = Some("The screen could not be captured".into());
+                }
+                self.dirty |= topic::T3CHAT;
+            }
+            Msg::T3Speech(ev) => {
+                use os::speech::Event as SE;
+                match ev {
+                    SE::Started => {
+                        st.t3_chat.listening = true;
+                        st.t3_chat.error = None;
+                    }
+                    SE::Partial(partial) => {
+                        st.t3_chat.partial_speech = partial;
+                    }
+                    SE::Final(phrase) => {
+                        let clean = phrase.trim();
+                        if !clean.is_empty() {
+                            let tb = st.drafts.entry(Field::T3Chat).or_default();
+                            if !tb.text.is_empty() && !tb.text.ends_with(' ') {
+                                tb.insert(" ");
+                            }
+                            tb.insert(clean);
+                            self.dirty |= topic::EDIT;
+                        }
+                        st.t3_chat.partial_speech.clear();
+                    }
+                    SE::Stopped => {
+                        st.t3_chat.listening = false;
+                        st.t3_chat.partial_speech.clear();
+                        self.dictation = None;
+                    }
+                    SE::Error(err) => {
+                        st.t3_chat.listening = false;
+                        st.t3_chat.partial_speech.clear();
+                        st.t3_chat.error = Some(err);
+                        self.dictation = None;
+                    }
+                }
+                self.dirty |= topic::T3CHAT;
             }
             Msg::Wallpaper(small, accent, blurred, raw) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
@@ -2179,7 +2288,21 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine),
-            What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Ai) => {
+                self.after(Tick::Limits, 0);
+                let here = self.st.cfg.ai.chat && smooth_platform::agents::installed();
+                if !here {
+                    self.st.t3_chat.tab = AiTab::Limits;
+                } else if !self.st.t3_chat.picked {
+                    self.st.t3_chat.tab = AiTab::Chat;
+                }
+                if self.st.t3_chat.tab == AiTab::Chat {
+                    let target = if self.st.t3_chat.composing_new { None } else { self.st.t3_chat.active_thread.clone() };
+                    jobs::t3_load(&self.link, target);
+                    self.after(Tick::Agents, 450);
+                    self.set_field(Some(Field::T3Chat));
+                }
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
@@ -2202,8 +2325,19 @@ impl App {
             _ => {}
         }
     }
+    pub fn stop_dictation(&mut self) {
+        if let Some(d) = self.dictation.take() {
+            d.stop();
+        }
+        if self.st.t3_chat.listening || !self.st.t3_chat.partial_speech.is_empty() {
+            self.st.t3_chat.listening = false;
+            self.st.t3_chat.partial_speech.clear();
+            self.dirty |= topic::T3CHAT;
+        }
+    }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.stop_dictation();
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;

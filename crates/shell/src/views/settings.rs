@@ -457,6 +457,8 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }
         Page::Ai => {
+            l.section("T3 Code");
+            l.toggle("Chat with T3 Code", "In the panel of the AI limits. T3 Code has to be installed and open", cfg.ai.chat, |c| c.ai.chat ^= true);
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {
                 Some(n) => {
@@ -577,6 +579,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note("What you write or attach in the T3 Code chat goes to T3 Code, and from there to the AI you chose. If you dictate, Windows sends the sound to Microsoft.");
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {

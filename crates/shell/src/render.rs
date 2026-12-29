@@ -147,6 +147,36 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
+        "t3-chat" | "t3-new" | "t3-none" => {
+            use smooth_core::agents::{Agent, ChatMessage, ChatRole, Phase, Project, ProviderOption};
+            let chat = &mut st.t3_chat;
+            chat.tab = AiTab::Chat;
+            if name != "t3-none" {
+                let thread = |id: &str, title: &str, phase| Agent { id: id.into(), title: title.into(), project: "smooth".into(), run: String::new(), phase };
+                let says = |id: &str, role, text: &str| ChatMessage { id: id.into(), role, text: text.into(), streaming: false };
+                chat.server_online = true;
+                chat.threads = vec![thread("a", "Fix the clock", Phase::Working), thread("b", "Write tests", Phase::Done)];
+                chat.projects = vec![Project { id: "p".into(), title: "smooth".into(), root: String::new() }];
+                chat.new_project = Some("p".into());
+                chat.providers = vec![
+                    ProviderOption { id: "codex".into(), label: "Codex".into(), model: "gpt".into() },
+                    ProviderOption { id: "claudeAgent".into(), label: "Claude".into(), model: "claude".into() },
+                ];
+                chat.active_thread = Some("a".into());
+                chat.composing_new = name == "t3-new";
+                if name == "t3-chat" {
+                    chat.messages = vec![
+                        says("1", ChatRole::User, "Why is the clock an hour off?"),
+                        says(
+                            "2",
+                            ChatRole::Assistant,
+                            "It keeps the offset from when it started.\n\n- Ask Windows again when the time zone changes\n- Then draw it once\n\n```rust\nlet zone = local_zone();\n```",
+                        ),
+                    ];
+                }
+            }
+            What::Widget(Island::Ai)
+        }
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";

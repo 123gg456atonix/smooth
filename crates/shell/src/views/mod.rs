@@ -43,6 +43,7 @@ pub mod topic {
     pub const UPDATE: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
     pub const PERIPHERALS: u32 = 1 << 25;
+    pub const T3CHAT: u32 = 1 << 26;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -81,7 +82,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
-        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+        What::Island(I::Ai) => LIMITS | CLOCK | T3CHAT,
+        What::Widget(I::Ai) => LIMITS | CLOCK | T3CHAT | EDIT | VIEW,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
@@ -151,6 +153,16 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::Widget(I::Ai) => (
+            "ai".into(),
+            format!(
+                "{:?}:{}:{}:{}",
+                st.t3_chat.tab,
+                if st.t3_chat.composing_new { "new" } else { st.t3_chat.active_thread.as_deref().unwrap_or("") },
+                st.t3_chat.new_project.as_deref().unwrap_or(""),
+                st.t3_chat.new_provider.as_deref().unwrap_or("")
+            ),
+        ),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }

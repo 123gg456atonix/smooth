@@ -1,6 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, ChatMessage, Phase, Project, ProviderOption};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
@@ -19,6 +19,35 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AiTab {
+    Chat,
+    #[default]
+    Limits,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct T3ChatState {
+    pub tab: AiTab,
+    /// Somebody chose that, so it stays.
+    pub picked: bool,
+    pub threads: Vec<Agent>,
+    pub projects: Vec<Project>,
+    pub providers: Vec<ProviderOption>,
+    pub active_thread: Option<String>,
+    pub composing_new: bool,
+    pub new_project: Option<String>,
+    pub new_provider: Option<String>,
+    pub messages: Vec<ChatMessage>,
+    pub sending: bool,
+    pub error: Option<String>,
+    pub attached_shot: Option<String>,
+    pub listening: bool,
+    pub partial_speech: String,
+    pub copied: Option<(usize, Instant)>,
+    pub server_online: bool,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WallTab {
@@ -135,6 +164,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// Message composer for the attached T3 Code taskbar drawer.
+    T3Chat,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +257,16 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    AiTab(AiTab),
+    T3Thread(String),
+    T3New,
+    T3Project(String),
+    T3Provider(Option<String>),
+    T3Capture,
+    T3ClearAttach,
+    T3Dictate,
+    T3Copy(usize, String),
+    T3OpenExternal,
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -448,6 +489,7 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
+    pub t3_chat: T3ChatState,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -526,6 +568,7 @@ impl State {
             active: 0,
             attention: Default::default(),
             agents: None,
+            t3_chat: T3ChatState::default(),
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
