@@ -423,6 +423,11 @@ fn written(path: &Path) -> Option<SystemTime> {
     path.metadata().ok()?.modified().ok()
 }
 
+/// The battery, with the energy saver as Windows last told us (`State::saver`). Newer versions of Windows can have it on
+/// while the flag that comes with the battery says it is off.
+fn with_saver(b: Option<power::Battery>, told: u8) -> Option<power::Battery> {
+    b.map(|b| power::Battery { saver: b.saver || told != 0, ..b })
+}
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
 }
@@ -1316,6 +1321,9 @@ impl App {
                     self.look();
                     self.restyle();
                     self.wallpaper();
+                }
+                if self.power() {
+                    self.refresh_power();
                 }
             }
             Ev::Plan => {
@@ -2809,7 +2817,7 @@ impl App {
 
     fn power(&mut self) -> bool {
         let before = self.st.battery;
-        let b = power::battery();
+        let b = with_saver(power::battery(), self.st.saver);
         if b != before {
             self.st.battery = b;
             self.dirty |= topic::POWER;
@@ -3912,6 +3920,9 @@ impl App {
         audio::stop_listening();
         keys::stop();
         tray::stop();
+        self.to.notes(notify::Cmd::Stop);
+        let _ = self.to.stats.send(None);
+        jobs::stop_download_track();
         jobs::stop_glass();
         smooth_platform::indicator::stop();
         self.tray_hover.end();
@@ -4056,6 +4067,20 @@ mod tests {
 
         assert!(power_source_changed(None, dc));
         assert!(power_source_changed(dc, None));
+    }
+
+    #[test]
+    fn battery_shows_the_saver_that_only_a_notification_tells() {
+        let off = Some(bat(80, false, false, false, Some(240)));
+        let on = Some(bat(80, false, false, true, Some(240)));
+        assert_eq!(with_saver(off, 0), off);
+        // 1 is the older notification, 2 the newer one, see `Ev::Saver`.
+        for told in 1..=3 {
+            assert_eq!(with_saver(off, told), on);
+            assert!(power_source_changed(off, with_saver(off, told)));
+        }
+        assert_eq!(with_saver(on, 0), on);
+        assert_eq!(with_saver(None, 2), None);
     }
 
     #[test]

@@ -12,13 +12,19 @@ use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
 const FIREFOX: &str = "Firefox";
 
+type Notice = (Download, bool);
+type FirefoxCache = HashMap<PathBuf, (Vec<Entry>, Vec<Notice>)>;
+
 #[derive(Default)]
 pub(super) struct Files {
     chromium: chromium::Index,
+    firefox_stamps: HashMap<PathBuf, (u64, SystemTime)>,
+    firefox_entries: FirefoxCache,
     parts: HashMap<String, Part>,
     pub(super) pending: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct Entry {
     pub source: &'static str,
     pub current: PathBuf,
@@ -55,9 +61,10 @@ fn read(path: &Path, limit: u64) -> Option<String> {
     (text.len() <= limit as usize).then_some(text)
 }
 
-fn firefox_entries(app_data: &Path) -> (Vec<Entry>, Vec<(Download, bool)>) {
+fn firefox_entries(app_data: &Path, stamps: &mut HashMap<PathBuf, (u64, SystemTime)>, cache: &mut FirefoxCache) -> (Vec<Entry>, Vec<Notice>) {
     let mut entries = vec![];
     let mut notices = vec![];
+    let mut seen_files = Vec::new();
     for (source, rel) in [(FIREFOX, r"Mozilla\Firefox"), ("Zen", r"zen"), ("LibreWolf", r"LibreWolf"), ("Floorp", r"Floorp"), ("Waterfox", r"Waterfox")] {
         let root = app_data.join(rel);
         let ini = read(&root.join("profiles.ini"), 128 * 1024).unwrap_or_default();
@@ -66,9 +73,20 @@ fn firefox_entries(app_data: &Path) -> (Vec<Entry>, Vec<(Download, bool)>) {
             if !local(&profile) || profile.components().any(|c| c == Component::ParentDir) {
                 continue;
             }
-            let Some(text) = read(&profile.join("downloads.json"), 4 * 1024 * 1024) else { continue };
+            let file = profile.join("downloads.json");
+            let Some(meta) = stamp(&file) else { continue };
+            seen_files.push(file.clone());
+            if stamps.get(&file) == Some(&meta) {
+                if let Some((cached_entries, _)) = cache.get(&file) {
+                    entries.extend(cached_entries.iter().cloned());
+                }
+                continue;
+            }
+            let Some(text) = read(&file, 4 * 1024 * 1024) else { continue };
             let Ok(data) = serde_json::from_str::<Value>(&text) else { continue };
             let Some(list) = data["list"].as_array() else { continue };
+            let mut file_entries = vec![];
+            let mut file_notices = vec![];
             for row in list.iter().take(256) {
                 if row["source"]["isPrivate"] == true || row["isPrivate"] == true {
                     continue;
@@ -82,17 +100,23 @@ fn firefox_entries(app_data: &Path) -> (Vec<Entry>, Vec<(Download, bool)>) {
                 if row["canceled"] == true || !row["errorObj"].is_null() {
                     if row["canceled"] != true {
                         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(source).to_string();
-                        notices.push((Download { source, name, percent: None, eta: None, bytes: None, speed: None, disk_speed: None, path: None }, true));
+                        file_notices.push((Download { source, name, percent: None, eta: None, bytes: None, speed: None, disk_speed: None, path: None }, true));
                     }
                     continue;
                 }
                 if row["succeeded"] == true {
                     continue;
                 }
-                entries.push(Entry { source, current: part.into(), target: path.into(), total: row["totalBytes"].as_u64().unwrap_or(0) });
+                file_entries.push(Entry { source, current: part.into(), target: path.into(), total: row["totalBytes"].as_u64().unwrap_or(0) });
             }
+            stamps.insert(file.clone(), meta);
+            entries.extend(file_entries.iter().cloned());
+            notices.extend(file_notices.iter().cloned());
+            cache.insert(file, (file_entries, file_notices));
         }
     }
+    stamps.retain(|p, _| seen_files.contains(p));
+    cache.retain(|p, _| seen_files.contains(p));
     (entries, notices)
 }
 
@@ -114,7 +138,14 @@ impl Files {
         });
         self.pending = false;
         let mut previous = std::mem::take(&mut self.parts);
-        let (firefox, mut notices) = app_data.as_deref().map(firefox_entries).unwrap_or_default();
+        let (firefox, mut notices) = match app_data.as_deref() {
+            Some(dir) => firefox_entries(dir, &mut self.firefox_stamps, &mut self.firefox_entries),
+            None => {
+                self.firefox_stamps.clear();
+                self.firefox_entries.clear();
+                Default::default()
+            }
+        };
         let mut active = Vec::new();
         for entry in firefox.iter().chain(&self.chromium.files) {
             let Entry { source, current: part, target: path, total } = entry;

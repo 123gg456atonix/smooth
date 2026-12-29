@@ -84,6 +84,8 @@ pub struct MagCapture {
     seen: std::cell::Cell<u64>,
     w: i32,
     h: i32,
+    /// The most bytes a picture of it ever had.
+    largest: usize,
     host: windows::Win32::Foundation::HWND,
     mag: windows::Win32::Foundation::HWND,
     exclude: Vec<isize>,
@@ -245,7 +247,7 @@ impl MagCapture {
                 }
                 return None;
             }
-            let mut cap = Self { w, h, host, mag, exclude: Vec::new(), doubt: std::cell::Cell::new(DOUBT), place: Default::default(), seen: Default::default() };
+            let mut cap = Self { w, h, largest: 0, host, mag, exclude: Vec::new(), doubt: std::cell::Cell::new(DOUBT), place: Default::default(), seen: Default::default() };
             cap.set_excluded(exclude);
             Some(cap)
         }
@@ -305,6 +307,16 @@ impl MagCapture {
         true
     }
 
+    /// It has not looked for a while, so its first picture may be an old one.
+    pub fn anew(&self) {
+        self.doubt.set(DOUBT);
+    }
+
+    /// The most bytes a picture of it ever had (retained by Windows after close).
+    pub fn largest(&self) -> usize {
+        self.largest
+    }
+
     /// The last picture was not believed, and the next may be good.
     pub fn in_doubt(&self) -> bool {
         self.doubt.get() > 0
@@ -322,6 +334,7 @@ impl MagCapture {
             return;
         }
         (self.w, self.h) = (w, h);
+        self.largest = self.largest.max(w as usize * h as usize * 4);
         self.doubt.set(DOUBT);
         unsafe {
             for win in [self.host, self.mag] {

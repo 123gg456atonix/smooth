@@ -296,15 +296,36 @@ pub fn words(link: &Link, path: String) {
     thread("words", move || link.send(Msg::Words(os::ocr::read(&path).map(|l| read_text(&l)).map_err(|e| e.message()))));
 }
 
+type DownloadAsk = Option<(bool, os::download_track::Browsers)>;
+static DOWNLOAD_WORKER: Mutex<Option<Sender<DownloadAsk>>> = Mutex::new(None);
+
 /// Follows active Steam, Chromium-based, and Firefox-based downloads without opening History.
+/// Uses a single parked worker thread instead of spawning an OS thread on every poll.
 pub fn download_track(link: &Link, enabled: bool, browsers: os::download_track::Browsers) {
-    static MONITOR: Mutex<Option<os::download_track::Monitor>> = Mutex::new(None);
-    let link = link.clone();
-    thread("download-track", move || {
-        let mut guard = MONITOR.lock().unwrap_or_else(|e| e.into_inner());
-        let mon = guard.get_or_insert_with(os::download_track::Monitor::default);
-        link.send(Msg::Downloads(mon.poll(enabled, browsers)));
+    let mut guard = DOWNLOAD_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = guard.get_or_insert_with(|| {
+        let (tx, rx) = channel::<DownloadAsk>();
+        let link = link.clone();
+        thread("download-track", move || {
+            let mut mon = os::download_track::Monitor::default();
+            while let Ok(mut ask) = rx.recv() {
+                while let Ok(next) = rx.try_recv() {
+                    ask = next;
+                }
+                let Some((enabled, browsers)) = ask else { break };
+                link.send(Msg::Downloads(mon.poll(enabled, browsers)));
+            }
+        });
+        tx
     });
+    let _ = tx.send(Some((enabled, browsers)));
+}
+
+/// Signals the parked download-tracker worker to exit cleanly during shutdown.
+pub fn stop_download_track() {
+    if let Some(tx) = DOWNLOAD_WORKER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = tx.send(None);
+    }
 }
 
 /// Runs both Free up RAM and Clear Standby RAM on a worker thread.
@@ -899,6 +920,8 @@ struct GlassTarget {
 static GLASS_TARGET: Mutex<Option<GlassTarget>> = Mutex::new(None);
 static GLASS_AREAS: Mutex<Vec<(isize, GlassAreas)>> = Mutex::new(Vec::new());
 static GLASS_RUNNING: AtomicBool = AtomicBool::new(false);
+static GLASS_ALIVE: AtomicBool = AtomicBool::new(false);
+static GLASS_LOST: AtomicU64 = AtomicU64::new(0);
 static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
 static GLASS_FRESH: AtomicBool = AtomicBool::new(true);
 static GLASS_READY: AtomicBool = AtomicBool::new(false);
@@ -950,6 +973,54 @@ struct Eye {
     roomy: Option<Instant>,
 }
 
+/// Magnifiers nobody needs at the moment, and since when. Windows keeps up to 3 MB per closed magnifier,
+/// so they are pooled and reused, closing only after staying idle.
+#[derive(Default)]
+struct Pool {
+    spare: Vec<(Instant, os::wallpaper::MagCapture)>,
+    out: usize,
+}
+thread_local! {
+    static POOL: std::cell::RefCell<Pool> = std::cell::RefCell::default();
+}
+impl Pool {
+    const LINGER: Duration = Duration::from_secs(90);
+    const LOSS: u64 = 24 << 20;
+    const AWAY: Duration = Duration::from_secs(600);
+    fn take(exclude: &[isize]) -> Option<os::wallpaper::MagCapture> {
+        POOL.with_borrow_mut(|p| {
+            let m = p.spare.pop().map(|s| s.1).or_else(|| os::wallpaper::MagCapture::new(64, 64, exclude))?;
+            m.anew();
+            p.out += 1;
+            Some(m)
+        })
+    }
+    fn give(all: impl Iterator<Item = os::wallpaper::MagCapture>) {
+        POOL.with_borrow_mut(|p| {
+            for m in all {
+                p.spare.push((Instant::now(), m));
+                p.out = p.out.saturating_sub(1);
+            }
+        });
+    }
+    fn out() -> usize {
+        POOL.with_borrow(|p| p.out)
+    }
+    fn tidy(looking: bool) -> bool {
+        POOL.with_borrow_mut(|p| {
+            while let Some((since, m)) = p.spare.first() {
+                let (idle, cost) = (since.elapsed(), m.largest() as u64);
+                if idle < Self::LINGER || GLASS_LOST.load(SeqCst) + cost > Self::LOSS && (looking || idle < Self::AWAY) {
+                    break;
+                }
+                GLASS_LOST.fetch_add(cost, SeqCst);
+                p.spare.remove(0);
+            }
+            p.spare.is_empty()
+        })
+    }
+}
+
 #[derive(Default)]
 struct Magnifiers {
     all: Vec<os::wallpaper::MagCapture>,
@@ -959,37 +1030,55 @@ struct Magnifiers {
 }
 impl Magnifiers {
     const LINGER: Duration = Duration::from_secs(20);
+    const MOST: usize = 3;
     fn new(exclude: &[isize]) -> Self {
-        Self { all: os::wallpaper::MagCapture::new(64, 64, exclude).into_iter().collect(), ..Default::default() }
+        Self { all: Pool::take(exclude).into_iter().collect(), ..Default::default() }
     }
-    fn next(&mut self, fast: bool, exclude: &[isize]) -> Option<&mut os::wallpaper::MagCapture> {
+    fn next(&mut self, fast: bool, most: usize, exclude: &[isize]) -> Option<&mut os::wallpaper::MagCapture> {
         self.looks = self.looks.saturating_add(1);
         if fast {
             self.needed = Some(Instant::now());
-            if self.all.len() < 3 && self.looks > 6 {
-                self.all.extend(os::wallpaper::MagCapture::new(64, 64, exclude));
+            if self.all.len() < 3 && self.looks > 6 && Pool::out().saturating_sub(self.all.len()) + 3 <= most {
+                self.all.extend(Pool::take(exclude));
                 self.looks = 0;
             }
         } else if self.all.len() > 1 && self.needed.is_none_or(|t| t.elapsed() > Self::LINGER) {
-            self.all.truncate(1);
+            self.only_one();
         }
         self.turn = if self.all.len() == 3 { (self.turn + 1) % 3 } else { 0 };
         self.all.get_mut(self.turn)
+    }
+    fn only_one(&mut self) {
+        Pool::give(self.all.drain(1.min(self.all.len())..));
+    }
+}
+impl Drop for Magnifiers {
+    fn drop(&mut self) {
+        Pool::give(self.all.drain(..));
     }
 }
 
 pub fn set_glass_target(link: &Link, active: bool, live_apps: bool, screens: Vec<(isize, i32, i32, i32, i32)>, exclude: Vec<isize>) {
     let run = active && !screens.is_empty();
-    *GLASS_TARGET.lock().unwrap() = Some(GlassTarget { run, live_apps, screens, exclude });
-    if !run || GLASS_RUNNING.swap(true, SeqCst) {
+    let mut target = GLASS_TARGET.lock().unwrap();
+    *target = Some(GlassTarget { run, live_apps, screens, exclude });
+    if !run {
         return;
     }
+    let ran = GLASS_RUNNING.swap(true, SeqCst);
+    if GLASS_ALIVE.swap(true, SeqCst) {
+        drop(target);
+        if !ran {
+            glass_look();
+        }
+        return;
+    }
+    drop(target);
     let link = link.clone();
     thread("glass-loop", move || {
         *GLASS_THREAD.lock().unwrap() = Some(std::thread::current());
         glass_loop(&link);
         *GLASS_THREAD.lock().unwrap() = None;
-        GLASS_RUNNING.store(false, SeqCst);
     });
 }
 
@@ -997,7 +1086,7 @@ pub fn stop_glass() {
     *GLASS_TARGET.lock().unwrap() = None;
     glass_look();
     let since = Instant::now();
-    while GLASS_RUNNING.load(SeqCst) && since.elapsed() < Duration::from_secs(2) {
+    while GLASS_ALIVE.load(SeqCst) && since.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -1019,9 +1108,27 @@ fn glass_loop(link: &Link) {
     let mut used: Option<Instant> = None;
     loop {
         os::wallpaper::MagCapture::listen();
-        let t = GLASS_TARGET.lock().unwrap().clone().unwrap_or_default();
+        let none_left = Pool::tidy(GLASS_RUNNING.load(SeqCst));
+        let t = {
+            let target = GLASS_TARGET.lock().unwrap();
+            let run = target.as_ref().is_some_and(|t| t.run);
+            if !run {
+                GLASS_RUNNING.store(false, SeqCst);
+                if target.is_none() || none_left && eyes.is_empty() {
+                    GLASS_ALIVE.store(false, SeqCst);
+                    break;
+                }
+            }
+            target.clone().unwrap_or_default()
+        };
         if !t.run {
-            break;
+            eyes.clear();
+            GLASS_READY.store(false, SeqCst);
+            if std::mem::take(&mut exact) {
+                unsafe { timeEndPeriod(1) };
+            }
+            std::thread::park_timeout(Duration::from_secs(5));
+            continue;
         }
         if GLASS_PENDING.load(SeqCst) && GLASS_FRESH.load(SeqCst) {
             std::thread::park_timeout(Duration::from_millis(4));
@@ -1047,7 +1154,7 @@ fn glass_loop(link: &Link) {
         }
         let mut next = start + Duration::from_millis(250);
         let mut out = vec![];
-        for (id, x, y, w, h) in t.screens {
+        for &(id, x, y, w, h) in &t.screens {
             if !t.live_apps {
                 let eye = eyes.entry((id, 0)).or_insert_with(|| Eye {
                     area: (0, 0, w, h),
@@ -1102,7 +1209,7 @@ fn glass_loop(link: &Link) {
                             used = Some(start);
                         }
                         (e.last, e.spare, e.due) = (vec![], vec![], start);
-                        e.caps.all.truncate(1);
+                        e.caps.only_one();
                     }
                     if slot == 1 {
                         let soon = used.max(*GLASS_SOON.lock().unwrap()).is_some_and(|t| start.saturating_duration_since(t) < PANEL_LINGER);
@@ -1137,7 +1244,7 @@ fn glass_loop(link: &Link) {
                         eye.caps = Magnifiers::new(&t.exclude);
                     }
                     let (mut news, mut again) = (None, false);
-                    if let Some(c) = eye.caps.next(slot == 0 && eye.rush.fast(began.elapsed()), &t.exclude) {
+                    if let Some(c) = eye.caps.next(slot == 0 && eye.rush.fast(began.elapsed()), Magnifiers::MOST + t.screens.len().saturating_sub(1), &t.exclude) {
                         c.resize(aw, ah);
                         c.set_excluded(&t.exclude);
                         if c.capture_into(x + ax, y + ay, &mut eye.spare) {

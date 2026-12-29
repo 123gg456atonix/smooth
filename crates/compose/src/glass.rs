@@ -401,12 +401,17 @@ impl Glass {
             let lens_active = s.liquid.is_some() && s.raw_wall.is_some();
             let show = live && !lens_active && menu_blur > 0.25;
             if show {
-                let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
-                brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
-                f.SetBrush(&brush)?;
+                // Sample behind Smooth's own window so menus over Start do not blur Start's dark backdrop (issue #12).
+                if let Ok(behind) = c.CreateHostBackdropBrush() {
+                    let src = CompositionEffectSourceParameter::Create(h!("below"))?;
+                    let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
+                    brush.SetSourceParameter(h!("below"), &behind)?;
+                    f.SetBrush(&brush)?;
+                } else {
+                    f.SetIsVisible(false)?;
+                }
             }
-            f.SetIsVisible(show)?;
+            f.SetIsVisible(show && f.Brush().is_ok())?;
         }
         let ov = self.rim.Size()?;
         if let Some(liq) = s.liquid {

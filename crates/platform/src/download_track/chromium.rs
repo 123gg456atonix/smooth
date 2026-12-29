@@ -32,6 +32,9 @@ pub(super) struct Index {
     pub files: Vec<Entry>,
     modified: Option<SystemTime>,
     retry: Option<Instant>,
+    /// Cache `(len, modified)` per `shared_proto_db/*.log` so unchanged logs are not re-parsed every 2s.
+    log_stamps: HashMap<PathBuf, (u64, SystemTime)>,
+    log_entries: HashMap<PathBuf, HashMap<Vec<u8>, Entry>>,
 }
 
 impl Index {
@@ -78,7 +81,7 @@ impl Index {
                     continue;
                 }
                 let db = profile.path().join("shared_proto_db");
-                let mut logs: Vec<_> = fs::read_dir(db)
+                let mut logs: Vec<_> = fs::read_dir(&db)
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -87,13 +90,40 @@ impl Index {
                     .collect();
                 logs.sort();
                 let mut entries = HashMap::new();
-                for log in logs {
+                let mut changed = false;
+                for log in &logs {
+                    let meta = fs::metadata(log).and_then(|m| Ok((m.len(), m.modified()?))).ok();
+                    if meta.is_some() && self.log_stamps.get(log) == meta.as_ref() {
+                        continue;
+                    }
+                    changed = true;
+                    let mut per_log = HashMap::new();
                     if let Ok(file) = File::open(log) {
                         batches(file, |data| {
-                            batch(data, source, &partials, &mut entries);
+                            batch(data, source, &partials, &mut per_log);
                         });
                     }
+                    if let Some(st) = meta {
+                        self.log_stamps.insert(log.clone(), st);
+                    } else {
+                        self.log_stamps.remove(log);
+                    }
+                    self.log_entries.insert(log.clone(), per_log);
                 }
+                if !changed && self.files.iter().any(|f| f.source == source) {
+                    continue;
+                }
+                for log in &logs {
+                    if let Some(per_log) = self.log_entries.get(log) {
+                        for (k, v) in per_log {
+                            if partials.contains(&v.current) {
+                                entries.insert(k.clone(), Entry { source: v.source, current: v.current.clone(), target: v.target.clone(), total: v.total });
+                            }
+                        }
+                    }
+                }
+                self.log_stamps.retain(|p, _| !p.starts_with(&db) || logs.contains(p));
+                self.log_entries.retain(|p, _| !p.starts_with(&db) || logs.contains(p));
                 for entry in entries.into_values() {
                     self.files.retain(|f| f.current != entry.current);
                     self.files.push(entry);

@@ -24,6 +24,8 @@ pub struct Watch {
     lib: Option<PathBuf>,
     name: String,
     picture: Option<Arc<Pixels>>,
+    /// Avoid re-scanning `librarycache` on every poll when a game has no banner.
+    picture_for: u32,
     depots: HashMap<(u32, u64), Arrivals>,
     last_disk: Option<(Instant, u64)>,
 }
@@ -64,7 +66,20 @@ impl Watch {
     pub fn new() -> Option<Watch> {
         let root = steam_libs().into_iter().next()?;
         let file = root.join("logs").join("content_log.txt");
-        Some(Watch { file, at: 0, log: Log::default(), meter: Meter::default(), begun: Instant::now(), of: 0, lib: None, name: String::new(), picture: None, depots: HashMap::new(), last_disk: None })
+        Some(Watch {
+            file,
+            at: 0,
+            log: Log::default(),
+            meter: Meter::default(),
+            begun: Instant::now(),
+            of: 0,
+            lib: None,
+            name: String::new(),
+            picture: None,
+            picture_for: 0,
+            depots: HashMap::new(),
+            last_disk: None,
+        })
     }
     /// The wide picture of the game that is downloading, as Steam keeps it for its library.
     pub fn picture(&self) -> Option<Arc<Pixels>> {
@@ -109,6 +124,7 @@ impl Watch {
             let (text, lib) = found?;
             self.of = self.log.start;
             self.picture = None;
+            self.picture_for = 0;
             self.name = smooth_core::feeds::vdf(&text, "name").first().map_or(String::new(), |n| n.to_string());
             self.lib = Some(lib);
         }
@@ -124,7 +140,8 @@ impl Watch {
                 heard = heard.max(t);
             }
         }
-        if self.picture.is_none() {
+        if self.picture_for != self.log.app {
+            self.picture_for = self.log.app;
             self.picture = banner(&root.join(format!("appcache/librarycache/{}", self.log.app))).and_then(|f| crate::image::load(&f.to_string_lossy(), 460).ok()).map(Arc::new);
         }
         if !self.log.paused && SystemTime::now().duration_since(heard).is_ok_and(|t| t > SILENT) {

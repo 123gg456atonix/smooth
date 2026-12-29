@@ -98,7 +98,7 @@ cbuffer GlassParams : register(b0) {
     float  intensity;
     float  splay;
     float  dark;
-    float  bevelOnly;
+    float  _pad0;
     float  hasFrost;
     float  border;
 };
@@ -144,16 +144,12 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float2 screenUV = (rectPos + uv * rectSize) / max(overlaySize, 1.0);
     float2 invOv = 1.0 / max(overlaySize, 1.0);
-    // Never drop the interior to transparent in Live mode when Frost is 0, or Windows'
-    // HostBackdropBrush acrylic blur shows straight through and blurs at 0 frost.
-    float useBevelOnly = 0.0;
     // Gradual linear ramp from crystal-clear sharp image into the blurred buffer so moving
     // Frost off 0 never snaps suddenly from sharp to fully frosted.
     float frostMix = (hasFrost > 0.5) ? saturate(frostT * 3.0) : 0.0;
 
     // Fast path for flat interior pixels well inside the bevel.
     if (d < -depthPx - 3.5) {
-        if (useBevelOnly > 0.5) return float4(0.0, 0.0, 0.0, 0.0);
         float2 clampedUV = clamp(screenUV, 0.0, 1.0);
         float3 col = srcTex.SampleLevel(linSamp, clampedUV, 0).rgb;
         if (frostMix > 0.0 && frostMix < 1.0) {
@@ -220,9 +216,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float rimA = saturate(borderBand * (baseRim + (0.85 * spec + 0.65 * opp) * border) + fresnel * 0.10 * border);
 
     float edgeAA = saturate(0.5 - d);
-    float lensA = (useBevelOnly > 0.5)
-        ? saturate(pow(max(1.0 - u, 0.0), 0.88) * (0.90 + 0.10 * splay))
-        : 1.0;
+    float lensA = 1.0;
 
     float outA = (rimA + lensA * (1.0 - rimA)) * edgeAA;
     float3 preRGB = (float3(1.0, 1.0, 1.0) * rimA + col * lensA * (1.0 - rimA)) * edgeAA;
@@ -253,10 +247,19 @@ struct GlassCb {
     intensity: f32,
     splay: f32,
     dark: f32,
-    bevel_only: f32,
+    _pad0: f32,
     has_frost: f32,
     border: f32,
 }
+
+/// A staging texture that the graphics card can read from without per-frame driver copies.
+struct Ramp {
+    tex: ID3D11Texture2D,
+    w: u32,
+    h: u32,
+}
+/// Enough slots for the changed regions of a frame while the GPU still reads the previous one.
+const RAMPS: usize = 6;
 
 struct ScreenTex {
     w: u32,
@@ -281,6 +284,8 @@ pub struct LiquidGpu {
     blur_cb: ID3D11Buffer,
     glass_cb: ID3D11Buffer,
     screens: HashMap<usize, ScreenTex>,
+    /// Reusable staging uploads, least-recently-used first.
+    ramps: Vec<Ramp>,
 }
 
 fn compile(src: &str, target: &str) -> Result<Vec<u8>> {
@@ -400,6 +405,7 @@ impl LiquidGpu {
                 blur_cb,
                 glass_cb,
                 screens: HashMap::new(),
+                ramps: vec![],
             })
         }
     }
@@ -425,7 +431,19 @@ impl LiquidGpu {
         if let Some(gpu) = Self::shared() {
             let mut g = gpu.borrow_mut();
             g.screens.clear();
+        }
+        Self::rest();
+    }
+
+    /// Releases transient staging buffers when nothing is animating while keeping cached screen textures.
+    pub fn rest() {
+        if let Some(gpu) = INSTANCE.with(|c| c.borrow().clone().flatten()) {
+            let mut g = gpu.borrow_mut();
+            g.ramps.clear();
             unsafe {
+                // Freed staging allocations are only reclaimed once the GPU context flushes them.
+                g.ctx.ClearState();
+                g.ctx.Flush();
                 if let Ok(dxgi) = g.device.cast::<IDXGIDevice3>() {
                     dxgi.Trim();
                 }
@@ -445,7 +463,10 @@ impl LiquidGpu {
         let to = D3D11_BOX { left: x as u32, top: y as u32, front: 0, right: (x + w) as u32, bottom: (y + h) as u32, back: 1 };
         let g = &mut *g;
         let Some(entry) = g.screens.get_mut(&key) else { return false };
-        unsafe { g.ctx.UpdateSubresource(&entry.sharp_tex, 0, Some(&to), bgra.as_ptr() as _, w as u32 * 4, 0) };
+        // Direct UpdateSubresource on DEFAULT textures makes drivers keep internal staging copies (>100 MB over time).
+        if ramp(&g.device, &g.ctx, &mut g.ramps, &entry.sharp_tex, &to, bgra).is_none() {
+            unsafe { g.ctx.UpdateSubresource(&entry.sharp_tex, 0, Some(&to), bgra.as_ptr() as _, w as u32 * 4, 0) };
+        }
         entry.last_frost_q = -1;
         true
     }
@@ -565,6 +586,50 @@ impl LiquidGpu {
     }
 }
 
+/// Upload a sub-rectangle to the GPU through a small ring of reusable staging textures.
+fn ramp(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, all: &mut Vec<Ramp>, to: &ID3D11Texture2D, at: &D3D11_BOX, bgra: &[u8]) -> Option<()> {
+    let (w, h) = (at.right - at.left, at.bottom - at.top);
+    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+    let free = |r: &Ramp, m: &mut D3D11_MAPPED_SUBRESOURCE| unsafe { ctx.Map(&r.tex, 0, D3D11_MAP_WRITE, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(m)).is_ok() };
+    let found = all.iter().position(|r| (r.w, r.h) == (w, h) && free(r, &mut m));
+    let r = match found {
+        Some(i) => all.remove(i),
+        None => {
+            if all.len() >= RAMPS {
+                all.remove(0);
+            }
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                ..Default::default()
+            };
+            let mut tex = None;
+            unsafe { dev.CreateTexture2D(&desc, None, Some(&mut tex)).ok()? };
+            let r = Ramp { tex: tex?, w, h };
+            if !free(&r, &mut m) {
+                return None;
+            }
+            r
+        }
+    };
+    let line = w as usize * 4;
+    for (y, l) in bgra.chunks_exact(line).take(h as usize).enumerate() {
+        unsafe { std::ptr::copy_nonoverlapping(l.as_ptr(), (m.pData as *mut u8).add(y * m.RowPitch as usize), line) };
+    }
+    unsafe {
+        ctx.Unmap(&r.tex, 0);
+        ctx.CopySubresourceRegion(to, 0, at.left, at.top, 0, &r.tex, 0, None);
+    }
+    all.push(r);
+    Some(())
+}
+
 pub struct GpuLens {
     gpu: Rc<RefCell<LiquidGpu>>,
     pub visual: SpriteVisual,
@@ -609,7 +674,7 @@ impl GpuLens {
     /// `goal` is the size the glass will have when it stands still. The picture gets that size at once and is
     /// scaled until then: a new size for every step of the way makes it flicker.
     #[allow(clippy::too_many_arguments)]
-    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, goal: (f32, f32), still: bool, liq: &Liquid, scale: f32, dark: bool, bevel_only: bool) -> Result<()> {
+    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, goal: (f32, f32), still: bool, liq: &Liquid, scale: f32, dark: bool, _bevel_only: bool) -> Result<()> {
         let pixels = |w: f32, h: f32| ((w.round() as u32).clamp(4, 3840), (h.round() as u32).clamp(4, 2160));
         let (now, goal) = (pixels(shape.rect.w, shape.rect.h), pixels(goal.0, goal.1));
         // Only when it stands still. A new size while it still creeps the last pixel can be seen.
@@ -655,7 +720,7 @@ impl GpuLens {
                 intensity: (liq.light_intensity / 100.0).clamp(0.0, 1.0),
                 splay: (liq.splay / 100.0).clamp(0.0, 1.0),
                 dark: if dark { 1.0 } else { 0.0 },
-                bevel_only: if bevel_only { 1.0 } else { 0.0 },
+                _pad0: 0.0,
                 has_frost: if has_frost { 1.0 } else { 0.0 },
                 border: (liq.border / 100.0).clamp(0.0, 1.0),
             };
@@ -676,8 +741,64 @@ impl GpuLens {
             let empty_srv: [Option<ID3D11ShaderResourceView>; 2] = [None, None];
             g.ctx.PSSetShaderResources(0, Some(&empty_srv));
             g.ctx.OMSetRenderTargets(None, None);
-            let _ = self.swap.Present(0, DXGI_PRESENT(0));
+            let hr = self.swap.Present(0, DXGI_PRESENT(0));
+            drop(g);
+            if matches!(hr, DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET) {
+                LiquidGpu::close();
+                return Err(Error::from_hresult(hr));
+            }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_arrive_where_they_belong() {
+        if LiquidGpu::shared().is_none() {
+            return;
+        }
+        let (w, h) = (64u32, 48u32);
+        let wall = Bitmap::new(w, h, vec![7; (w * h * 4) as usize]);
+        let mut want = wall.bgra.clone();
+        for i in 0..40u8 {
+            let (x, y, pw, ph) = if i % 3 == 0 { (3, 5, 21, 9) } else { (10 + i as i32 % 5, 8, 30, 30) };
+            let part: Vec<u8> = (0..pw * ph * 4).map(|n| (n as u8).wrapping_mul(3).wrapping_add(i)).collect();
+            assert!(LiquidGpu::patch(&wall, (x, y, pw, ph), &part));
+            for (r, line) in part.chunks_exact(pw as usize * 4).enumerate() {
+                let to = ((y as usize + r) * w as usize + x as usize) * 4;
+                want[to..to + line.len()].copy_from_slice(line);
+            }
+            if i == 20 {
+                LiquidGpu::rest();
+            }
+        }
+        let gpu = LiquidGpu::shared().unwrap();
+        let g = gpu.borrow();
+        assert!(g.ramps.len() <= RAMPS);
+        let from = &g.screens[&(Rc::as_ptr(&wall) as usize)].sharp_tex;
+        let mut got = vec![];
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            from.GetDesc(&mut desc);
+            (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+            let mut read = None;
+            g.device.CreateTexture2D(&desc, None, Some(&mut read)).unwrap();
+            let read = read.unwrap();
+            g.ctx.CopyResource(&read, from);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            g.ctx.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            for y in 0..h as usize {
+                got.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4));
+            }
+            g.ctx.Unmap(&read, 0);
+        }
+        drop(g);
+        drop(gpu);
+        LiquidGpu::close();
+        assert_eq!(got, want);
     }
 }
