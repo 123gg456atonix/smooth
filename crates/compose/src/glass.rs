@@ -608,7 +608,8 @@ impl Glass {
         self.visible.set(true);
         self.fade_until.set(None);
         self.root.SetIsVisible(true)?;
-        let _ = self.bake_liquid(self.shape(Instant::now()), true);
+        // Avoid a redundant second D3D11 bake + Present() if this exact shape is already baked.
+        let _ = self.bake_liquid(self.shape(Instant::now()), false);
         fade(&self.root, None, 1.0, Duration::ZERO, Duration::ZERO)?;
         scale(&self.root, None, 1.0, None, Duration::ZERO)
     }
@@ -692,7 +693,7 @@ impl Glass {
         self.visible.set(true);
         self.fade_until.set(None);
         self.root.SetIsVisible(true)?;
-        let _ = self.bake_liquid(self.shape(Instant::now()), true);
+        let _ = self.bake_liquid(self.shape(Instant::now()), false);
         fade(&self.root, from, 1.0, time, Duration::ZERO)
     }
     pub fn fade_out(&self, time: Duration) -> Result<()> {

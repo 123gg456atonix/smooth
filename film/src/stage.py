@@ -209,7 +209,7 @@ GLASS = (
     """#version 430
 in vec2 p; out vec4 o;
 uniform vec4 B[9]; uniform float Q[9]; uniform int N; uniform float K; uniform sampler2D sharp, soft; uniform vec2 res;
-uniform vec4 top, bottom, rim; uniform float lens, alpha, shade, bez; uniform vec3 lamp; uniform vec3 lampc; uniform vec4 fill; uniform float sweep;
+uniform vec4 top, bottom, rim; uniform float lens, alpha, shade, bez; uniform vec3 lamp; uniform vec3 lampc; uniform vec4 fill; uniform float sweep; uniform float clear_glass;
 """
     + SDF
     + """
@@ -225,8 +225,8 @@ void main(){
   float h=max(-d,0.), t=clamp(h/bez,0.,1.), ed=pow(1.-t,2.4);
   vec2 uv=gl_FragCoord.xy/res, off=ns*ed*lens*px/res;
   vec3 a=texture(soft,uv+off*.6).rgb;
-  vec3 b=vec3(texture(sharp,uv+off*.86,1.5).r,texture(sharp,uv+off,1.5).g,texture(sharp,uv+off*1.14,1.5).b);
-  vec3 c=mix(a,b,pow(1.-t,1.3)*.85);
+  vec3 b=vec3(texture(sharp,uv+off*.86,clear_glass>0.5?0.0:1.5).r,texture(sharp,uv+off,clear_glass>0.5?0.0:1.5).g,texture(sharp,uv+off*1.14,clear_glass>0.5?0.0:1.5).b);
+  vec3 c=mix(a,b,clear_glass>0.5?1.0:pow(1.-t,1.3)*.85);
   float lum=dot(a,vec3(.3,.59,.11)); 
   // like the program's own glass: the colours behind come through a little stronger than they are
   c=mix(vec3(dot(c,vec3(.3,.59,.11))),c,1.35);
@@ -240,6 +240,112 @@ void main(){
   c+=rim.rgb*line*hi; c+=lampc*near*(line*1.5+.16+ed*.35);
   float sw=exp(-pow((p.x+.45*p.y-sweep)/26.,2.)); c+=rim.rgb*sw*(line*.9+.075+ed*.12);
   o=vec4(c*cov*alpha, 0.); float al=cov*alpha; o.a=al+sh*alpha*(1.-al);
+}"""
+)
+LIQUID = (
+    """#version 430
+in vec2 p; out vec4 o;
+uniform vec4 B; uniform float Q; uniform sampler2D sharp, soft; uniform vec2 res;
+uniform float depthPx, refrAmp, dispAmp, dispBase, frostT, hasFrost, intensity, splay, dark, border, alpha, shade, shRad, shOp;
+uniform vec2 lightDir; uniform vec4 tintTop, tintBot; uniform float sweep;
+float meniscusDeflect(float u, float ior){
+  float sinA = clamp((1.0 - u) * 0.78, 0.0, 0.78);
+  float cosA = sqrt(max(1.0 - sinA * sinA, 0.08));
+  float sinB = sinA / ior;
+  float cosB = sqrt(max(1.0 - sinB * sinB, 0.01));
+  float raw = min((sinA / cosA) - (sinB / cosB), 1.5);
+  float sm = pow(max(1.0 - u, 0.0), 1.55);
+  return raw * sm;
+}
+vec3 aberrateSample(vec2 uv, vec2 off){
+  float fwd[3] = float[3](1.0, 2.0/3.0, 1.0/3.0);
+  float bwd[4] = float[4](0.0, 1.0/3.0, 2.0/3.0, 1.0);
+  vec3 s = vec3(0.0);
+  for(int i=0;i<3;i++){ float t=fwd[i]; vec3 c=textureLod(sharp,clamp(uv+t*off,0.0,1.0),0.0).rgb; s.r+=c.r*t; s.g+=c.g*(1.0-t); }
+  for(int j=0;j<4;j++){ float t=bwd[j]; vec3 c=textureLod(sharp,clamp(uv-t*off,0.0,1.0),0.0).rgb; s.g+=c.g*(1.0-t); s.b+=c.b*t; }
+  return vec3(s.r*0.5, s.g*(1.0/3.0), s.b*0.5);
+}
+float boxd(vec2 pt){ vec2 h=B.zw*0.5; float r=min(Q,min(h.x,h.y)); vec2 k=abs(pt)-h+r; return length(max(k,0.0))+min(max(k.x,k.y),0.0)-r; }
+void main(){
+  vec2 halfS = B.zw * 0.5;
+  vec2 lp = p - (B.xy + halfS);
+  float corner = min(Q, min(halfS.x, halfS.y));
+  vec2 ap = abs(lp);
+  vec2 q = ap - halfS + corner;
+  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+  float w = max(fwidth(d), 1e-4);
+  float edgeAA = clamp(0.5 - d / w, 0.0, 1.0);
+  float sdSh = boxd(lp - vec2(0.0, shRad * 0.45));
+  float sh = shade * shOp * exp(-max(sdSh, 0.0) / max(shRad * 1.4, 1.0)) * (1.0 - edgeAA);
+  if(edgeAA <= 0.0 && sh < 0.002) discard;
+  vec2 screenUV = gl_FragCoord.xy / res;
+  vec2 invOv = vec2(1.0) / max(res, vec2(1.0));
+  float px = 1.0 / max(length(dFdx(p)), 1e-6);
+  float frostMix = (hasFrost > 0.5) ? clamp(frostT * 3.0, 0.0, 1.0) : 0.0;
+  vec3 col;
+  float bevelMask = 0.0;
+  vec2 g = vec2(0.0, -1.0);
+  if(d < -depthPx - 3.5){
+    vec2 cl = clamp(screenUV, 0.0, 1.0);
+    col = textureLod(sharp, cl, 0.0).rgb;
+    if(frostMix > 0.0){ col = mix(col, texture(soft, cl).rgb, frostMix); }
+  } else {
+    vec2 sp = vec2(lp.x >= 0.0 ? 1.0 : -1.0, lp.y >= 0.0 ? 1.0 : -1.0);
+    if(q.x > 0.0 || q.y > 0.0){
+      vec2 m = max(q, 0.0);
+      g = (m / max(length(m), 1e-5)) * sp;
+    } else {
+      float blendW = max(depthPx, corner) * 0.70;
+      float t = clamp((q.x - q.y) / blendW * 0.5 + 0.5, 0.0, 1.0);
+      float sm = t * t * (3.0 - 2.0 * t);
+      vec2 n = vec2(sm * sp.x, (1.0 - sm) * sp.y);
+      g = n / max(length(n), 1e-5);
+    }
+    float u = clamp(-d / max(depthPx, 1.0), 0.0, 1.0);
+    bevelMask = pow(max(1.0 - u, 0.0), 1.10);
+    float deflect = meniscusDeflect(u, 1.52);
+    float shift = deflect * refrAmp * px;
+    vec2 guv = vec2(g.x, -g.y);
+    vec2 baseUV = clamp(screenUV - guv * shift * invOv, 0.0, 1.0);
+    if(dispAmp > 0.01 && dispBase > 0.05){
+      float disp = deflect * dispBase * px * dispAmp;
+      col = aberrateSample(baseUV, guv * disp * invOv);
+    } else {
+      col = textureLod(sharp, baseUV, 0.0).rgb;
+    }
+    if(frostMix > 0.0){ col = mix(col, texture(soft, baseUV).rgb, frostMix); }
+    if(frostMix < 1.0){
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float sat = 1.0 + (dark > 0.5 ? 0.28 : 0.22) * bevelMask * (1.0 - frostMix);
+      col = clamp(mix(vec3(luma), col, sat), 0.0, 1.0);
+    }
+  }
+  float ndotl = -(g.x * lightDir.x + g.y * lightDir.y);
+  float bp = bevelMask * bevelMask;
+  float bevelHi = pow(max(ndotl, 0.0), 2.0) * bp * intensity * (0.18 + 0.22 * splay);
+  float bevelOpp = pow(max(-ndotl, 0.0), 2.4) * bp * intensity * 0.12;
+  col = clamp(col + bevelHi + bevelOpp, 0.0, 1.0);
+  // Neutral tint layer matching compose/src/glass.rs
+  float yy = clamp((p.y - B.y) / max(B.w, 1.0), 0.0, 1.0);
+  vec4 tn = mix(tintTop, tintBot, yy);
+  col = mix(col, tn.rgb, tn.a);
+  float shadeBand = clamp(1.0 - abs(d + 2.2) / 1.8, 0.0, 1.0);
+  float shadeA = shadeBand * border * (dark > 0.5 ? 0.16 : 0.10) * (0.5 + 0.5 * abs(ndotl));
+  col *= (1.0 - shadeA);
+  float borderBand = clamp(1.0 - abs(d + 0.75) / 1.05, 0.0, 1.0);
+  float fresnel = pow(clamp(1.0 - max(-d, 0.0) / 3.2, 0.0, 1.0), 2.0);
+  float spec = pow(max(ndotl, 0.0), 1.8) * intensity;
+  float opp = pow(max(-ndotl, 0.0), 2.2) * intensity * 0.55;
+  float baseRim = (dark > 0.5 ? 0.18 : 0.26) * border;
+  float rimA = clamp(borderBand * (baseRim + (0.85 * spec + 0.65 * opp) * border) + fresnel * 0.10 * border, 0.0, 1.0);
+  col = mix(col, vec3(1.0), rimA);
+  if(sweep > -9e4){
+    float sw = exp(-pow((p.x + 0.45 * p.y - sweep) / 28.0, 2.0));
+    float line = smoothstep(1.8 + w, 0.35, max(-d, 0.0)) * smoothstep(-0.4, 0.5, max(-d, 0.0));
+    col += vec3(1.0) * sw * (line * 0.45 + 0.04 + bevelMask * 0.07);
+  }
+  float al = edgeAA * alpha;
+  o = vec4(col * al, al + sh * alpha * (1.0 - al));
 }"""
 )
 WALL = (
@@ -325,7 +431,7 @@ class Stage(GL):
             p = c.program(vertex_shader=vs, fragment_shader=fs)
             return p, (c.simple_vertex_array(p, q if vs is QVS else s.tri, 'in_pos'))
 
-        s.P = {k: prog(v) for k, v in dict(pic=PIC, glass=GLASS, wall=WALL, light=LIGHT, line=LINE).items()}
+        s.P = {k: prog(v) for k, v in dict(pic=PIC, glass=GLASS, liquid=LIQUID, wall=WALL, light=LIGHT, line=LINE).items()}
         s.F = {
             k: prog(v, VS)
             for k, v in dict(
@@ -439,6 +545,7 @@ class Stage(GL):
         fill=(0, 0, 0, 0),
         sweep=-1e5,
         clear=0.0,
+        clear_glass=0.0,
     ):
         n = len(boxes)
         x0 = min(b[0] for b in boxes) - 70
@@ -470,6 +577,55 @@ class Stage(GL):
             lampc=lampc,
             fill=fill,
             sweep=sweep,
+            clear_glass=clear_glass,
+        )
+
+    def liquid(s, mvp, box, radius, cfg, dark=True, alpha=1.0, shade=1.0, sweep=-1e5):
+        """Exact GLSL port of crates/compose/src/liquid_gpu.rs driven straight by config.toml."""
+        x, y, w, h = box
+        min_half = max(min(w * 0.5, h * 0.5), 1.0)
+        corner = max(min(radius, min_half), 1.0)
+        depth_px = max(min(float(cfg['depth']), min_half), 3.0)
+        refr_amp = (float(cfg['refraction']) / 100.0) * depth_px * 1.45
+        disp_amp = (float(cfg['dispersion']) / 100.0) * 0.65
+        disp_base = max(refr_amp, depth_px * 0.16 * disp_amp) if disp_amp > 0.01 else refr_amp
+        rad = math.radians(float(cfg['light_angle']))
+        frost = float(cfg['frost'])
+        tint_cfg = float(cfg['tint'])
+        a = clamp(tint_cfg * 0.45, 0.0, 0.35)
+        trgb = (0.04, 0.05, 0.07) if dark else (1.0, 1.0, 1.0)
+        sh_rad = float(cfg['shadow_radius']) if cfg['shadow'] else 0.0
+        sh_op = (float(cfg['shadow_opacity']) * (2.6 if dark else 1.4)) if cfg['shadow'] else 0.0
+        pad = max(sh_rad * 2.5, 24.0)
+        s.sharp.t.use(0)
+        s.b[0].t.use(1)
+        s.go(
+            'liquid',
+            mvp,
+            (x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad + sh_rad),
+            B=(x, y, w, h),
+            Q=float(corner),
+            sharp=0,
+            soft=1,
+            res=(s.w, s.h),
+            depthPx=float(depth_px),
+            refrAmp=float(refr_amp),
+            dispAmp=float(disp_amp),
+            dispBase=float(disp_base),
+            frostT=clamp(frost / 24.0, 0.0, 1.0),
+            hasFrost=1.0 if frost > 0.05 else 0.0,
+            lightDir=(math.cos(rad), math.sin(rad)),
+            intensity=clamp(float(cfg['light_intensity']) / 100.0, 0.0, 1.0),
+            splay=clamp(float(cfg['splay']) / 100.0, 0.0, 1.0),
+            dark=1.0 if dark else 0.0,
+            border=clamp(float(cfg['border']) / 100.0, 0.0, 1.0),
+            alpha=float(alpha),
+            shade=float(shade),
+            shRad=sh_rad,
+            shOp=sh_op,
+            tintTop=(*trgb, a),
+            tintBot=(*trgb, a * 0.8),
+            sweep=float(sweep),
         )
 
     def pic(s, mvp, tex, R, alpha=1.0, src=(0, 0, 1, 1), clip=(0, 0, 0, 0), clipr=0.0, sat=1.0, tint=(0, 0, 0, 0), bias=-0.35, glow=0.0):

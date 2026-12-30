@@ -58,7 +58,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
         2 => {
             head(ui, &mut a, tr("Material"), tr("Choose between lightweight blur and hardware-accelerated Liquid Glass."));
             let mat = st.cfg.look.material;
-            let choices = [(Material::Blur, tr("Blur"), tr("Lightweight frosted glass (default)")), (Material::Glass, tr("Liquid Glass"), tr("Real-time refraction & dispersion (D3D11)"))];
+            let choices = [(Material::Blur, tr("Blur"), tr("Lightweight frosted glass")), (Material::Glass, tr("Liquid Glass"), tr("Real-time refraction & dispersion (D3D11, default)"))];
             for (m, title, desc) in choices {
                 let r = a.cut_top(68.0).inset(0.0, 5.0);
                 let on = mat == m;

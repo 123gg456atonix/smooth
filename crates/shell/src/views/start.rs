@@ -12,6 +12,12 @@ const PAD: f32 = 18.0;
 const TILE: f32 = 92.0;
 const COLUMN: f32 = 604.0 / 6.0;
 pub const ICON_SIZE: f32 = 40.0;
+pub fn icon_size(st: &State) -> f32 {
+    st.cfg.search.icon_size.clamp(smooth_core::config::SearchCfg::ICON_SIZE_MIN, smooth_core::config::SearchCfg::ICON_SIZE_MAX)
+}
+pub fn tile_height(st: &State) -> f32 {
+    (TILE + (icon_size(st) - ICON_SIZE)).max(80.0)
+}
 pub const FOLDER_RADIUS: f32 = 11.5;
 const HEADER: f32 = 30.0;
 const FOLDER_COLS: usize = 4;
@@ -65,7 +71,7 @@ fn row_height(r: &Row) -> f32 {
 pub fn letters(st: &State) -> Vec<(char, f32)> {
     let mut y = pins_height(st, usize::MAX) + files_height(st) + HEADING;
     match st.cfg.search.apps_as {
-        AppsAs::Grid => applist::letters(listed(st).iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect(),
+        AppsAs::Grid => applist::letters(listed(st).iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * tile_height(st))).collect(),
         AppsAs::List => {
             let mut out = vec![];
             for r in rows(st) {
@@ -88,7 +94,7 @@ fn pins_height(st: &State, most: usize) -> f32 {
         return 0.0;
     }
     let count = st.cfg.bar.start_pins.as_ref().map_or_else(|| st.pins().len(), |p| p.0.len());
-    HEADER + count.div_ceil(cols(st, false)).clamp(1, most) as f32 * TILE
+    HEADER + count.div_ceil(cols(st, false)).clamp(1, most) as f32 * tile_height(st)
 }
 fn files_height(st: &State) -> f32 {
     match recent(st) {
@@ -99,7 +105,7 @@ fn files_height(st: &State) -> f32 {
 fn list_height(st: &State) -> f32 {
     let apps = match st.cfg.search.apps_as {
         _ if listed(st).is_empty() => 0.0,
-        AppsAs::Grid => HEADING + listed(st).len().div_ceil(cols(st, false)) as f32 * TILE,
+        AppsAs::Grid => HEADING + listed(st).len().div_ceil(cols(st, false)) as f32 * tile_height(st),
         AppsAs::List => HEADING + rows(st).iter().map(row_height).sum::<f32>(),
     };
     pins_height(st, usize::MAX) + files_height(st) + apps
@@ -107,7 +113,7 @@ fn list_height(st: &State) -> f32 {
 /// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
 fn shown_height(st: &State) -> f32 {
     let (_, pins, apps) = shape(st);
-    pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+    pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * tile_height(st) }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -246,7 +252,7 @@ pub fn drag_icon(ui: &Ui, tile: &Tile) {
 pub fn folder_size(st: &State, ctx: Ctx) -> (f32, f32) {
     let count = st.start_folder().map_or(0, |f| f.apps.len());
     let rows = count.div_ceil(FOLDER_COLS).clamp(1, 3);
-    let height = 80.0 + TILE * rows as f32;
+    let height = 80.0 + tile_height(st) * rows as f32;
     (436.0, height.min(size(st, ctx).1 - 32.0))
 }
 
@@ -264,7 +270,7 @@ pub fn folder(ui: &mut Ui) {
         ui.center(&f.name, title.inset(8.0, 0.0), 16.0, 600, ui.c.text);
     }
     a.cut_top(6.0);
-    ui.out.body = Some((a, TILE * f.apps.len().div_ceil(FOLDER_COLS).max(1) as f32));
+    ui.out.body = Some((a, tile_height(ui.st) * f.apps.len().div_ceil(FOLDER_COLS).max(1) as f32));
 }
 
 pub fn folder_body(ui: &mut Ui) {
@@ -274,8 +280,11 @@ pub fn folder_body(ui: &mut Ui) {
 }
 
 /// The icon inside the shortcut's clickable area, also the origin of a folder opening.
+pub fn tile_icon_sized(spot: Rect, size: f32) -> Rect {
+    rect(spot.cx() - size / 2.0, spot.y + 12.0, size, size)
+}
 pub fn tile_icon(spot: Rect) -> Rect {
-    rect(spot.cx() - ICON_SIZE / 2.0, spot.y + 12.0, ICON_SIZE, ICON_SIZE)
+    tile_icon_sized(spot, ICON_SIZE)
 }
 
 fn tile_name(ui: &Ui, r: Rect, name: &str) {
@@ -285,7 +294,7 @@ fn tile_name(ui: &Ui, r: Rect, name: &str) {
 /// Draw both the static tiles and their individual layers during a drag.
 pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
     let q = r.inset(4.0, 3.0);
-    let icon = tile_icon(q);
+    let icon = tile_icon_sized(q, icon_size(ui.st));
     let pins = ui.st.cfg.bar.start_pins.as_ref();
     match (tile, group) {
         (Tile::App(id), None) => {
@@ -315,10 +324,10 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
     let drag = st.pin_drag.as_ref().filter(|d| d.folder == folder);
     let tiles = st.start_pins().tiles(folder).unwrap_or_default();
     if tiles.is_empty() && folder.is_none() {
-        ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, ui.c.faint);
+        ui.text(tr("Right-click an app to pin it here"), a.cut_top(tile_height(st)).inset(6.0, 0.0), 13.0, 400, ui.c.faint);
     }
     for row in tiles.chunks(cols) {
-        for (i, r) in a.cut_top(TILE).columns(cols, 0.0).into_iter().enumerate() {
+        for (i, r) in a.cut_top(tile_height(st)).columns(cols, 0.0).into_iter().enumerate() {
             ui.out.pin_cells.push(r);
             let Some(tile) = row.get(i) else { continue };
             if drag.is_some() {

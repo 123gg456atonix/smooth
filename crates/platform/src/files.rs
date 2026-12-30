@@ -2,41 +2,43 @@
 mod everything;
 pub use everything::search as everything;
 
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::Arc;
 use windows::core::*;
 use windows::Storage::Search::*;
 use windows::Storage::*;
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 
 /// Somebody watches a folder for as long as this is kept.
-pub struct Watch(Arc<OwnedHandle>);
+pub struct Watch(isize);
 impl Drop for Watch {
     fn drop(&mut self) {
-        unsafe {
-            let _ = SetEvent(HANDLE(self.0.as_raw_handle()));
-        }
+        crate::watch::unregister(HANDLE(self.0 as _));
     }
 }
 /// Reports whenever something in a folder is written, renamed or deleted; sleeps in between.
 pub fn watch(dir: &std::path::Path, mut post: impl FnMut() + Send + 'static) -> Option<Watch> {
-    let end = Arc::new(unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None).ok()?.0) });
-    let (dir, kept) = (HSTRING::from(dir.as_os_str()), Watch(end.clone()));
-    crate::util::thread("files-watch", move || unsafe {
-        let Ok(h) = FindFirstChangeNotificationW(&dir, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
-        while WaitForMultipleObjects(&[HANDLE(end.as_raw_handle()), h], false, INFINITE).0 == WAIT_OBJECT_0.0 + 1 {
+    let dir = HSTRING::from(dir.as_os_str());
+    let h = unsafe { FindFirstChangeNotificationW(&dir, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE).ok()? };
+    let h_raw = h.0 as isize;
+    let ok = crate::watch::register(
+        h,
+        move || {
             // Asked for again first, so that nothing is missed in between.
-            let more = FindNextChangeNotification(h).is_ok();
+            let more = unsafe { FindNextChangeNotification(HANDLE(h_raw as _)).is_ok() };
             post();
-            if !more {
-                break;
-            }
+            more
+        },
+        move || unsafe {
+            let _ = FindCloseChangeNotification(HANDLE(h_raw as _));
+        },
+    );
+    if !ok {
+        unsafe {
+            let _ = FindCloseChangeNotification(h);
         }
-        let _ = FindCloseChangeNotification(h);
-    });
-    Some(kept)
+        return None;
+    }
+    Some(Watch(h_raw))
 }
 
 #[derive(Clone, Debug, PartialEq)]

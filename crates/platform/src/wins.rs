@@ -302,16 +302,24 @@ pub fn minimized(h: isize) -> bool {
 pub fn is_consent(h: isize) -> bool {
     minimized(h) && class(hwnd(h)) == "Credential Dialog Xaml Host"
 }
+fn restores_maximized(w: HWND) -> bool {
+    let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    unsafe { GetWindowPlacement(w, &mut wp).is_ok() && wp.flags.contains(WPF_RESTORETOMAXIMIZED) }
+}
 pub fn activate(h: isize) {
     unsafe {
         let w = hwnd(h);
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
         // which brings them back as well. The question of Windows about an administrator takes neither, only the
-        // command of its own menu.
-        if IsIconic(w).as_bool() && !ShowWindowAsync(w, SW_RESTORE).as_bool() {
-            let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
-            crate::util::foreground(w);
-            SwitchToThisWindow(w, true);
+        // command of its own menu. Preserving `WPF_RESTORETOMAXIMIZED` keeps apps like Discord maximized after Win+D.
+        if IsIconic(w).as_bool() {
+            let max = restores_maximized(w);
+            let cmd = if max { SW_SHOWMAXIMIZED } else { SW_RESTORE };
+            if !ShowWindowAsync(w, cmd).as_bool() {
+                let _ = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(if max { SC_MAXIMIZE } else { SC_RESTORE } as usize), LPARAM(0));
+                crate::util::foreground(w);
+                SwitchToThisWindow(w, true);
+            }
         }
     }
     front(h);

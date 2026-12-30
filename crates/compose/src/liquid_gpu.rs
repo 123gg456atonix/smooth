@@ -521,6 +521,96 @@ impl LiquidGpu {
         Ok(key)
     }
 
+    /// Render the real D3D11 Liquid Glass HLSL shader offscreen for one card shape and read back BGRA pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_bitmap(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, liq: &Liquid, scale: f32, dark: bool) -> Result<Rc<Bitmap>> {
+        let rw = (shape.rect.w * scale).round().clamp(4.0, 3840.0) as u32;
+        let rh = (shape.rect.h * scale).round().clamp(4.0, 2160.0) as u32;
+        let has_frost = liq.frost > 0.05;
+        let (blur_srv, sharp_srv) = self.ensure_screen(wall, liq.frost, scale)?;
+
+        let sw = rw as f32;
+        let sh = rh as f32;
+        let min_half = (sw * 0.5).min(sh * 0.5).max(1.0);
+        let corner = (shape.radius * scale).min(min_half).max(1.0);
+        let depth_px = (liq.depth * scale).clamp(3.0, min_half);
+        let refr_amp = (liq.refraction / 100.0) * depth_px * 1.45;
+        let disp_amp = (liq.dispersion / 100.0) * 0.65;
+        let disp_base = if disp_amp > 0.01 { refr_amp.max(depth_px * 0.16 * disp_amp) } else { refr_amp };
+        let rad = liq.light_angle.to_radians();
+
+        let cb = GlassCb {
+            rect_pos: [shape.rect.x * scale, shape.rect.y * scale],
+            rect_size: [sw, sh],
+            overlay_size: [(overlay.0 * scale).max(1.0), (overlay.1 * scale).max(1.0)],
+            corner,
+            depth_px,
+            refr_amp,
+            disp_amp,
+            disp_base,
+            frost_t: (liq.frost / 24.0).clamp(0.0, 1.0),
+            light_dir: [rad.cos(), rad.sin()],
+            intensity: (liq.light_intensity / 100.0).clamp(0.0, 1.0),
+            splay: (liq.splay / 100.0).clamp(0.0, 1.0),
+            dark: if dark { 1.0 } else { 0.0 },
+            _pad0: 0.0,
+            has_frost: if has_frost { 1.0 } else { 0.0 },
+            border: (liq.border / 100.0).clamp(0.0, 1.0),
+        };
+
+        let rt_desc = D3D11_TEXTURE2D_DESC {
+            Width: rw,
+            Height: rh,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let mut bgra = Vec::with_capacity((rw * rh * 4) as usize);
+        unsafe {
+            let mut rt_tex = None;
+            self.device.CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))?;
+            let rt_tex = rt_tex.ok_or_else(Error::empty)?;
+            let mut rtv = None;
+            self.device.CreateRenderTargetView(&rt_tex, None, Some(&mut rtv))?;
+            let rtv = rtv.ok_or_else(Error::empty)?;
+
+            let vp = D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: sw, Height: sh, MinDepth: 0.0, MaxDepth: 1.0 };
+            self.ctx.UpdateSubresource(&self.glass_cb, 0, None, &cb as *const _ as _, 0, 0);
+            self.ctx.RSSetViewports(Some(&[vp]));
+            self.ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.IASetInputLayout(None);
+            self.ctx.VSSetShader(&self.vs, None);
+            self.ctx.PSSetShader(&self.glass_ps, None);
+            self.ctx.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.glass_cb.clone())]));
+            self.ctx.PSSetShaderResources(0, Some(&[Some(blur_srv), Some(sharp_srv)]));
+            self.ctx.OMSetBlendState(None, None, u32::MAX);
+            self.ctx.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+            self.ctx.Draw(3, 0);
+            let empty_srv: [Option<ID3D11ShaderResourceView>; 2] = [None, None];
+            self.ctx.PSSetShaderResources(0, Some(&empty_srv));
+            self.ctx.OMSetRenderTargets(None, None);
+
+            let mut st_desc = rt_desc;
+            (st_desc.Usage, st_desc.BindFlags, st_desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+            let mut staging = None;
+            self.device.CreateTexture2D(&st_desc, None, Some(&mut staging))?;
+            let staging = staging.ok_or_else(Error::empty)?;
+            self.ctx.CopyResource(&staging, &rt_tex);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            for y in 0..rh as usize {
+                bgra.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), rw as usize * 4));
+            }
+            self.ctx.Unmap(&staging, 0);
+        }
+        Ok(Bitmap::new(rw, rh, bgra))
+    }
+
     fn ensure_screen(&mut self, wall: &Rc<Bitmap>, frost_val: f32, scale: f32) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
         let key = self.ensure_sharp(wall)?;
         let entry = self.screens.get_mut(&key).unwrap();

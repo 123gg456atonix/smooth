@@ -9,11 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::WaitForSingleObject;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WORKSHOP_APP_ID: &str = "431960";
@@ -318,34 +317,37 @@ pub fn choices(max: usize) -> Vec<(String, String)> {
 }
 
 /// Watches Wallpaper Engine's `config.json` and calls `post` when the selected wallpapers change.
-/// Sleeps on a kernel handle when idle; exits immediately if Wallpaper Engine is not installed.
+/// Uses the shared `WaitForMultipleObjects` hub; does nothing if Wallpaper Engine is not installed.
 pub fn watch(post: Post<()>) {
-    crate::util::thread("we-watch", move || {
-        let Some(inst) = find_install() else { return };
-        let cfg_path = inst.dir.join("config.json");
-        let user = username();
-        let fingerprint = || std::fs::read_to_string(&cfg_path).ok().and_then(|t| core::selected_fingerprint(&t, &user));
-        let mut last = fingerprint();
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(inst.dir.to_string_lossy().as_ref()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) };
-        let Ok(h) = h else { return };
-        loop {
-            let r = unsafe { WaitForSingleObject(h, u32::MAX) };
-            if r != WAIT_OBJECT_0 {
-                break;
-            }
-            // Let Wallpaper Engine finish flushing config.json before reading it.
-            std::thread::sleep(Duration::from_millis(150));
-            let now = fingerprint();
+    let Some(inst) = find_install() else { return };
+    let cfg_path = inst.dir.join("config.json");
+    let user = username();
+    let read_fp = {
+        let cfg_path = cfg_path.clone();
+        let user = user.clone();
+        move || std::fs::read_to_string(&cfg_path).ok().and_then(|t| core::selected_fingerprint(&t, &user))
+    };
+    let mut last = read_fp();
+    let Ok(h) = (unsafe { FindFirstChangeNotificationW(&HSTRING::from(inst.dir.to_string_lossy().as_ref()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) }) else {
+        return;
+    };
+    let h_raw = h.0 as isize;
+    if !crate::watch::register(
+        h,
+        move || {
+            let now = read_fp();
             if now != last {
                 last = now;
                 post(());
             }
-            if unsafe { FindNextChangeNotification(h) }.is_err() {
-                break;
-            }
-        }
+            unsafe { FindNextChangeNotification(HANDLE(h_raw as _)).is_ok() }
+        },
+        move || unsafe {
+            let _ = FindCloseChangeNotification(HANDLE(h_raw as _));
+        },
+    ) {
         unsafe {
             let _ = FindCloseChangeNotification(h);
         }
-    });
+    }
 }

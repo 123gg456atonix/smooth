@@ -2,6 +2,7 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::Align;
 use smooth_core::config::{Count, Island, Showing, Units};
 use smooth_core::date::{Date, DAY};
 use smooth_core::feeds::air_level;
@@ -144,11 +145,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             ui.right(&speed(bar, peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
             let cards = a.cut_top(66.0);
-            for (r, (l, v, col, glyph)) in cards.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent, g::ARROW_DOWN), (tr("Upload"), st.stats.up, c.good, g::ARROW_UP)]) {
+            for (r, (key, l, v, col, glyph)) in
+                cards.columns(2, 10.0).into_iter().zip([("down", tr("Download"), st.stats.down, c.accent, g::ARROW_DOWN), ("up", tr("Upload"), st.stats.up, c.good, g::ARROW_UP)])
+            {
                 ui.card(r);
                 ui.p.icon(glyph, rect(r.x + 12.0, r.y + 13.0, 14.0, 14.0), 11.5, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
-                ui.text(&speed(bar, v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
+                ui.number(key, &speed(bar, v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), Ui::style(15.0, 600, c.text, Align::Left));
             }
             a.cut_top(12.0);
             net_apps(ui, a);
@@ -296,7 +299,7 @@ fn lately(ui: &mut Ui, a: &mut Rect, load: f32, loads: &std::collections::VecDeq
     a.cut_top(12.0);
     ui.card(r);
     r = r.inset(14.0, 12.0);
-    ui.text(&percent(load), r.cut_left(86.0), 26.0, 600, ui.c.text);
+    ui.number("load", &percent(load), r.cut_left(86.0), Ui::style(26.0, 600, ui.c.text, Align::Left));
     curve(ui, r, loads, 60, 2.0);
 }
 fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
@@ -308,7 +311,7 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     let ring = q.cut_left(56.0);
     ui.p.ring(ring.cx(), ring.cy(), 24.0, 6.0, v, load_color(&c, v), c.track);
     q.cut_left(16.0);
-    ui.text(&percent(v), rect(q.x, q.cy() - 25.0, q.w, 32.0), 26.0, 600, c.text);
+    ui.number("load", &percent(v), rect(q.x, q.cy() - 25.0, q.w, 32.0), Ui::style(26.0, 600, c.text, Align::Left));
     ui.text(what, rect(q.x, q.cy() + 7.0, q.w, 18.0), 12.5, 400, c.dim);
 }
 
@@ -750,6 +753,7 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let today = st.today();
     let day = today.add(st.screen_day);
+    let shown = st.screen_of(st.screen_day);
     let mut h = a.cut_top(34.0);
     a.cut_top(6.0);
     if st.screen_day < 0 {
@@ -759,21 +763,22 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     }
     ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Previous day"), Act::ScreenDay(st.screen_day - 1));
     let name = match st.screen_day {
+        _ if shown.is_none() => tr("Since you signed in").to_string(),
         0 => tr("Today").to_string(),
         -1 => tr("Yesterday").to_string(),
         _ => st.long_date(day),
     };
     ui.text(tr("Screen time"), h, 15.0, 600, c.text);
     let mut t = a.cut_top(60.0);
-    ui.text(&span(st.screen.total(day)), rect(t.x, t.y, t.w, 34.0), 28.0, 600, c.text);
+    ui.text(&span(st.screen.total(shown)), rect(t.x, t.y, t.w, 34.0), 28.0, 600, c.text);
     ui.text(&name, rect(t.x, t.y + 35.0, t.w, 18.0), 12.5, 400, c.dim);
     t = a.cut_top(118.0);
     a.cut_top(8.0);
     let first = day.week_start(st.first_day());
     let week: Vec<_> = (0..7).map(|i| first.add(i)).collect();
-    let max = week.iter().map(|d| st.screen.total(*d)).max().unwrap_or(0).max(3600) as f32;
+    let max = week.iter().map(|d| st.screen.total(Some(*d))).max().unwrap_or(0).max(3600) as f32;
     for (d, r) in week.into_iter().zip(t.columns(7, 8.0)) {
-        let v = st.screen.total(d) as f32 / max;
+        let v = st.screen.total(Some(d)) as f32 / max;
         let bar = rect(r.x + 4.0, r.y, r.w - 8.0, r.h - 24.0);
         ui.plate(bar, 8.0, c.card);
         let q = rect(bar.x, bar.bottom() - (bar.h * v).max(if v > 0.0 { 8.0 } else { 0.0 }), bar.w, (bar.h * v).max(8.0));
@@ -788,10 +793,10 @@ fn screen(ui: &mut Ui, mut a: Rect) {
             if d == day { c.text } else { c.faint },
         );
         if d <= today {
-            ui.spot(r, &pair(weekday(d.weekday()), span(st.screen.total(d))), 9.0, Act::ScreenDay(d.days() - today.days())).role = Role::Radio(d == day);
+            ui.spot(r, &pair(weekday(d.weekday()), span(st.screen.total(Some(d)))), 9.0, Act::ScreenDay(d.days() - today.days())).role = Role::Radio(d == day);
         }
     }
-    let top = st.screen.top(day, 6);
+    let top = st.screen.top(shown, 6);
     if top.is_empty() {
         ui.text(tr("Nothing recorded that day"), a.cut_top(38.0), 13.0, 400, c.faint);
     }

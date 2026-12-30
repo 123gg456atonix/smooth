@@ -57,6 +57,8 @@ pub enum What {
     Tip(String),
     /// A notification on a card in a corner of the screen.
     Note,
+    /// Opt-in transient volume indicator at the top of the screen.
+    Volume,
     Settings(Page),
     Welcome(u8),
 }
@@ -134,6 +136,7 @@ pub enum Menu {
 pub enum Page {
     General,
     Look,
+    Motion,
     Bar,
     /// What the islands are and show.
     Islands,
@@ -142,6 +145,9 @@ pub enum Page {
     Home,
     Quick,
     Search,
+    Music,
+    Downloads,
+    Devices,
     Alerts,
     Keys,
     Ai,
@@ -150,8 +156,26 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 18] = [
+        Page::Look,
+        Page::Motion,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Home,
+        Page::Quick,
+        Page::Search,
+        Page::Music,
+        Page::Downloads,
+        Page::Devices,
+        Page::Ai,
+        Page::Feeds,
+        Page::General,
+        Page::Alerts,
+        Page::Keys,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -213,6 +237,7 @@ pub enum Slide {
     GlassSplay,
     GlassBorder,
     IconSize,
+    StartIconSize,
     Growth,
     Recent,
     Distance,
@@ -743,6 +768,7 @@ pub struct State {
     /// True while a background RAM + standby cleanup pass is running.
     pub cleaning_memory: bool,
     pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
+    pub low_battery_warned: std::collections::BTreeSet<String>,
     pub downloads: Vec<os::download_track::Download>,
     /// Tracks which download source/name the chart history belongs to.
     pub download_chart_key: Option<(&'static str, String)>,
@@ -978,6 +1004,7 @@ impl State {
             net_apps: vec![],
             cleaning_memory: false,
             peripheral_batteries: None,
+            low_battery_warned: std::collections::BTreeSet::new(),
             downloads: vec![],
             download_chart_key: None,
             steam_speeds: VecDeque::new(),
@@ -1098,6 +1125,10 @@ impl State {
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
+    }
+    /// The day to show screen time of, counted from today. `None`: since signing in, which takes the place of today.
+    pub fn screen_of(&self, day: i64) -> Option<Date> {
+        (day != 0 || !self.cfg.bar.since_sign_in).then(|| self.today().add(day))
     }
     pub fn is_wall_active(&self, path: &str) -> bool {
         self.wall_active.iter().any(|x| smooth_core::wallpaper_engine::same_path(x, path))
@@ -1442,7 +1473,7 @@ impl State {
     /// What the pill of that screen shows.
     pub fn pill(&self, monitor: isize) -> Pill {
         let now = Instant::now();
-        if self.volume_until.is_some_and(|t| t > now) {
+        if !self.cfg.pill.volume_top && self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if self.light.is_some_and(|l| l.1 > now) {
             Pill::Light

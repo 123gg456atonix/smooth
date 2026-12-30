@@ -6,7 +6,10 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use windows_numerics::Matrix3x2;
+
+const MAX_PARKED: usize = 24;
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
@@ -52,12 +55,16 @@ pub struct Thumbs {
     win: HWND,
     tree: Option<Tree>,
     shown: Vec<Pic>,
+    /// Warm hidden thumbnails kept alive across closes/hovers so previews do not reload every time.
+    parked: Vec<Pic>,
     /// The last list applied on the current tree, including windows DWM refused to register.
     wanted: Vec<(isize, Rect)>,
 }
 
 struct Pic {
     source: isize,
+    /// Original source window dimensions when this thumbnail was registered.
+    src_size: (i32, i32),
     /// The place it was given, and the part of it that it fills.
     at: Rect,
     fills: Rect,
@@ -86,13 +93,21 @@ fn after_commit(ok: bool, rebuilt: bool) -> Recovery {
     }
 }
 
+fn same_rect(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.w - b.w).abs() < 0.5 && (a.h - b.h).abs() < 0.5
+}
+
+fn same_list(a: &[(isize, Rect)], b: &[(isize, Rect)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|((ha, ra), (hb, rb))| ha == hb && same_rect(*ra, *rb))
+}
+
 fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -> bool {
-    tree_valid && wanted == list
+    tree_valid && same_list(wanted, list)
 }
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], parked: vec![], wanted: vec![] }
     }
     /// Whether the composition device, if created, is still valid.
     pub fn healthy(&self) -> bool {
@@ -111,9 +126,16 @@ impl Thumbs {
     pub fn shows(&self, list: &[(isize, Rect)]) -> bool {
         settled(self.healthy(), &self.wanted, list)
     }
+    /// Whether all requested windows already have a warm thumbnail cached at a matching size.
+    pub fn warm(&self, list: &[(isize, Rect)]) -> bool {
+        !list.is_empty() && self.healthy() && list.iter().all(|(src, at)| self.shown.iter().chain(&self.parked).any(|p| p.source == *src && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5))
+    }
     /// Drop the composition device so the next preview builds a fresh one after a display or DWM reset.
     pub fn recover(&mut self) {
-        self.clear();
+        self.wanted.clear();
+        for p in std::mem::take(&mut self.shown).into_iter().chain(std::mem::take(&mut self.parked)) {
+            self.drop_pic(p);
+        }
         self.tree = None;
     }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
@@ -121,7 +143,7 @@ impl Thumbs {
         if !self.healthy() {
             self.recover();
         }
-        if self.wanted == list {
+        if same_list(&self.wanted, list) {
             return;
         }
         self.apply(list, radius, true);
@@ -145,20 +167,74 @@ impl Thumbs {
         self.wanted.clear();
         self.wanted.extend_from_slice(list);
     }
+    fn reusable(&self, p: &Pic, source: isize, at: Rect, rounded: bool) -> bool {
+        if p.source != source || p.page.is_some() != rounded {
+            return false;
+        }
+        if (p.at.w - at.w).abs() >= 1.5 || (p.at.h - at.h).abs() >= 1.5 {
+            return false;
+        }
+        unsafe {
+            if !IsWindow(Some(HWND(source as _))).as_bool() {
+                return false;
+            }
+            let size = DwmQueryThumbnailSourceSize(p.id).unwrap_or_default();
+            size.cx > 0 && size.cy > 0 && (size.cx - p.src_size.0).abs() <= 2 && (size.cy - p.src_size.1).abs() <= 2
+        }
+    }
     fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool) {
         let mut old = std::mem::take(&mut self.shown);
+        let mut parked = std::mem::take(&mut self.parked);
+        // Attach/update everything needed first before hiding stale entries so one Commit() swaps atomically with no blink.
         for (source, at) in list {
-            // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
-            // pixels may have changed its size by one.
-            let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
-            let pic = match old.iter().position(same) {
-                Some(i) => Some(old.remove(i).moved(*at)),
-                None => self.add(*source, *at, radius, rounded),
+            let reused = if let Some(i) = old.iter().position(|p| self.reusable(p, *source, *at, rounded)) {
+                Some(old.remove(i).moved(*at))
+            } else if let Some(i) = parked.iter().position(|p| self.reusable(p, *source, *at, rounded)) {
+                let pic = parked.remove(i).moved(*at);
+                self.set_visible(&pic, true);
+                Some(pic)
+            } else {
+                None
             };
+            let pic = reused.or_else(|| self.add(*source, *at, radius, rounded));
             self.shown.extend(pic);
         }
+        // Keep still-alive old thumbnails warm in `parked`; unregister dead ones or overflow past MAX_PARKED.
         for p in old {
-            self.drop_pic(p);
+            if unsafe { IsWindow(Some(HWND(p.source as _))).as_bool() } {
+                self.set_visible(&p, false);
+                parked.insert(0, p);
+            } else {
+                self.drop_pic(p);
+            }
+        }
+        let mut keep = Vec::with_capacity(parked.len().min(MAX_PARKED));
+        for p in parked {
+            let alive = unsafe { IsWindow(Some(HWND(p.source as _))).as_bool() };
+            if alive && keep.len() < MAX_PARKED {
+                keep.push(p);
+            } else {
+                self.drop_pic(p);
+            }
+        }
+        self.parked = keep;
+    }
+    fn set_visible(&self, p: &Pic, visible: bool) {
+        unsafe {
+            match (&p.page, &self.tree) {
+                (Some(v), Some(t)) => {
+                    if visible {
+                        let _ = t.host.AddVisual(v, false, None);
+                    } else {
+                        let _ = t.host.RemoveVisual(v);
+                    }
+                }
+                (None, _) => {
+                    let props = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE, fVisible: visible.into(), ..Default::default() };
+                    let _ = DwmUpdateThumbnailProperties(p.id, &props);
+                }
+                _ => {}
+            }
         }
     }
     /// Whether any of these windows is on show.
@@ -169,16 +245,33 @@ impl Thumbs {
         self.wanted.clear();
         if self.shown.is_empty() {
             if !self.healthy() {
-                self.tree = None;
+                self.recover();
             }
             return;
         }
-        for p in std::mem::take(&mut self.shown) {
-            self.drop_pic(p);
+        let old = std::mem::take(&mut self.shown);
+        let mut parked = std::mem::take(&mut self.parked);
+        for p in old {
+            if unsafe { IsWindow(Some(HWND(p.source as _))).as_bool() } {
+                self.set_visible(&p, false);
+                parked.insert(0, p);
+            } else {
+                self.drop_pic(p);
+            }
         }
+        let mut keep = Vec::with_capacity(parked.len().min(MAX_PARKED));
+        for p in parked {
+            let alive = unsafe { IsWindow(Some(HWND(p.source as _))).as_bool() };
+            if alive && keep.len() < MAX_PARKED {
+                keep.push(p);
+            } else {
+                self.drop_pic(p);
+            }
+        }
+        self.parked = keep;
         if let Some(t) = &self.tree {
             if !t.valid() || unsafe { t.dev.Commit() }.is_err() {
-                self.tree = None;
+                self.recover();
             }
         }
     }
@@ -222,13 +315,13 @@ impl Thumbs {
                         let v = IUnknown::from_raw(v);
                         if let Ok(page) = place(t, &v, q, radius) {
                             let _ = DwmUnregisterThumbnail(plain);
-                            return Some(Pic { source: src, at, fills: q, id, page: Some(page) });
+                            return Some(Pic { source: src, src_size: (size.cx, size.cy), at, fills: q, id, page: Some(page) });
                         }
                         let _ = DwmUnregisterThumbnail(id);
                     }
                 }
             }
-            let p = Pic { source: src, at, fills: q, id: plain, page: None };
+            let p = Pic { source: src, src_size: (size.cx, size.cy), at, fills: q, id: plain, page: None };
             p.put();
             Some(p)
         }
@@ -286,7 +379,7 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, radius: f32) -> Result<IDCompositionV
 
 impl Drop for Thumbs {
     fn drop(&mut self) {
-        self.clear();
+        self.recover();
     }
 }
 
@@ -305,8 +398,10 @@ mod tests {
     #[test]
     fn settled_list_requires_a_healthy_device_and_matching_targets() {
         let a = [(1, rect(0.0, 0.0, 100.0, 60.0))];
+        let jitter = [(1, rect(0.2, -0.3, 100.2, 59.8))];
         let b = [(2, rect(0.0, 0.0, 100.0, 60.0))];
         assert!(settled(true, &a, &a));
+        assert!(settled(true, &a, &jitter), "sub-pixel jitter must not trigger a reload");
         assert!(!settled(false, &a, &a), "a lost device must rebuild even for the same list");
         assert!(!settled(true, &a, &b));
         assert!(!settled(true, &[], &a));

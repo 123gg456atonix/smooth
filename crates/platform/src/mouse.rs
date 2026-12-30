@@ -44,6 +44,7 @@ pub fn battery() -> Option<Mouse> {
             Dialect::Hidpp if c.page == 0xFF00 && c.out_len >= 7 && c.in_len >= 7 => hidpp(c),
             Dialect::Razer if c.feat_len >= 91 => razer(c),
             Dialect::Kysona if c.page >= 0xFF00 && c.in_len >= 17 && c.out_len >= 17 && !headset(c) => kysona(c),
+            Dialect::EightBitDo if c.page >= 0xFF00 && c.in_len >= 24 && c.out_len >= 9 => eightbitdo(c),
             _ => None,
         };
         if let Some(ch) = charge {
@@ -70,6 +71,7 @@ fn name(c: &Coll) -> String {
     match c.vid {
         0x046D => "Logitech mouse".into(),
         0x1532 => "Razer mouse".into(),
+        0x2DC8 => "8BitDo controller".into(),
         _ => "Wireless mouse".into(),
     }
 }
@@ -239,6 +241,22 @@ fn kysona(c: &Coll) -> Option<Charge> {
         }
         let reply = ask(h, &mouse::kysona_request(0x04), c.in_len, 650)?;
         mouse::kysona_charge(&reply)
+    })();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    found
+}
+
+fn eightbitdo(c: &Coll) -> Option<Charge> {
+    let h = open(&c.path)?;
+    let found = (|| {
+        let info = ask(h, &mouse::eightbitdo::request(mouse::eightbitdo::INFO, c.out_len), c.in_len, 650)?;
+        if !mouse::eightbitdo::is_ultimate_2(&info) {
+            return None;
+        }
+        let reply = ask(h, &mouse::eightbitdo::request(mouse::eightbitdo::BATTERY, c.out_len), c.in_len, 650)?;
+        mouse::eightbitdo::parse_battery(&reply, false)
     })();
     unsafe {
         let _ = CloseHandle(h);

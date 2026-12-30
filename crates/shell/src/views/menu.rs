@@ -569,8 +569,8 @@ mod tests {
         let mut st = crate::ui::tests::state();
         let ctx = crate::ui::tests::screen(1080.0);
         let has_clean = |st: &State| items(st, ctx, &Menu::Bar).iter().flatten().any(|it| matches!(it.act, Act::CleanMemory));
+        assert!(has_clean(&st), "enabled by default");
+        st.cfg.pill.clean_memory = false;
         assert!(!has_clean(&st));
-        st.cfg.pill.clean_memory = true;
-        assert!(has_clean(&st));
     }
 }
