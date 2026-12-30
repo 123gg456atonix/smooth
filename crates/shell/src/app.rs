@@ -2079,7 +2079,7 @@ impl App {
             Msg::DesktopChanged => self.wallpaper(),
             Msg::Wallpapers(v, installed, running, exe, active, recent) => {
                 if let Some(p) = exe.as_ref() {
-                    self.to.loader.load(p.clone(), None);
+                    self.to.loader.load(format!("we:{p}"), None);
                 }
                 st.wallpapers = v;
                 st.wall_engine = installed;
