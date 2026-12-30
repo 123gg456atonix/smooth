@@ -502,7 +502,7 @@ impl Overlay {
                 let r = s.rect;
                 rect(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale)
             }),
-            room + 8.0 * self.scale,
+            room + 28.0 * self.scale,
             screen,
         );
         [bar, pop]
