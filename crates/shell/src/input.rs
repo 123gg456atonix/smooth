@@ -99,8 +99,14 @@ fn reach(st: &State, monitor: isize, slot: Slot, act: &Act) -> Option<Reach> {
 enum Goal {
     /// On the bar, behind this app or first of all.
     Pin(Option<String>),
+    /// Pinned directly to Start when a program/shortcut is dropped onto the Start menu.
+    PinStart,
     Open(String),
     Bin,
+}
+
+fn is_start_pin_drop(load: Load, panel: Option<&What>, slot: Slot, has_folder: bool) -> bool {
+    load == Load::Programs && panel == Some(&What::Start) && (slot == Slot::Pop || (slot == Slot::Sheet && has_folder))
 }
 
 /// A finger, and what it came down on.
@@ -2274,6 +2280,7 @@ impl App {
                 drop::hint(self.goal(n, x, y, load).map(|g| match g {
                     Goal::Bin => Hint { does: Does::Move, text: tr("Recycle Bin").into() },
                     Goal::Pin(_) => Hint { does: Does::Link, text: tr("Pin to the bar").into() },
+                    Goal::PinStart => Hint { does: Does::Link, text: tr("Pin to Start").into() },
                     Goal::Open(id) => Hint { does: Does::Copy, text: tr("Open with {}").replace("{}", &self.st.app_name(&id)) },
                 }));
                 let on_pill = load != Load::Other && matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
@@ -2306,6 +2313,9 @@ impl App {
             let mut before = s.page.out.spots.iter().filter(|p| along(p.r.center_point()) < at).filter_map(|p| p.act.app().cloned());
             return Some(Goal::Pin(before.next_back()));
         }
+        if is_start_pin_drop(load, self.panel(), slot, self.st.start_folder.is_some()) {
+            return Some(Goal::PinStart);
+        }
         on?.app().filter(|id| files && apps::opens_files(id)).map(|id| Goal::Open(id.clone()))
     }
     fn recycle(&self, files: Vec<String>) {
@@ -2331,6 +2341,11 @@ impl App {
             Some(Goal::Pin(after)) => {
                 let link = self.link.clone();
                 util::thread("shortcuts", move || link.send(Msg::Dropped(files.iter().map(|f| apps::shortcut(f)).collect(), after)));
+                return self.later(Tick::Unhover, 350);
+            }
+            Some(Goal::PinStart) => {
+                let link = self.link.clone();
+                util::thread("shortcuts", move || link.send(Msg::DroppedStart(files.iter().map(|f| apps::shortcut(f)).collect())));
                 return self.later(Tick::Unhover, 350);
             }
             None => {}
@@ -2572,5 +2587,13 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+    #[test]
+    fn start_drop_pins_programs_only() {
+        assert!(is_start_pin_drop(Load::Programs, Some(&What::Start), Slot::Pop, false));
+        assert!(is_start_pin_drop(Load::Programs, Some(&What::Start), Slot::Sheet, true));
+        assert!(!is_start_pin_drop(Load::Programs, Some(&What::Start), Slot::Sheet, false));
+        assert!(!is_start_pin_drop(Load::Files, Some(&What::Start), Slot::Pop, false));
+        assert!(!is_start_pin_drop(Load::Programs, Some(&What::Home), Slot::Pop, false));
     }
 }

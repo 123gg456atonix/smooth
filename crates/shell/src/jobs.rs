@@ -92,6 +92,8 @@ pub enum Msg {
     NotOpened(String),
     /// To be pinned to the bar behind that app, or first of all.
     Dropped(Vec<smooth_core::tasks::Shortcut>, Option<String>),
+    /// To be pinned to the Start menu.
+    DroppedStart(Vec<smooth_core::tasks::Shortcut>),
     /// A file that could not be written.
     NotSaved(PathBuf),
     Icon(String, Option<Pixels>),
@@ -132,7 +134,7 @@ pub enum Msg {
     /// The wallpaper may have changed.
     DesktopChanged,
     /// Wallpaper list: `(entries, installed, running, active, recent)`.
-    Wallpapers(Vec<(String, String)>, bool, bool, Vec<String>, Vec<String>),
+    Wallpapers(Vec<(String, String)>, bool, bool, Option<String>, Vec<String>, Vec<String>),
     ChosenIcon(String, String),
     /// The drives that can be pulled out.
     Drives(Vec<os::drives::Drive>),
@@ -480,14 +482,15 @@ pub fn wallpapers(link: &Link, include_engine: bool) {
                 let label = os::util::file_stem(&p);
                 (p, label)
             });
-            link.send(Msg::Wallpapers(list.collect(), false, false, vec![], vec![]));
+            link.send(Msg::Wallpapers(list.collect(), false, false, None, vec![], vec![]));
             return;
         }
         let (installed, running) = os::wallpaper_engine::status();
+        let exe = (installed || running).then(|| os::wallpaper_engine::running().or_else(os::wallpaper_engine::find_install).map(|i| i.exe.to_string_lossy().into_owned())).flatten();
         let active = os::wallpaper::active_all();
         let recent = os::wallpaper_engine::recent_projects();
         let list = if running { os::wallpaper_engine::choices(120) } else { os::wallpaper::choices_named(120, 60) };
-        link.send(Msg::Wallpapers(list, installed, running, active, recent));
+        link.send(Msg::Wallpapers(list, installed, running, exe, active, recent));
     });
 }
 

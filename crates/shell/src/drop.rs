@@ -13,6 +13,10 @@ use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, MSGFLT_ALLOW, WM_COPYDATA, WM_DROPFILES};
+
+/// Allowed through UIPI alongside `WM_DROPFILES` so Medium-integrity drag sources can reach an elevated window.
+const WM_COPYGLOBALDATA: u32 = 0x0049;
 
 /// What is being dragged, as far as it matters to us.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -288,9 +292,16 @@ impl IDropTarget_Impl for Target_Impl {
 pub fn accept(win: isize) {
     // When Smooth runs elevated (e.g. via the logon scheduled task), registering an OLE
     // `IDropTarget` supersedes `DragAcceptFiles` and causes Medium-integrity drag sources
-    // (File Explorer, browsers) to hit UIPI and show a blocked cursor instead of delivering
-    // `WM_DROPFILES` (which `win::pair` explicitly allows through UIPI).
+    // (File Explorer, browsers) to hit UIPI and show a blocked cursor. Allow `WM_DROPFILES`
+    // through UIPI instead so drops still reach `win::proc`.
     if smooth_platform::wins::elevated(std::process::id()) {
+        unsafe {
+            let h = hwnd(win);
+            for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+                let _ = ChangeWindowMessageFilterEx(h, msg, MSGFLT_ALLOW, None);
+            }
+            DragAcceptFiles(h, true);
+        }
         return;
     }
     unsafe {
@@ -301,6 +312,7 @@ pub fn accept(win: isize) {
 }
 pub fn refuse(win: isize) {
     if smooth_platform::wins::elevated(std::process::id()) {
+        unsafe { DragAcceptFiles(hwnd(win), false) };
         return;
     }
     unsafe {

@@ -187,7 +187,20 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let show_engine = st.cfg.bar.wallpaper_engine;
             let engine_running = show_engine && st.wall_engine_running;
             let engine_installed = show_engine && st.wall_engine;
-            title(ui, &mut a, tr("Wallpaper"), if engine_running { "Wallpaper Engine" } else { "" });
+            let mut h = a.cut_top(24.0);
+            a.cut_top(6.0);
+            if engine_running {
+                let rw = ui.p.measure("Wallpaper Engine", 12.5, 400) + 4.0;
+                ui.right("Wallpaper Engine", h.cut_right(rw), 12.5, 400, c.dim);
+            }
+            let tw = ui.p.measure(tr("Wallpaper"), 15.0, 600);
+            ui.text(tr("Wallpaper"), h.cut_left(tw + 2.0), 15.0, 600, c.text);
+            if show_engine {
+                if let Some(exe) = st.wall_engine_exe.as_ref() {
+                    h.cut_left(6.0);
+                    ui.picture(&IconRef::App(exe.clone()), h.cut_left(20.0).center(18.0, 18.0));
+                }
+            }
             let has_engine = show_engine && (st.wall_engine || st.wallpapers.iter().any(|(p, _)| smooth_core::wallpaper_engine::is_project(p)));
             if has_engine && !engine_running {
                 let tabs = [

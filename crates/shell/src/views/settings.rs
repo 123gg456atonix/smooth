@@ -431,6 +431,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "pill.progress",
             "pill.player",
             "pill.lyrics",
+            "pill.clean_memory",
             "home.new_songs",
         ],
         Page::Apps => &[
@@ -967,6 +968,7 @@ fn pill(l: &mut List) {
         l.toggle(tr("Brightness"), tr("The pill shows it instead of the Windows bubble"), cfg.pill.brightness, |c| c.pill.brightness ^= true);
     }
     l.toggle(tr("Small changes"), tr("Caps Lock, Num Lock and another sound output show for a moment"), cfg.pill.changes, |c| c.pill.changes ^= true);
+    l.toggle(tr("Clean memory in pill menu"), tr("Adds a Clean memory button when you right-click the pill"), cfg.pill.clean_memory, |c| c.pill.clean_memory ^= true);
 }
 
 fn apps(l: &mut List) {

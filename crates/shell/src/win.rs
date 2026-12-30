@@ -17,7 +17,7 @@ use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Pointer::GetPointerType;
 use windows::Win32::UI::Input::{GetCurrentInputMessageSource, IMDT_TOUCHPAD, INPUT_MESSAGE_SOURCE};
-use windows::Win32::UI::Shell::{FrameworkInputPane, IFrameworkInputPane, IFrameworkInputPaneHandler, IFrameworkInputPaneHandler_Impl};
+use windows::Win32::UI::Shell::{DragFinish, DragQueryPoint, FrameworkInputPane, IFrameworkInputPane, IFrameworkInputPaneHandler, IFrameworkInputPaneHandler_Impl, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +255,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Release(me, Button::Middle, sx, sy));
             }
             WM_CAPTURECHANGED => push(Ev::Lost),
+            WM_DROPFILES => {
+                let d = HDROP(w.0 as _);
+                let files = smooth_platform::clipboard::dropped(d);
+                let mut pt = POINT::default();
+                let _ = DragQueryPoint(d, &mut pt);
+                let _ = ClientToScreen(h, &mut pt);
+                DragFinish(d);
+                if !files.is_empty() {
+                    let load = if files.iter().all(|f| smooth_platform::apps::starts_something(f)) { crate::drop::Load::Programs } else { crate::drop::Load::Files };
+                    push(Ev::Drop(me, load, (pt.x, pt.y), files, vec![], None));
+                }
+                return LRESULT(0);
+            }
             WM_MOUSEWHEEL => {
                 push(Ev::Wheel(me, Wheel::new((w.0 >> 16) as i16 as i32), x, y));
             }
