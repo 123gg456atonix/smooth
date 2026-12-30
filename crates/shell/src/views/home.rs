@@ -98,7 +98,7 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
 /// How tall the list has to be for all that waits there. The same for every tab, so that they stay where they are when
 /// another one is chosen. What was copied is always a lot, and has a window of its own.
 fn needs(st: &State) -> f32 {
-    tabs(st).into_iter().map(|t| if t == Tab::Stash { 0.0 } else { rows(st, t) as f32 * row_height(t) + if t == Tab::Todo { 42.0 } else { 34.0 } }).fold(0.0, f32::max)
+    tabs(st).into_iter().map(|t| if t == Tab::Stash { 0.0 } else { tab_height(st, t) + if t == Tab::Todo { 42.0 } else { 34.0 } }).fold(0.0, f32::max)
 }
 /// Whether the whole month leaves no room for the lists.
 pub fn crowded_out(st: &State, ctx: Ctx) -> bool {
@@ -130,62 +130,88 @@ fn no_words(ui: &mut Ui, list: Rect) {
     ui.empty(list, g::TEXT, title, tr("They come from lrclib.net"));
 }
 
-/// Draws a compact theme-harmonized sun (solar phase) or moon (8 synodic phases) beside the greeting.
-fn draw_sky_icon(ui: &Ui, r: Rect, icon: smooth_core::sky::SkyIcon) {
+/// Draws a crisp theme-harmonized sun (with rays / horizon by solar phase) or moon (8 synodic phases) beside the greeting.
+pub(super) fn draw_sky_icon(ui: &mut Ui, r: Rect, icon: smooth_core::sky::SkyIcon) {
     use smooth_core::sky::{MoonPhase, SkyIcon, SolarPhase};
     let c = ui.c;
-    let (cx, cy, rad) = (r.cx(), r.cy(), r.w.min(r.h) * 0.36);
+    let dim = r.w.min(r.h);
+    let (cx, cy, rad) = (r.cx(), r.cy(), dim * 0.38);
     match icon {
         SkyIcon::Sun(phase) => {
             let core = match phase {
                 SolarPhase::Sunrise => c.warn.mix(c.bad, 0.35),
-                SolarPhase::Morning => c.warn.mix(c.text, 0.15),
+                SolarPhase::Morning => c.warn.mix(c.text, 0.12),
                 SolarPhase::Noon => c.warn,
-                SolarPhase::Afternoon => c.warn.mix(c.accent, 0.18),
-                SolarPhase::Sunset => c.bad.mix(c.warn, 0.45),
+                SolarPhase::Afternoon => c.warn.mix(c.bad, 0.16),
+                SolarPhase::Sunset => c.bad.mix(c.warn, 0.42),
             };
-            let glow = core.alpha(0.28);
-            ui.p.circle(cx, cy, rad * 1.38, glow);
-            ui.p.circle(cx, cy, rad * (if phase == SolarPhase::Noon { 1.0 } else { 0.88 }), core);
+            if matches!(phase, SolarPhase::Sunrise | SolarPhase::Sunset) {
+                // Warm low sun peeking over a crisp horizon line with short upper rays.
+                let hy = cy + rad * 0.25;
+                ui.p.circle(cx, hy, rad * 1.15, core.alpha(0.24));
+                ui.p.clip(rect(r.x, r.y, r.w, hy - r.y));
+                ui.p.circle(cx, hy + rad * 0.08, rad * 0.68, core);
+                ui.p.unclip();
+                ui.p.fill(rect(cx - rad * 1.12, hy, rad * 2.24, 1.6), 0.8, core.mix(c.text, 0.15));
+                for deg in [-55.0_f32, -25.0, 0.0, 25.0, 55.0] {
+                    let a = (deg - 90.0).to_radians();
+                    let rx = cx + a.cos() * rad * 0.98;
+                    let ry = hy + a.sin() * rad * 0.98;
+                    ui.p.circle(rx, ry, (dim * 0.062).max(0.9), core);
+                }
+            } else {
+                // Crisp full vector sun with rays + soft warm halo.
+                ui.p.circle(cx, cy, rad * 1.22, core.alpha(0.24));
+                ui.p.icon(g::SUN, r.center(dim * 1.05, dim * 1.05), dim * 0.95, core);
+            }
         }
         SkyIcon::Moon(phase) => {
-            let lit = c.text.mix(c.accent, 0.25);
-            let dark = c.card.mix(c.text, 0.08);
-            if phase == MoonPhase::New {
-                ui.p.circle(cx, cy, rad, dark);
-                ui.p.stroke(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0), rad, 1.0, lit.alpha(0.45));
-                return;
-            }
-            ui.p.circle(cx, cy, rad, if matches!(phase, MoonPhase::Full) { lit } else { dark });
-            let shade = |off: f32| ui.p.circle(cx + off * rad, cy, rad * 0.92, dark);
+            let lit = c.text.mix(c.accent, 0.22);
+            let dark = smooth_core::color::rgb(if c.dark { 0x161925 } else { 0x2a3142 });
+            ui.p.circle(cx, cy, rad * 1.25, lit.alpha(if phase == MoonPhase::Full { 0.24 } else { 0.12 }));
             match phase {
-                MoonPhase::WaxingCrescent => {
-                    ui.p.circle(cx, cy, rad, lit);
-                    shade(-0.48);
+                MoonPhase::New => {
+                    ui.p.circle(cx, cy, rad, dark.alpha(0.85));
+                    ui.p.stroke(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0), rad, 1.1, lit.alpha(0.55));
+                    return;
+                }
+                MoonPhase::WaxingCrescent | MoonPhase::WaningCrescent => {
+                    // Use crisp vector crescent glyph so small sizes never look like a dot.
+                    ui.p.icon(g::MOON, r.center(dim, dim), dim * 0.85, lit);
+                    return;
                 }
                 MoonPhase::FirstQuarter => {
+                    ui.p.circle(cx, cy, rad, dark);
+                    ui.p.clip(rect(cx, cy - rad, rad, rad * 2.0));
                     ui.p.circle(cx, cy, rad, lit);
-                    ui.p.fill(rect(cx - rad, cy - rad, rad, rad * 2.0), 0.0, dark);
+                    ui.p.unclip();
+                }
+                MoonPhase::LastQuarter => {
+                    ui.p.circle(cx, cy, rad, dark);
+                    ui.p.clip(rect(cx - rad, cy - rad, rad, rad * 2.0));
+                    ui.p.circle(cx, cy, rad, lit);
+                    ui.p.unclip();
                 }
                 MoonPhase::WaxingGibbous => {
                     ui.p.circle(cx, cy, rad, lit);
-                    shade(-1.12);
+                    ui.p.clip(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0));
+                    ui.p.circle(cx - rad * 1.08, cy, rad * 0.92, dark);
+                    ui.p.unclip();
                 }
                 MoonPhase::WaningGibbous => {
                     ui.p.circle(cx, cy, rad, lit);
-                    shade(1.12);
+                    ui.p.clip(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0));
+                    ui.p.circle(cx + rad * 1.08, cy, rad * 0.92, dark);
+                    ui.p.unclip();
                 }
-                MoonPhase::LastQuarter => {
+                MoonPhase::Full => {
                     ui.p.circle(cx, cy, rad, lit);
-                    ui.p.fill(rect(cx, cy - rad, rad, rad * 2.0), 0.0, dark);
+                    ui.p.circle(cx - rad * 0.28, cy - rad * 0.22, rad * 0.18, lit.mix(dark, 0.22));
+                    ui.p.circle(cx + rad * 0.30, cy + rad * 0.18, rad * 0.14, lit.mix(dark, 0.18));
+                    ui.p.circle(cx + rad * 0.10, cy - rad * 0.38, rad * 0.10, lit.mix(dark, 0.16));
                 }
-                MoonPhase::WaningCrescent => {
-                    ui.p.circle(cx, cy, rad, lit);
-                    shade(0.48);
-                }
-                MoonPhase::New | MoonPhase::Full => {}
             }
-            ui.p.stroke(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0), rad, 0.8, lit.alpha(0.35));
+            ui.p.stroke(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0), rad, 0.9, lit.alpha(0.42));
         }
     }
 }
@@ -281,8 +307,7 @@ pub fn draw(ui: &mut Ui) {
                 Tab::Lyrics => no_words(ui, list),
             }
         } else {
-            let total_h = if on == Tab::Downloads { st.downloads.len() as f32 * 70.0 + if !st.steam_speeds.is_empty() { 92.0 } else { 0.0 } } else { rows as f32 * row_height(on) };
-            ui.out.body = Some((list, total_h));
+            ui.out.body = Some((list, tab_height(st, on)));
         }
     }
     if st.cfg.home.calendar {
@@ -529,13 +554,22 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Downloads => st.downloads.len() + usize::from(!st.steam_speeds.is_empty()),
     }
 }
+const DOWNLOAD_ROW: f32 = 70.0;
+const DOWNLOAD_CHART: f32 = 92.0;
+fn tab_height(st: &State, t: Tab) -> f32 {
+    if t == Tab::Downloads {
+        st.downloads.len() as f32 * DOWNLOAD_ROW + if !st.steam_speeds.is_empty() { DOWNLOAD_CHART } else { 0.0 }
+    } else {
+        rows(st, t) as f32 * row_height(t)
+    }
+}
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
         Tab::Notes => 62.0,
         Tab::Lyrics => 34.0,
-        Tab::Downloads => 74.0,
+        Tab::Downloads => DOWNLOAD_ROW,
     }
 }
 pub fn ago(st: &State, utc: i64) -> String {

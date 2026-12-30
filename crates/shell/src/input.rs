@@ -994,6 +994,9 @@ impl App {
             Slide::GlassSplay => self.slide_liquid(|c| c.look.glass_splay = (v * 100.0).round()),
             Slide::GlassBorder => self.slide_liquid(|c| c.look.glass_border = (v * 100.0).round()),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::StartIconSize => self.set(|c| {
+                c.search.icon_size = (smooth_core::config::SearchCfg::ICON_SIZE_MIN + (smooth_core::config::SearchCfg::ICON_SIZE_MAX - smooth_core::config::SearchCfg::ICON_SIZE_MIN) * v).round()
+            }),
         }
     }
     fn pick_accent_wheel(&mut self, r: Rect, x: f32, y: f32) {
@@ -1973,8 +1976,22 @@ impl App {
         } else if st.cfg.switcher.this_screen {
             list = nearby(list, |h| st.wins.iter().any(|w| w.hwnd == h && w.monitor == self.switch_on));
         }
-        let fg = wins::root_owner(wins::foreground());
+        let fg_raw = wins::foreground();
+        let fg = wins::root_owner(fg_raw);
         let on_desktop = wins::is_desktop(fg) || self.screens.iter().any(|s| s.input == fg);
+        if !on_desktop {
+            let live_fg = if list.contains(&fg_raw) { fg_raw } else { fg };
+            if list.contains(&live_fg) {
+                smooth_core::tasks::used(&mut self.recent, live_fg);
+                list = by_use(&stacked, &self.recent);
+                if same {
+                    let app = self.recent.first().and_then(|h| st.owner.get(h));
+                    list.retain(|h| app.is_some() && st.owner.get(h) == app);
+                } else if st.cfg.switcher.this_screen {
+                    list = nearby(list, |h| st.wins.iter().any(|w| w.hwnd == h && w.monitor == self.switch_on));
+                }
+            }
+        }
         let behind = wins::behind_desktop();
         let away = on_desktop || list.first().is_some_and(|h| wins::minimized(*h) || behind.contains(h));
         st.selected = begin(&list, &self.recent, away, back);

@@ -65,7 +65,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 }
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start can do so on its own.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
+    panel_owner(w).is_some() && (st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill || matches!(w, What::Quick(_)) && st.cfg.quick.float)
 }
 
 /// The island that normally expands, even when the panel is set to float.
@@ -105,7 +105,7 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
         w if in_the_middle(w) => layout::middle(ctx, s),
         w if centred(st, w) => views::start::middle(st, ctx, s),
         What::StartFolder(_) => p.from.center(s.0, s.1),
-        What::Note => p.from,
+        What::Note | What::Volume => p.from,
         What::Menu(_) => layout::at(st, ctx, p.from.x, p.from.y, s),
         // Magnified apps reach above the bar.
         What::Tip(_) => layout::above(st, ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
@@ -255,6 +255,7 @@ pub struct Overlay {
     sheet: Option<Surface>,
     menu: Option<Surface>,
     note: Option<Surface>,
+    vol: Option<Surface>,
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
@@ -355,6 +356,7 @@ impl Overlay {
             sheet: None,
             menu: None,
             note: None,
+            vol: None,
             tip: None,
             cargo: None,
             target: None,
@@ -468,7 +470,7 @@ impl Overlay {
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.vol, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             // As in `refresh`, one that fails does not keep the others from it.
             done = done.and(s.redo(&cx, &self.style));
         }
@@ -483,8 +485,14 @@ impl Overlay {
     }
 
     /// Capture regions for live Liquid Glass (`[bar, open panels]`).
+    /// Pads each region by the shader's maximum refraction pull + frost radius so curved bevels
+    /// never sample stale wallpaper pixels outside the live capture box.
     pub fn live_glass_areas(&self) -> crate::jobs::GlassAreas {
-        let room = 3.0 + self.style.liquid.map_or(0.0, |l| l.frost * self.scale);
+        let room = self.style.liquid.map_or(3.0, |l| {
+            let refr = l.depth * self.scale * (l.refraction / 100.0) * 1.45;
+            let frost = l.frost * self.scale;
+            refr.max(frost) + 8.0 * self.scale
+        });
         let screen = (self.m.w, self.m.h);
         if self.style.liquid.is_none() || self.side == Side::Gone {
             return [None, None];
@@ -497,27 +505,36 @@ impl Overlay {
             room,
             screen,
         );
-        let pop = smooth_core::live::around(
-            [&self.pop, &self.sheet, &self.menu, &self.note].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| {
-                let r = s.rect;
-                rect(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale)
-            }),
-            room + 16.0 * self.scale,
-            screen,
-        );
+        let now = Instant::now();
+        let both = |s: &Surface| {
+            let r = rect(s.rect.x * self.scale, s.rect.y * self.scale, s.rect.w * self.scale, s.rect.h * self.scale);
+            let c = s.glass.shape(now).rect;
+            if c.w >= 1.0 && c.h >= 1.0 {
+                let (x, y) = (r.x.min(c.x), r.y.min(c.y));
+                rect(x, y, r.right().max(c.right()) - x, r.bottom().max(c.bottom()) - y)
+            } else {
+                r
+            }
+        };
+        let pop =
+            smooth_core::live::around([&self.pop, &self.sheet, &self.menu, &self.note, &self.vol].into_iter().flatten().filter(|s| s.glass.visible()).map(both), room + 16.0 * self.scale, screen);
         [bar, pop]
     }
 
     pub fn refresh_raw_wall(&mut self, wall: &Rc<Bitmap>) {
+        self.refresh_raw_wall_at(wall, None);
+    }
+
+    pub fn refresh_raw_wall_at(&mut self, wall: &Rc<Bitmap>, dirty: Option<(i32, i32, i32, i32)>) {
         if self.style.liquid.is_none() {
             return;
         }
         self.style.raw_wall = Some(wall.clone());
-        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
-            let _ = s.glass.update_raw_wall(wall.clone());
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.vol, &self.tip, &self.cargo].into_iter().flatten()) {
+            let _ = s.glass.update_raw_wall_at(wall.clone(), dirty);
         }
         if let Some(b) = &self.band {
-            let _ = b.update_raw_wall(wall.clone());
+            let _ = b.update_raw_wall_at(wall.clone(), dirty);
         }
     }
 
@@ -526,7 +543,7 @@ impl Overlay {
             return;
         }
         self.style.liquid = Some(liq);
-        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.vol, &self.tip, &self.cargo].into_iter().flatten()) {
             let _ = s.glass.update_liquid(liq);
         }
         if let Some(b) = &self.band {
@@ -698,6 +715,11 @@ impl Overlay {
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
         let card = self.card(st).map(|c| Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, views::size(st, &sh, self.ctx, &What::Note)) });
+        let vol_card = (st.cfg.pill.volume_top && st.volume_until.is_some_and(|t| t > Instant::now())).then(|| {
+            let (vw, vh) = views::bar::VOLUME_POPUP;
+            let top = if self.edge == Edge::Top { layout::strip(st) + 12.0 } else { 22.0 };
+            Panel { what: What::Volume, monitor: self.m.id, from: rect((self.ctx.w - vw) * 0.5, top, vw, vh) }
+        });
         // On a screen where its island is left out, a panel floats.
         let owner = |w: &What| grows_from(st, w).filter(|o| st.islands_on(self.m.id).any(|i| i == *o));
         let grown = panel.as_ref().and_then(|p| Some((owner(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
@@ -869,6 +891,7 @@ impl Overlay {
             // It opens to where one reads on.
             (&mut self.menu, menu, (st.rtl as u8 as f32, 0.0)),
             (&mut self.note, card, (0.5, 0.5)),
+            (&mut self.vol, vol_card, (0.5, 0.0)),
             (&mut self.tip, tip, grow),
         ];
         for (slot, want, anchor) in slots {
@@ -1019,8 +1042,8 @@ impl Overlay {
         if self.cargo.is_some() {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            let (list, bounds) = self.wanted_pictures_at(Instant::now());
+            self.thumbs.show_in(&list, 9.0 * self.scale, bounds);
         }
 
         let k = self.scale;
@@ -1072,7 +1095,7 @@ impl Overlay {
     }
     /// After the screen was off: nothing may be left halfway.
     pub fn settle(&self) {
-        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.vol, &self.tip, &self.cargo].into_iter().flatten()) {
             let _ = s.glass.settle();
         }
     }
@@ -1082,13 +1105,31 @@ impl Overlay {
             self.recover_thumbs();
         }
     }
-    /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand. They
-    /// cannot travel with it: they go when it sets out, and come when it is there.
+    /// Preload live DWM thumbnails for all open windows so previews open instantaneously like Windows.
+    pub fn preload_thumbs(&mut self, hwnds: &[isize]) {
+        self.thumbs.preload(hwnds, (320.0 * self.scale, 180.0 * self.scale), 9.0 * self.scale);
+    }
+    /// Live pictures of windows belong to the compositor, not to our glass, so they are placed in lockstep
+    /// with the glass frame's live shape and clipped inside its bounds as it moves or resizes.
     fn pictures(&mut self, motion: Motion) {
         let list = self.wanted_pictures();
         let now = Instant::now();
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
+        let is_warm = self.thumbs.any(&list) || self.thumbs.warm(&list);
+        let delay = if is_warm {
+            Duration::ZERO
+        } else if self.sheet.is_some() {
+            motion.content_out() / 2
+        } else {
+            motion.popover().max(there)
+        };
+        if delay.is_zero() && !list.is_empty() {
+            self.thumbs_at = None;
+            self.thumbs_for.clear();
+            let (live_list, bounds) = self.wanted_pictures_at(now);
+            self.thumbs.show_in(&live_list, 9.0 * self.scale, bounds);
+            return;
+        }
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
@@ -1113,6 +1154,36 @@ impl Overlay {
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
         let k = self.scale;
         [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
+    }
+    /// Computes thumbnail rects locked to each surface's live animated frame (matching `Glass::pin`'s
+    /// anchor formula) and returns the live glass clip bounds while moving or resizing.
+    fn wanted_pictures_at(&self, now: Instant) -> (Vec<(isize, Rect)>, Option<Rect>) {
+        let k = self.scale;
+        let mut out = Vec::new();
+        let mut bounds = None;
+        for s in [&self.sheet, &self.pop, &self.cargo].into_iter().flatten() {
+            if s.page.out.thumbs.is_empty() {
+                continue;
+            }
+            let live = s.glass.shape(now).rect;
+            let dest = px(s.rect, k);
+            let (ax, ay) = s.glass.anchor();
+            // Match `Glass::pin`: `page_top_left = (g.px - page_w * ax, g.py - page_h * ay)`.
+            let ox = live.x + (live.w - dest.w) * ax;
+            let oy = live.y + (live.h - dest.h) * ay;
+            if !s.glass.settled(now) {
+                bounds = Some(live);
+            }
+            for (h, r) in &s.page.out.thumbs {
+                let p = px(*r, k);
+                out.push((*h, rect(p.x + ox, p.y + oy, p.w, p.h)));
+            }
+        }
+        (out, bounds)
+    }
+    /// True when any surface currently showing thumbnails still has a moving glass spring.
+    fn thumbs_moving(&self, now: Instant) -> bool {
+        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().any(|s| !s.page.out.thumbs.is_empty() && !s.glass.settled(now))
     }
 
     /// How thick the part of a hidden bar is that waits for the pointer.
@@ -1545,7 +1616,7 @@ impl Overlay {
     /// Cover no more of the screen than what is drawn needs. Whoever lets you pick a window, like the Snipping Tool,
     /// takes the topmost one under the pointer, and would find nothing but ours. Returns when to look again.
     fn fit(&mut self, now: Instant) -> Option<Instant> {
-        let open = [&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().any(|s| s.is_some())
+        let open = [&self.pop, &self.sheet, &self.menu, &self.note, &self.vol, &self.tip, &self.cargo].into_iter().any(|s| s.is_some())
             || self.bar.iter().any(|b| !matches!(b.1.what, What::Island(_)))
             || !self.leaving.is_empty()
             || !self.fading_drags.is_empty()
@@ -1578,7 +1649,7 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.vol, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }
         soon(self.band.as_ref().and_then(|b| b.tick(now).ok().flatten()));
@@ -1604,8 +1675,16 @@ impl Overlay {
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            let (list, bounds) = self.wanted_pictures_at(now);
+            self.thumbs.show_in(&list, 9.0 * self.scale, bounds);
+        } else if self.thumbs_at.is_none() {
+            let (list, bounds) = self.wanted_pictures_at(now);
+            if !list.is_empty() && !self.thumbs.shows_in(&list, bounds) {
+                self.thumbs.show_in(&list, 9.0 * self.scale, bounds);
+            }
+        }
+        if self.thumbs_at.is_none() && self.thumbs_moving(now) {
+            soon(Some(now + Duration::from_millis(8)));
         }
         soon(self.thumbs_at);
         let panels = &self.panels;

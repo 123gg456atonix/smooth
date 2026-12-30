@@ -499,6 +499,7 @@ pub struct Look {
     /// How taskbar icons animate on press and launch.
     pub press: PressStyle,
     pub marquee: bool,
+    pub roll_digits: bool,
     pub saving: Saving,
     pub album_colour: bool,
 }
@@ -576,6 +577,8 @@ pub struct Bar {
     pub gpu: GpuShows,
     /// The name of the graphics card to measure. Empty is the busiest one.
     pub card: String,
+    /// Screen time since signing in, and not that of today.
+    pub since_sign_in: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -945,6 +948,8 @@ pub struct PillCfg {
     pub lyrics: bool,
     /// Opt-in Clean memory button in the pill / bar right-click menu.
     pub clean_memory: bool,
+    /// Show the transient volume indicator at the top of the screen instead of the pill.
+    pub volume_top: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -961,6 +966,8 @@ pub struct QuickCfg {
     pub chime: bool,
     /// What can be pulled out, while there is something.
     pub drives: bool,
+    /// Float Quick Settings above the bar so Weather and clock stay visible.
+    pub float: bool,
 }
 
 impl QuickCfg {
@@ -1016,6 +1023,8 @@ pub struct WeatherCfg {
 #[serde(default)]
 pub struct SearchCfg {
     pub engine: Engine,
+    /// Whether typing in Start also offers a web search result.
+    pub web: bool,
     /// The address of a search of one's own, with `%s` in it.
     pub own: String,
     pub files: bool,
@@ -1025,6 +1034,8 @@ pub struct SearchCfg {
     pub windows_start: bool,
     pub start_at: StartAt,
     pub start_size: StartSize,
+    /// Size of app icons in Start's pinned/all-apps grid (`28..=56` px).
+    pub icon_size: f32,
     pub pinned: bool,
     pub recent: bool,
     /// Buttons for the user's own folders at the bottom of Start.
@@ -1052,6 +1063,8 @@ pub struct Alerts {
     pub card: Corner,
     /// Keep the banners of Windows off the screen meanwhile.
     pub only_ours: bool,
+    /// Show a pill hint once when a wireless peripheral drops to 15% or less.
+    pub low_battery: bool,
     /// Tell about a window that flashes, too.
     pub flashing: bool,
     /// Where, while the bar is on every screen.
@@ -1161,18 +1174,18 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
-            material: Material::Blur,
+            material: Material::Glass,
             glass: Glass::Live,
-            tint: 0.62,
+            tint: 0.54,
             shadow: true,
-            shadow_radius: 34.0,
-            shadow_opacity: 1.0,
+            shadow_radius: 10.0,
+            shadow_opacity: 0.10,
             shadows: None,
             corners: 100.0,
             border: Border::Normal,
-            glass_refraction: 68.0,
-            glass_depth: 38.0,
-            glass_dispersion: 48.0,
+            glass_refraction: 100.0,
+            glass_depth: 33.0,
+            glass_dispersion: 21.0,
             glass_frost: 0.0,
             glass_light_angle: -45.0,
             glass_light_intensity: 54.0,
@@ -1186,6 +1199,7 @@ impl Default for Look {
             press: PressStyle::Bubbly,
             saving: Saving::Windows,
             marquee: true,
+            roll_digits: false,
             album_colour: true,
         }
     }
@@ -1238,6 +1252,7 @@ impl Default for Bar {
             scrolling: Scrolling::Volume,
             gpu: GpuShows::Load,
             card: String::new(),
+            since_sign_in: false,
             pins: None,
             hidden_apps: vec![],
             always_show: vec![],
@@ -1262,6 +1277,7 @@ impl Default for QuickCfg {
             all_screens: false,
             chime: false,
             drives: true,
+            float: false,
         }
     }
 }
@@ -1293,7 +1309,8 @@ impl Default for PillCfg {
             progress: false,
             player: false,
             lyrics: false,
-            clean_memory: false,
+            clean_memory: true,
+            volume_top: false,
         }
     }
 }
@@ -1324,12 +1341,14 @@ impl Default for SearchCfg {
     fn default() -> Self {
         Self {
             engine: Engine::Google,
+            web: true,
             own: String::new(),
             files: true,
             everything: false,
             windows_start: false,
             start_at: StartAt::Pill,
             start_size: StartSize::Normal,
+            icon_size: Self::ICON_SIZE_DEFAULT,
             pinned: true,
             recent: true,
             places: false,
@@ -1339,6 +1358,11 @@ impl Default for SearchCfg {
             hidden: vec![],
         }
     }
+}
+impl SearchCfg {
+    pub const ICON_SIZE_MIN: f32 = 28.0;
+    pub const ICON_SIZE_MAX: f32 = 56.0;
+    pub const ICON_SIZE_DEFAULT: f32 = 40.0;
 }
 impl Alerts {
     pub fn of(&self, by: Maker) -> Agents {
@@ -1361,6 +1385,7 @@ impl Default for Alerts {
             sound: false,
             card: Corner::Off,
             only_ours: false,
+            low_battery: true,
             flashing: false,
             screen: TellOn::All,
             codes: true,
@@ -1507,14 +1532,14 @@ impl Config {
             self.look.shadow = pct > 0.0;
             self.look.shadow_opacity = pct / 100.0;
         }
-        self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0).round() } else { 34.0 };
-        self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 1.0 };
+        self.look.shadow_radius = if self.look.shadow_radius.is_finite() { self.look.shadow_radius.clamp(0.0, 64.0).round() } else { 10.0 };
+        self.look.shadow_opacity = if self.look.shadow_opacity.is_finite() { self.look.shadow_opacity.clamp(0.0, 1.0) } else { 0.10 };
         let corners = &mut self.look.corners;
         *corners = if corners.is_finite() { corners.clamp(0.0, 100.0).round() } else { 100.0 };
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
-        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 68.0);
-        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 38.0);
-        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 48.0);
+        self.look.glass_refraction = clamp(self.look.glass_refraction, 0.0, 100.0, 100.0);
+        self.look.glass_depth = clamp(self.look.glass_depth, 4.0, 60.0, 33.0);
+        self.look.glass_dispersion = clamp(self.look.glass_dispersion, 0.0, 100.0, 21.0);
         self.look.glass_frost = clamp(self.look.glass_frost, 0.0, 24.0, 0.0);
         self.look.glass_light_angle = clamp(self.look.glass_light_angle, -180.0, 180.0, -45.0);
         self.look.glass_light_intensity = clamp(self.look.glass_light_intensity, 0.0, 100.0, 54.0);
@@ -1529,6 +1554,7 @@ impl Config {
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
         self.feeds.remember = self.feeds.remember.clamp(10, 1000);
+        self.search.icon_size = clamp(self.search.icon_size, SearchCfg::ICON_SIZE_MIN, SearchCfg::ICON_SIZE_MAX, SearchCfg::ICON_SIZE_DEFAULT).round();
     }
     /// The settings after somebody else changed the file. `None` while it is not whole: an editor may be halfway through, and a slip
     /// must not throw away what is in use.
@@ -1942,7 +1968,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
-        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", 100.0));
+        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.54, "Ola", 100.0));
         for must in [Island::Pill, Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }

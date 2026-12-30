@@ -207,7 +207,38 @@ fn watch_airplane(tx: Sender<Cmd>) {
         return;
     }
     let k = k.0 as isize;
-    crate::util::thread("airplane", move || while unsafe { RegNotifyChangeKeyValue(HKEY(k as _), false, REG_NOTIFY_CHANGE_LAST_SET, None, false) }.is_ok() && tx.send(Cmd::Refresh).is_ok() {});
+    let Ok(ev) = (unsafe { windows::Win32::System::Threading::CreateEventW(None, false, false, None) }) else {
+        unsafe {
+            let _ = windows::Win32::System::Registry::RegCloseKey(HKEY(k as _));
+        }
+        return;
+    };
+    let ev_raw = ev.0 as isize;
+    if unsafe { RegNotifyChangeKeyValue(HKEY(k as _), false, REG_NOTIFY_CHANGE_LAST_SET, Some(ev), true) }.is_err() {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(ev);
+            let _ = windows::Win32::System::Registry::RegCloseKey(HKEY(k as _));
+        }
+        return;
+    }
+    if !crate::watch::register(
+        ev,
+        move || {
+            if tx.send(Cmd::Refresh).is_err() {
+                return false;
+            }
+            unsafe { RegNotifyChangeKeyValue(HKEY(k as _), false, REG_NOTIFY_CHANGE_LAST_SET, Some(HANDLE(ev_raw as _)), true).is_ok() }
+        },
+        move || unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(HANDLE(ev_raw as _));
+            let _ = windows::Win32::System::Registry::RegCloseKey(HKEY(k as _));
+        },
+    ) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(ev);
+            let _ = windows::Win32::System::Registry::RegCloseKey(HKEY(k as _));
+        }
+    }
 }
 
 fn status(n: &mut Net) {

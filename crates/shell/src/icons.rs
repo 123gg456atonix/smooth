@@ -49,7 +49,39 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
         return image::load(key, SIZE.load(Relaxed).max(96) as u32).ok().map(round);
     }
     // Without an icon in the program Windows would only give a blank one.
+    let cache_size = SIZE.load(Relaxed);
+    let cache_light = LIGHT.load(Relaxed);
+    let cache_round = ROUND.load(Relaxed);
+    if let Some(p) = disk_get(key, cache_size, cache_light, cache_round) {
+        return Some(p);
+    }
     let own = window.filter(|_| matches!(ext.as_str(), "exe" | "lnk") && !apps::has_icon(key)).and_then(wins::icon);
-    let app = || apps::icon(key, SIZE.load(Relaxed), LIGHT.load(Relaxed));
-    own.or_else(app).or_else(|| apps::sender_icon(key)).or_else(|| window.and_then(wins::icon)).map(round)
+    let app = || apps::icon(key, cache_size, cache_light);
+    let loaded = own.or_else(app).or_else(|| apps::sender_icon(key)).or_else(|| window.and_then(wins::icon)).map(round)?;
+    disk_put(key, cache_size, cache_light, cache_round, &loaded);
+    Some(loaded)
+}
+
+fn cache_path(key: &str, size: i32, light: bool, round: bool) -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(smooth_core::APP).join("cache").join("icons");
+    let mtime = std::fs::metadata(key).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in format!("{key}\0{size}\0{light}\0{round}\0{mtime}").bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    Some(dir.join(format!("{h:016x}.png")))
+}
+
+fn disk_get(key: &str, size: i32, light: bool, round: bool) -> Option<Pixels> {
+    let path = cache_path(key, size, light, round)?;
+    path.is_file().then(|| image::load(&path.to_string_lossy(), size.max(96) as u32).ok()).flatten()
+}
+
+fn disk_put(key: &str, size: i32, light: bool, round: bool, pixels: &Pixels) {
+    let Some(path) = cache_path(key, size, light, round) else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = image::save_png(&path, pixels);
 }

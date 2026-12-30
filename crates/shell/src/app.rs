@@ -459,6 +459,8 @@ impl App {
         st.stash = store::load_with(&file(STASH), vault::unseal);
         st.stash.most = Some(st.cfg.feeds.remember);
         st.screen = store::load(&file(SCREEN));
+        // Nobody knows when: then it counts from now on.
+        st.screen.signed_in(util::session::signed_in().unwrap_or_else(util::now));
         st.habits = store::load(&file(HABITS));
         st.contrast = util::contrast();
         st.battery = power::battery();
@@ -1577,7 +1579,14 @@ impl App {
         }
         // A window can belong to another one and still have a place of its own in the list.
         let own = self.st.wins.iter().any(|w| w.hwnd == front);
-        smooth_core::tasks::used(&mut self.recent, if own { front } else { h });
+        let target = if own { front } else { h };
+        if self.st.wins.iter().any(|w| w.hwnd == target) {
+            smooth_core::tasks::used(&mut self.recent, target);
+        } else {
+            // A brand-new window may not be in `st.wins` yet; refresh so it is tracked properly instead of
+            // letting a transient splash/popup poison `recent[0]`.
+            self.after(Tick::Windows, 40);
+        }
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
@@ -1735,6 +1744,7 @@ impl App {
             Msg::NotSaved(p) => self.not_saved(&p),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
+                self.activated();
                 self.tray_foreground(false);
                 self.replace_start();
                 self.look_at_keyboard();
@@ -1798,6 +1808,21 @@ impl App {
             }
             Msg::PeripheralBatteries(devices) => {
                 if st.peripheral_batteries.as_ref() != Some(&devices) {
+                    if st.cfg.alerts.low_battery {
+                        for d in &devices {
+                            if d.charging || d.percent.is_some_and(|p| p >= 20) {
+                                st.low_battery_warned.remove(&d.name);
+                            } else if let Some(p) = d.percent.filter(|p| *p <= 15 && d.live) {
+                                if st.low_battery_warned.insert(d.name.clone()) {
+                                    st.hint =
+                                        Some(Hint {
+                                            glyph: crate::ui::g::BATTERY[1], what: format!("{} · {}%", d.name, p), how: tr("Battery is low"), until: Instant::now() + Duration::from_secs(6)
+                                        });
+                                    self.dirty |= topic::PILL;
+                                }
+                            }
+                        }
+                    }
                     st.peripheral_batteries = Some(devices);
                     self.dirty |= topic::POWER;
                 }
@@ -2069,7 +2094,7 @@ impl App {
                     if let Some(bmp) = self.raw_walls.get(&piece.screen) {
                         if smooth_compose::LiquidGpu::patch(bmp, at, &piece.p.bgra) {
                             if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == piece.screen) {
-                                s.refresh_raw_wall(bmp);
+                                s.refresh_raw_wall_at(bmp, Some(at));
                             }
                         }
                     }
@@ -2655,7 +2680,15 @@ impl App {
         let new: Vec<isize> = list.iter().rev().map(|w| w.hwnd).filter(|h| !st.opened.contains(h)).collect();
         st.opened.extend(new);
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
-        self.recent.retain(|h| wins::exists(*h));
+        let open_hwnds: Vec<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+        for s in &mut self.screens {
+            s.preload_thumbs(&open_hwnds);
+        }
+        self.recent.retain(|h| self.st.wins.iter().any(|w| w.hwnd == *h) || (wins::exists(*h) && wins::elsewhere(*h)));
+        if self.recent.is_empty() && !self.st.wins.is_empty() {
+            // Seed initial Alt+Tab order from live front-to-back Z-order on startup.
+            self.recent = self.st.wins.iter().map(|w| w.hwnd).collect();
+        }
         for h in self.switch_all.clone() {
             if !self.st.wins.iter().any(|w| w.hwnd == h) {
                 self.unlist(h);

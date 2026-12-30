@@ -82,17 +82,20 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
     /// Text in the space `like` would take, so that the island does not twitch with every digit.
     fn sized(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color) {
+        self.reading("", s, like, size, weight, col);
+    }
+    fn reading(&mut self, key: &str, s: &str, like: &str, size: f32, weight: u16, col: Color) {
         if self.down {
             // Smaller, if it has to be, but with the same height.
             let fit = (self.h - 7.0) / self.wide(s, size, weight).max(self.wide(like, size, weight)).max(1.0);
-            return self.add((size * 1.2).ceil(), |ui, r| ui.center(s, r, (size * fit.min(1.0) * 4.0).floor().max(32.0) / 4.0, weight, col));
+            return self.add((size * 1.2).ceil(), |ui, r| ui.number(key, s, r, Ui::style((size * fit.min(1.0) * 4.0).floor().max(32.0) / 4.0, weight, col, Align::Center)));
         }
         let w = self.wide(s, size, weight).max(self.wide(like, size, weight)).ceil() + 1.0;
         let sh = self.sh;
         self.add(w, |ui, r| {
             // Each in the middle of the island, two sizes next to each other could be a pixel apart. What is bigger stands alone.
             let up = if size < 14.0 { sh.baseline(s, size, weight) - sh.baseline("0", 13.0, 400) } else { 0.0 };
-            ui.text(s, r.offset(0.0, -up), size, weight, col)
+            ui.number(key, s, r.offset(0.0, -up), Ui::style(size, weight, col, Align::Left))
         });
     }
     fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
@@ -224,7 +227,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                 .collect();
             all.join(comma())
         }
-        Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::ScreenTime => span(st.screen.total(st.screen_of(0))),
         Island::Batteries => st
             .device_batteries()
             .iter()
@@ -612,11 +615,11 @@ fn short(f: &mut Flow, form: Meters, glyph: char, v: f32, says: &str, like: &str
     let c = f.c;
     if form == Meters::Number {
         let w = f.wide(says, 13.0, 600).max(f.wide(like, 13.0, 600)).ceil() + 1.0;
-        return f.add(w, |ui, r| ui.center(says, r, 13.0, 600, if v > 0.8 { load_color(&c, v) } else { c.text }));
+        return f.add(w, |ui, r| ui.number("load", says, r, Ui::style(13.0, 600, if v > 0.8 { load_color(&c, v) } else { c.text }, Align::Center)));
     }
     gauge(f, v, glyph);
     f.step(6.0);
-    f.sized(says, like, 13.0, 600, c.text);
+    f.reading("load", says, like, 13.0, 600, c.text);
 }
 /// How much of some memory is taken.
 fn filled(f: &mut Flow, form: Meters, glyph: char, used: u64, total: u64) {
@@ -626,11 +629,11 @@ fn filled(f: &mut Flow, form: Meters, glyph: char, used: u64, total: u64) {
     }
     gauge(f, v, glyph);
     f.gap(8.0);
-    f.sized(&percent(v), &percent(1.0), 13.0, 600, c.text);
+    f.reading("load", &percent(v), &percent(1.0), 13.0, 600, c.text);
     f.gap(6.0);
     // As wide as with a digit after the point, which is not always there.
     const GB: u64 = 1 << 30;
-    f.sized(&bytes(used), &bytes(total / GB * GB + GB * 4 / 5), 12.5, 400, c.dim);
+    f.reading("used", &bytes(used), &bytes(total / GB * GB + GB * 4 / 5), 12.5, 400, c.dim);
 }
 /// How hard something works, now and lately. `None`: nobody knows.
 fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std::collections::VecDeque<f32>) {
@@ -640,7 +643,7 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
     }
     f.add(17.0, |ui, r| sign(ui, glyph, r, 15.0, c.dim));
     f.gap(7.0);
-    f.sized(&says, &percent(1.0), 13.0, 600, c.text);
+    f.reading("load", &says, &percent(1.0), 13.0, 600, c.text);
     f.gap(8.0);
     f.add(52.0, |ui, r| curve(ui, rect(r.x, 11.0, r.w, r.h - 22.0), lately, 30, 1.6));
 }
@@ -732,7 +735,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                                 };
                                 if number {
                                     f.step(3.0);
-                                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
+                                    f.reading("battery", &smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
                                 }
                             }
                             _ => {}
@@ -761,7 +764,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 if st.cfg.status.two_lines && !date.is_empty() {
                     let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
                     return f.add(w, |ui, r| {
-                        ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
+                        ui.number("clock", &time, rect(r.x, r.cy() - 16.0, r.w, 17.0), Ui::style(12.5, 600, c.text, Align::Center));
                         ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
                     });
                 }
@@ -769,7 +772,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.text(&date, 13.0, 400, c.dim);
                     f.gap(7.0);
                 }
-                f.sized(&time, &like, 13.5, 600, c.text);
+                f.reading("clock", &time, &like, 13.5, 600, c.text);
             });
             f.gap(6.0);
             return;
@@ -800,7 +803,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.add(17.0, |ui, r| sign(ui, CARD, r, 15.0, c.dim));
                     f.step(7.0);
                 }
-                f.sized(&temperature(st, *t), &temperature(st, 88.0), 13.0, 600, c.text);
+                f.reading("temperature", &temperature(st, *t), &temperature(st, 88.0), 13.0, 600, c.text);
             }
             (g, _) => busy(f, form, CARD, g.map(|g| g.load), st.gpu.of(g.map_or(0, |g| g.id))),
         },
@@ -813,14 +816,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 DiskShows::Free => {
                     gauge(f, v, g::DISK);
                     f.gap(8.0);
-                    f.text(&bytes(d.free), 13.0, 600, c.text);
+                    f.reading("free", &bytes(d.free), "", 13.0, 600, c.text);
                     f.gap(5.0);
                     f.text(tr("free"), 12.5, 400, c.dim);
                 }
                 DiskShows::Activity => {
                     gauge(f, d.busy, g::DISK);
                     f.gap(8.0);
-                    f.sized(&percent(d.busy), &percent(1.0), 13.0, 600, c.text);
+                    f.reading("load", &percent(d.busy), &percent(1.0), 13.0, 600, c.text);
                 }
             }
         }
@@ -834,7 +837,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(14.0, |ui, r| {
                     let mut l = r.center(w + 9.0, r.h);
                     ui.text(&way.to_string(), l.cut_left(9.0), 11.0, 600, c.accent);
-                    ui.text(n, l, 12.0, 600, c.text);
+                    ui.number(if way == '↓' { "down" } else { "up" }, n, l, Ui::style(12.0, 600, c.text, Align::Left));
                 });
                 f.text(unit, 10.0, 400, c.dim);
             }
@@ -847,7 +850,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 for (way, v, y) in &lines {
                     let l = rect(r.x, r.cy() + y, r.w, 14.0);
                     ui.text(way, l, 11.5, 600, c.accent);
-                    ui.text(v, rect(l.x + 13.0, l.y, w, l.h), 11.5, 400, c.text);
+                    ui.number(way, v, rect(l.x + 13.0, l.y, w, l.h), Ui::style(11.5, 400, c.text, Align::Left));
                 }
             });
         }
@@ -855,7 +858,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
                 f.text(&glyph.to_string(), 13.0, 600, c.accent);
                 f.gap(4.0);
-                f.sized(&speed(&st.cfg.bar, v), &wide_speed(&st.cfg.bar), 12.5, 400, c.text);
+                f.reading(if glyph == '↓' { "down" } else { "up" }, &speed(&st.cfg.bar, v), &wide_speed(&st.cfg.bar), 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
             }
         }
@@ -914,7 +917,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 for (i, w) in windows.iter().enumerate() {
                     f.step(if i > 0 { 6.0 } else { 0.0 });
                     // A limit changes every few minutes, not all the time like a load, so no room is kept for more digits.
-                    f.sized(&percent(cfg.shown(w.used / 100.0)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
+                    f.reading(&format!("{}:{i}", p.id), &percent(cfg.shown(w.used / 100.0)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
                 }
                 if let Some(b) = p.balance.as_ref().filter(|_| !ringed) {
                     f.text(&b.text(), 13.0, 600, if b.amount > 0.0 { c.text } else { c.bad });
@@ -955,21 +958,21 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         // Only the app used most, and the hours above the minutes.
         Island::ScreenTime if f.down => {
-            for (id, _) in st.screen.top(day, 1) {
+            for (id, _) in st.screen.top(st.screen_of(0), 1) {
                 f.add(24.0, |ui, r| ui.picture(&IconRef::App(id), r.center(20.0, 20.0)));
                 f.gap(2.0);
             }
-            for part in span(st.screen.total(day)).split(' ') {
+            for part in span(st.screen.total(st.screen_of(0))).split(' ') {
                 f.text(part, 12.5, 600, c.text);
             }
         }
         Island::ScreenTime => {
-            for (id, _) in st.screen.top(day, 3) {
+            for (id, _) in st.screen.top(st.screen_of(0), 3) {
                 f.add(20.0, |ui, r| ui.picture(&IconRef::App(id), r.center(20.0, 20.0)));
                 f.gap(3.0);
             }
             f.gap(5.0);
-            f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
+            f.text(&span(st.screen.total(st.screen_of(0))), 13.0, 600, c.text);
         }
         Island::Wallpaper => {
             f.x = 5.0;
@@ -1229,6 +1232,37 @@ pub fn doing(p: Phase) -> &'static str {
         Phase::Working | Phase::Idle => tr("At work"),
     }
 }
+pub const VOLUME_POPUP: (f32, f32) = (224.0, 44.0);
+/// Standalone top-of-screen volume indicator when `pill.volume_top` is enabled.
+pub fn volume_popup(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(14.0, 0.0);
+    let v = match &st.louder {
+        Some((id, v)) => {
+            ui.picture(&IconRef::App(id.clone()), a.cut_left(20.0).center(18.0, 18.0));
+            *v
+        }
+        None => {
+            ui.p.icon(volume_glyph(st), a.cut_left(20.0), 16.0, c.text);
+            if st.sound.muted {
+                0.0
+            } else {
+                st.sound.volume
+            }
+        }
+    };
+    a.cut_left(10.0);
+    let pct = format!("{}%", (v * 100.0).round() as u32);
+    ui.right(&pct, a.cut_right(38.0), 12.5, 600, c.text);
+    a.cut_right(10.0);
+    let bar_r = a.center(a.w, 6.0);
+    ui.p.fill(bar_r, 3.0, c.track);
+    let fill_w = (bar_r.w * v.clamp(0.0, 1.0)).max(0.0);
+    if fill_w > 0.5 {
+        ui.p.fill(rect(bar_r.x, bar_r.y, fill_w, bar_r.h), 3.0, c.accent);
+    }
+}
+
 pub fn greeting(st: &State) -> String {
     let hello = match minutes(st.now) / 60 {
         5..=11 => tr("Good morning"),
@@ -1397,9 +1431,16 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             _ => {
                 let words = resting(st);
                 let w = f.sh.measure(&words, 13.5, 600, None).0.ceil() + 1.0;
-                f.gap(18.0);
-                f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
-                f.gap(9.0);
+                if st.cfg.pill.at_rest == AtRest::Greeting {
+                    let now = st.now;
+                    f.gap(13.0);
+                    f.add(16.0, move |ui, r| super::home::draw_sky_icon(ui, r.center(16.0, 16.0), smooth_core::sky::icon_for(now)));
+                    f.gap(6.0);
+                } else {
+                    f.gap(18.0);
+                    f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
+                    f.gap(9.0);
+                }
                 f.add(w.min(WORDS_W), |ui, r| ui.text(&words, r, 13.5, 600, c.text));
                 if st.cfg.alerts.do_not_disturb {
                     f.gap(10.0);
@@ -1528,7 +1569,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             });
             f.gap(10.0);
             let like = if t.counts_up() { time.replace(|c: char| c.is_ascii_digit(), "0") } else { countdown(t.total) };
-            f.sized(&time, &like, 15.0, 600, c.text);
+            f.reading("timer", &time, &like, 15.0, 600, c.text);
             f.gap(8.0);
             f.text(
                 if t.paused.is_some() {
@@ -1755,7 +1796,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                 );
             });
             f.gap(2.0);
-            f.sized(&time, &time.replace(|c: char| c.is_ascii_digit(), "0"), 12.5, 600, c.text);
+            f.reading("timer", &time, &time.replace(|c: char| c.is_ascii_digit(), "0"), 12.5, 600, c.text);
             f.gap(9.0);
         }
         Pill::Next(start, _) => {
@@ -1789,10 +1830,11 @@ fn lines(f: &mut Flow, time: &str, date: &str) {
     let numbers = time.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty());
     for (i, n) in numbers.enumerate() {
         // The seconds are not as important.
+        let key = ["clock-hour", "clock-minute", "clock-second"].get(i).copied().unwrap_or("");
         if i < 2 {
-            f.text(n, 17.0, 600, c.text);
+            f.reading(key, n, n, 17.0, 600, c.text);
         } else {
-            f.text(n, 12.0, 400, c.dim);
+            f.reading(key, n, n, 12.0, 400, c.dim);
         }
     }
     let half: String = time.chars().filter(|c| c.is_alphabetic() || *c == '.').collect();
@@ -1827,7 +1869,7 @@ fn level(f: &mut Flow, v: f32, wide: f32) {
         ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
     });
     f.gap(12.0);
-    f.sized(&percent(v), "100%", 13.0, 600, c.text);
+    f.reading("level", &percent(v), "100%", 13.0, 600, c.text);
     f.gap(16.0);
 }
 
