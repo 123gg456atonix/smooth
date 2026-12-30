@@ -2094,7 +2094,7 @@ impl App {
                     if let Some(bmp) = self.raw_walls.get(&piece.screen) {
                         if smooth_compose::LiquidGpu::patch(bmp, at, &piece.p.bgra) {
                             if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == piece.screen) {
-                                s.refresh_raw_wall(bmp);
+                                s.refresh_raw_wall_at(bmp, Some(at));
                             }
                         }
                     }

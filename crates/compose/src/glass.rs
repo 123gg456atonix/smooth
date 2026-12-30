@@ -317,13 +317,26 @@ impl Glass {
     }
 
     pub fn update_raw_wall(&self, wall: Rc<Bitmap>) -> Result<()> {
+        self.update_raw_wall_at(wall, None)
+    }
+    /// Updates the raw backdrop texture and re-bakes only if `dirty` is `None` (full frame) or
+    /// intersects this surface's refracted bevel area. Prevents unrelated islands from re-presenting.
+    pub fn update_raw_wall_at(&self, wall: Rc<Bitmap>, dirty: Option<(i32, i32, i32, i32)>) -> Result<()> {
         let mut slot = self.liquid_cache.borrow_mut();
         let Some(cache) = slot.as_mut() else { return Ok(()) };
         cache.wall = Some(wall);
-        cache.last_key = None;
+        let pad = (cache.params.depth * cache.scale * (cache.params.refraction / 100.0).max(0.15) * 1.45).max(cache.params.frost * cache.scale) + 4.0;
+        let cur = self.shape(Instant::now());
+        let touches = dirty.is_none_or(|(dx, dy, dw, dh)| {
+            let (l, t, r, b) = (cur.rect.x - pad, cur.rect.y - pad, cur.rect.right() + pad, cur.rect.bottom() + pad);
+            let (dl, dt, dr, db) = (dx as f32, dy as f32, (dx + dw) as f32, (dy + dh) as f32);
+            dl < r && dr > l && dt < b && db > t
+        });
+        if touches {
+            cache.last_key = None;
+        }
         drop(slot);
-        if self.visible() {
-            let cur = self.shape(Instant::now());
+        if touches && self.visible() {
             let _ = self.bake_liquid(cur, true);
         }
         Ok(())

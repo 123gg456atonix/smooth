@@ -1247,42 +1247,51 @@ fn glass_loop(link: &Link) {
                         eye.caps = Magnifiers::new(&t.exclude);
                     }
                     let (mut news, mut again) = (None, false);
+                    let mut confirm_buf = Vec::new();
                     if let Some(c) = eye.caps.next(slot == 0 && eye.rush.fast(began.elapsed()), Magnifiers::MOST + t.screens.len().saturating_sub(1), &t.exclude) {
                         c.resize(aw, ah);
                         c.set_excluded(&t.exclude);
                         if c.capture_into(x + ax, y + ay, &mut eye.spare) {
                             news = if eye.last.len() == eye.spare.len() { live::changed(&eye.last, &eye.spare, aw as usize) } else { Some((0, 0, aw, ah)) };
-                            std::mem::swap(&mut eye.last, &mut eye.spare);
                         } else {
                             again = c.in_doubt();
                         }
                     }
                     if let Some(n) = news {
-                        // Confirm only full-width narrow horizontal torn bands (not small cursor/hover updates)
-                        // so normal partial updates never stall on DwmFlush() or double-capture.
-                        let torn_candidate = slot == 1 && !eye.last.is_empty() && n.2 == aw && n.3 < ah && n.3 <= 96;
-                        let (confirmed, restore_spare) = if torn_candidate {
+                        // Never overwrite `eye.last` until the candidate frame in `eye.spare` is verified.
+                        // Confirm full-width partial-height bands (common DWM/translucent-window tears during redraw)
+                        // using a separate confirm buffer so a rejected tear can never poison `eye.last`.
+                        let torn_candidate = slot == 1 && !eye.last.is_empty() && n.2 == aw && n.3 < ah && n.3 <= ah / 2;
+                        let confirmed = if torn_candidate {
                             if let Some(c) = eye.caps.all.first() {
                                 let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
-                                if c.capture_into(x + ax, y + ay, &mut eye.spare) {
-                                    let keep = live::changed(&eye.last, &eye.spare, aw as usize).is_none_or(|n2| n2.3 > n.3);
-                                    (keep, !keep)
+                                if c.capture_into(x + ax, y + ay, &mut confirm_buf) && confirm_buf.len() == eye.last.len() {
+                                    // Compare the re-captured frame against the last clean frame:
+                                    // if the tear vanished or expanded cleanly, accept the confirmed frame.
+                                    if let Some(n2) = live::changed(&eye.last, &confirm_buf, aw as usize) {
+                                        std::mem::swap(&mut eye.spare, &mut confirm_buf);
+                                        n2.3 >= n.3
+                                    } else {
+                                        false
+                                    }
                                 } else {
-                                    (false, false)
+                                    false
                                 }
                             } else {
-                                (false, false)
+                                false
                             }
                         } else {
-                            (true, false)
+                            true
                         };
                         if confirmed {
-                            let p = Pixels { w: n.2 as u32, h: n.3 as u32, bgra: live::cut(&eye.last, aw as usize, n) };
-                            out.push(GlassPiece { screen: id, at: Some((ax + n.0, ay + n.1, n.2, n.3)), p });
-                            eye.rush.changed(began.elapsed());
-                        } else if restore_spare {
-                            // Restore the previous clean frame so the torn tile is ignored completely.
+                            // Recompute dirty rect in case `confirm_buf` replaced `eye.spare`.
+                            let patch = if eye.last.len() == eye.spare.len() { live::changed(&eye.last, &eye.spare, aw as usize) } else { Some((0, 0, aw, ah)) };
                             std::mem::swap(&mut eye.last, &mut eye.spare);
+                            if let Some(p_rect) = patch {
+                                let p = Pixels { w: p_rect.2 as u32, h: p_rect.3 as u32, bgra: live::cut(&eye.last, aw as usize, p_rect) };
+                                out.push(GlassPiece { screen: id, at: Some((ax + p_rect.0, ay + p_rect.1, p_rect.2, p_rect.3)), p });
+                                eye.rush.changed(began.elapsed());
+                            }
                         }
                         eye.due = if again { start } else { start + eye.pace.next(confirmed) };
                     } else {

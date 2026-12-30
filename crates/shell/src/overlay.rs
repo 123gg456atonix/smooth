@@ -485,8 +485,14 @@ impl Overlay {
     }
 
     /// Capture regions for live Liquid Glass (`[bar, open panels]`).
+    /// Pads each region by the shader's maximum refraction pull + frost radius so curved bevels
+    /// never sample stale wallpaper pixels outside the live capture box.
     pub fn live_glass_areas(&self) -> crate::jobs::GlassAreas {
-        let room = 3.0 + self.style.liquid.map_or(0.0, |l| l.frost * self.scale);
+        let room = self.style.liquid.map_or(3.0, |l| {
+            let refr = l.depth * self.scale * (l.refraction / 100.0) * 1.45;
+            let frost = l.frost * self.scale;
+            refr.max(frost) + 8.0 * self.scale
+        });
         let screen = (self.m.w, self.m.h);
         if self.style.liquid.is_none() || self.side == Side::Gone {
             return [None, None];
@@ -511,15 +517,19 @@ impl Overlay {
     }
 
     pub fn refresh_raw_wall(&mut self, wall: &Rc<Bitmap>) {
+        self.refresh_raw_wall_at(wall, None);
+    }
+
+    pub fn refresh_raw_wall_at(&mut self, wall: &Rc<Bitmap>, dirty: Option<(i32, i32, i32, i32)>) {
         if self.style.liquid.is_none() {
             return;
         }
         self.style.raw_wall = Some(wall.clone());
         for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.vol, &self.tip, &self.cargo].into_iter().flatten()) {
-            let _ = s.glass.update_raw_wall(wall.clone());
+            let _ = s.glass.update_raw_wall_at(wall.clone(), dirty);
         }
         if let Some(b) = &self.band {
-            let _ = b.update_raw_wall(wall.clone());
+            let _ = b.update_raw_wall_at(wall.clone(), dirty);
         }
     }
 
