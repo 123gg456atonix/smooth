@@ -130,6 +130,66 @@ fn no_words(ui: &mut Ui, list: Rect) {
     ui.empty(list, g::TEXT, title, tr("They come from lrclib.net"));
 }
 
+/// Draws a compact theme-harmonized sun (solar phase) or moon (8 synodic phases) beside the greeting.
+fn draw_sky_icon(ui: &Ui, r: Rect, icon: smooth_core::sky::SkyIcon) {
+    use smooth_core::sky::{MoonPhase, SkyIcon, SolarPhase};
+    let c = ui.c;
+    let (cx, cy, rad) = (r.cx(), r.cy(), r.w.min(r.h) * 0.36);
+    match icon {
+        SkyIcon::Sun(phase) => {
+            let core = match phase {
+                SolarPhase::Sunrise => c.warn.mix(c.bad, 0.35),
+                SolarPhase::Morning => c.warn.mix(c.text, 0.15),
+                SolarPhase::Noon => c.warn,
+                SolarPhase::Afternoon => c.warn.mix(c.accent, 0.18),
+                SolarPhase::Sunset => c.bad.mix(c.warn, 0.45),
+            };
+            let glow = core.alpha(0.28);
+            ui.p.circle(cx, cy, rad * 1.38, glow);
+            ui.p.circle(cx, cy, rad * (if phase == SolarPhase::Noon { 1.0 } else { 0.88 }), core);
+        }
+        SkyIcon::Moon(phase) => {
+            let lit = c.text.mix(c.accent, 0.25);
+            let dark = c.card.mix(c.text, 0.08);
+            if phase == MoonPhase::New {
+                ui.p.circle(cx, cy, rad, dark);
+                ui.p.stroke(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0), rad, 1.0, lit.alpha(0.45));
+                return;
+            }
+            ui.p.circle(cx, cy, rad, if matches!(phase, MoonPhase::Full) { lit } else { dark });
+            let shade = |off: f32| ui.p.circle(cx + off * rad, cy, rad * 0.92, dark);
+            match phase {
+                MoonPhase::WaxingCrescent => {
+                    ui.p.circle(cx, cy, rad, lit);
+                    shade(-0.48);
+                }
+                MoonPhase::FirstQuarter => {
+                    ui.p.circle(cx, cy, rad, lit);
+                    ui.p.fill(rect(cx - rad, cy - rad, rad, rad * 2.0), 0.0, dark);
+                }
+                MoonPhase::WaxingGibbous => {
+                    ui.p.circle(cx, cy, rad, lit);
+                    shade(-1.12);
+                }
+                MoonPhase::WaningGibbous => {
+                    ui.p.circle(cx, cy, rad, lit);
+                    shade(1.12);
+                }
+                MoonPhase::LastQuarter => {
+                    ui.p.circle(cx, cy, rad, lit);
+                    ui.p.fill(rect(cx, cy - rad, rad, rad * 2.0), 0.0, dark);
+                }
+                MoonPhase::WaningCrescent => {
+                    ui.p.circle(cx, cy, rad, lit);
+                    shade(0.48);
+                }
+                MoonPhase::New | MoonPhase::Full => {}
+            }
+            ui.p.stroke(rect(cx - rad, cy - rad, rad * 2.0, rad * 2.0), rad, 0.8, lit.alpha(0.35));
+        }
+    }
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let parts = parts(st, ui.ctx);
@@ -149,7 +209,9 @@ pub fn draw(ui: &mut Ui) {
     let w = ui.p.measure(&time, 30.0, 600) + 6.0;
     ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
     head.cut_right(10.0);
-    ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
+    let greet_r = rect(head.x, head.y + 2.0, head.w, 26.0);
+    draw_sky_icon(ui, rect(greet_r.x, greet_r.y + 3.0, 20.0, 20.0), smooth_core::sky::icon_for(st.now));
+    ui.text(&greeting(st), rect(greet_r.x + 26.0, greet_r.y, (greet_r.w - 26.0).max(0.0), greet_r.h), 19.0, 600, c.text);
     let mut date = capital(&st.long_date(st.today()));
     if let Some(d) = st.second(st.today()) {
         date += &format!(" · {}", d.full);
@@ -915,6 +977,10 @@ mod tests {
             can_next: false,
             can_prev: false,
             can_seek: false,
+            shuffle: false,
+            repeat: smooth_platform::media::Repeat::Off,
+            can_shuffle: false,
+            can_repeat: false,
             source: Some(0),
             sources: 1,
         });

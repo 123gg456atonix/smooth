@@ -17,11 +17,15 @@ const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+const PREVIEW_GAP: f32 = 6.0;
+const PREVIEW_PAD: f32 = 8.0;
+const PREVIEW_TOP: f32 = 34.0;
 
 /// How many windows of an app stand next to each other: not so many that they cover the icon at an upright bar.
 fn abreast(st: &State, ctx: Ctx) -> usize {
+    let step = PREVIEW.0 + PREVIEW_GAP;
     if st.cfg.bar.edge.upright() {
-        (((ctx.w - crate::layout::strip(st) - 36.0) / 236.0) as usize).clamp(1, 4)
+        (((ctx.w - crate::layout::strip(st) - 36.0) / step) as usize).clamp(1, 4)
     } else {
         4
     }
@@ -35,7 +39,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let most = abreast(st, ctx);
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (n.min(most) as f32 * 236.0 + 20.0, (n.div_ceil(most) as f32 * 176.0 + 20.0 + keys).min(max))
+            (n.min(most) as f32 * (PREVIEW.0 + PREVIEW_GAP) + 20.0, (n.div_ceil(most) as f32 * (PREVIEW.1 + PREVIEW_GAP) + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + 44.0),
@@ -812,9 +816,9 @@ fn app_windows(ui: &mut Ui, id: &str) {
     }
     let most = abreast(st, ui.ctx);
     let rows = list.len().div_ceil(most).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let step = ((area.h - 20.0) / rows as f32).min(PREVIEW.1 + PREVIEW_GAP);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % most) as f32 * 236.0, 13.0 + (n / most) as f32 * step, PREVIEW.0, step - 6.0);
+        let r = rect(13.0 + (n % most) as f32 * (PREVIEW.0 + PREVIEW_GAP), 13.0 + (n / most) as f32 * step, PREVIEW.0, step - PREVIEW_GAP);
         let on = w.hwnd == st.active;
         if on {
             ui.chosen(r, 15.0, 0.18);
@@ -826,17 +830,21 @@ fn app_windows(ui: &mut Ui, id: &str) {
 /// The name of a window and what it looks like now. `closes`: with a button for that.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
     let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
-    let x = h.cut_right(26.0);
     if closes {
+        let x = h.cut_right(26.0);
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd)).tip = None;
     }
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        ui.picture(&IconRef::App(id.clone()), h.cut_left(16.0).center(16.0, 16.0));
+        h.cut_left(6.0);
+    }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
-    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
-    if shot.h <= 0.0 {
+    let shot = rect(r.x + PREVIEW_PAD, r.y + PREVIEW_TOP, r.w - PREVIEW_PAD * 2.0, r.h - PREVIEW_TOP - PREVIEW_PAD);
+    if shot.h <= 0.0 || shot.w <= 0.0 {
         return;
     }
-    ui.plate(shot, 9.0, ui.c.card);
     if w.minimized {
+        ui.plate(shot, 9.0, ui.c.card);
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
                 let side = (shot.h - 16.0).min(104.0);
@@ -1087,6 +1095,10 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: false,
+            shuffle: false,
+            repeat: smooth_platform::media::Repeat::Off,
+            can_shuffle: false,
+            can_repeat: false,
             sources: 1,
             source: None,
         });

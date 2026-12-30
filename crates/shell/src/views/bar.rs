@@ -1470,31 +1470,47 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(16.0);
                 return;
             };
-            // The keys take the place of the wave, and what else they need from the title. If too little is left of that, all of it.
+            // Instant media controls including Shuffle and Repeat when the app supports them.
+            use smooth_platform::media::Repeat;
+            let tint = music_color(st);
+            let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+            let mut all: Vec<(bool, char, &str, Cmd, Option<Color>)> = Vec::with_capacity(5);
+            if t.can_shuffle {
+                all.push((true, g::SHUFFLE, "Shuffle", Cmd::Shuffle, t.shuffle.then_some(tint)));
+            }
+            all.push((t.can_prev, g::PREV, tr("Previous"), Cmd::Prev, None));
+            all.push((true, play.0, play.1, Cmd::Toggle, None));
+            all.push((t.can_next, g::NEXT, tr("Next"), Cmd::Next, None));
+            if t.can_repeat {
+                let (rg, rl) = if t.repeat == Repeat::One { (g::REPEAT_ONE, "Repeat one") } else { (g::REPEAT, "Repeat") };
+                all.push((true, rg, rl, Cmd::Repeat, (t.repeat != Repeat::Off).then_some(tint)));
+            }
+            if st.rtl {
+                // A song runs from left to right in every language.
+                all.reverse();
+            }
             let room = keys.width - COVER;
-            let left = room - 3.0 * KEY - 14.0;
+            let need = all.len() as f32 * KEY;
+            let left = room - need - 14.0;
             let step = if left >= 84.0 {
                 f.add(left, |ui, r| song(ui, st, t, r));
                 f.gap(6.0);
                 KEY
             } else {
-                let step = ((room - 8.0) / 3.0).clamp(KEY, KEY + 10.0);
-                f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
+                let step = ((room - 8.0) / all.len() as f32).clamp(KEY, KEY + 8.0);
+                f.gap(((room - 8.0 - all.len() as f32 * step) / 2.0).max(0.0));
                 step
             };
-            let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-            let mut all = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
-            if st.rtl {
-                // A song runs from left to right in every language.
-                all.reverse();
-            }
-            for (can, glyph, label, cmd) in all {
+            for (can, glyph, label, cmd, active) in all {
                 f.add(step, |ui, r| {
                     let r = r.center(30.0, 30.0);
-                    if can {
+                    if let Some(col) = active {
+                        ui.p.circle(r.cx(), r.cy(), 13.0, col.alpha(0.20));
+                        ui.p.icon(glyph, r, 14.0, col);
+                        ui.spot(r, label, 15.0, Act::Media(cmd));
+                    } else if can {
                         ui.icon_button(r, glyph, label, Act::Media(cmd));
                     } else {
-                        // It keeps its place, so that the others keep theirs.
                         ui.p.icon(glyph, r, 15.0, c.faint);
                         ui.spot(r, label, 0.0, Act::None).glow = None;
                     }

@@ -771,7 +771,7 @@ fn new_version(newer: bool) -> Update {
         item("Alt+Tab lays windows out wider than tall."),
         item("Notifications show the picture of whoever wrote."),
     ];
-    let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
+    let version = if newer { Version(own.0, own.1 + 1, 0, 0) } else { own };
     let release = Release { version, notes, url: String::new(), size: 1, sum: String::new(), page: String::new() };
     Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
 }
@@ -1045,6 +1045,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         can_next: true,
         can_prev: true,
         can_seek: true,
+        shuffle: false,
+        repeat: os::media::Repeat::Off,
+        can_shuffle: true,
+        can_repeat: true,
         source: Some(1),
         sources: 3,
     });

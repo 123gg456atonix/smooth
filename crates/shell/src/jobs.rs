@@ -1255,10 +1255,33 @@ fn glass_loop(link: &Link) {
                         }
                     }
                     if let Some(n) = news {
-                        let p = Pixels { w: n.2 as u32, h: n.3 as u32, bgra: live::cut(&eye.last, aw as usize, n) };
-                        out.push(GlassPiece { screen: id, at: Some((ax + n.0, ay + n.1, n.2, n.3)), p });
-                        eye.rush.changed(began.elapsed());
-                        eye.due = if again { start } else { start + eye.pace.next(true) };
+                        // Confirm only full-width narrow horizontal torn bands (not small cursor/hover updates)
+                        // so normal partial updates never stall on DwmFlush() or double-capture.
+                        let torn_candidate = slot == 1 && !eye.last.is_empty() && n.2 == aw && n.3 < ah && n.3 <= 96;
+                        let (confirmed, restore_spare) = if torn_candidate {
+                            if let Some(c) = eye.caps.all.first() {
+                                let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+                                if c.capture_into(x + ax, y + ay, &mut eye.spare) {
+                                    let keep = live::changed(&eye.last, &eye.spare, aw as usize).is_none_or(|n2| n2.3 > n.3);
+                                    (keep, !keep)
+                                } else {
+                                    (false, false)
+                                }
+                            } else {
+                                (false, false)
+                            }
+                        } else {
+                            (true, false)
+                        };
+                        if confirmed {
+                            let p = Pixels { w: n.2 as u32, h: n.3 as u32, bgra: live::cut(&eye.last, aw as usize, n) };
+                            out.push(GlassPiece { screen: id, at: Some((ax + n.0, ay + n.1, n.2, n.3)), p });
+                            eye.rush.changed(began.elapsed());
+                        } else if restore_spare {
+                            // Restore the previous clean frame so the torn tile is ignored completely.
+                            std::mem::swap(&mut eye.last, &mut eye.spare);
+                        }
+                        eye.due = if again { start } else { start + eye.pace.next(confirmed) };
                     } else {
                         eye.due = if again { start } else { start + eye.pace.next(false) };
                     }
