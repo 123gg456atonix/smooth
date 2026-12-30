@@ -1100,18 +1100,21 @@ impl Overlay {
             self.recover_thumbs();
         }
     }
+    /// Preload live DWM thumbnails for all open windows so previews open instantaneously like Windows.
+    pub fn preload_thumbs(&mut self, hwnds: &[isize]) {
+        self.thumbs.preload(hwnds, (320.0 * self.scale, 180.0 * self.scale), 9.0 * self.scale);
+    }
     /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand. They
     /// cannot travel with it: they go when it sets out, and come when it is there.
     fn pictures(&mut self, motion: Motion) {
         let list = self.wanted_pictures();
         let now = Instant::now();
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() {
-            if self.thumbs.any(&list) || self.thumbs.warm(&list) {
-                Duration::ZERO
-            } else {
-                motion.content_out() / 2
-            }
+        let is_warm = self.thumbs.any(&list) || self.thumbs.warm(&list);
+        let delay = if is_warm {
+            Duration::ZERO
+        } else if self.sheet.is_some() {
+            motion.content_out() / 2
         } else {
             motion.popover().max(there)
         };

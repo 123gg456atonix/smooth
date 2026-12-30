@@ -2680,6 +2680,10 @@ impl App {
         let new: Vec<isize> = list.iter().rev().map(|w| w.hwnd).filter(|h| !st.opened.contains(h)).collect();
         st.opened.extend(new);
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        let open_hwnds: Vec<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+        for s in &mut self.screens {
+            s.preload_thumbs(&open_hwnds);
+        }
         self.recent.retain(|h| self.st.wins.iter().any(|w| w.hwnd == *h) || (wins::exists(*h) && wins::elsewhere(*h)));
         if self.recent.is_empty() && !self.st.wins.is_empty() {
             // Seed initial Alt+Tab order from live front-to-back Z-order on startup.
