@@ -5,6 +5,8 @@ use std::fmt;
 
 /// Where releases come from.
 pub const REPO: &str = "123gg456atonix/smooth";
+/// Release version (supports 4-part fork tags that Cargo SemVer cannot store in `Cargo.toml`).
+pub const VERSION: &str = "0.7.1.4";
 /// The file of a release that is the program, for this processor. Older copies know the first name only.
 const FILE: &str = if cfg!(target_arch = "aarch64") { "smooth-arm64.exe" } else { "smooth.exe" };
 /// Nothing this program has a reason to be bigger than.
@@ -25,7 +27,7 @@ impl Version {
     }
     /// The one that is running.
     pub fn own() -> Version {
-        Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+        Version::parse(option_env!("SMOOTH_VERSION").unwrap_or(VERSION)).or_else(|| Version::parse(env!("CARGO_PKG_VERSION"))).unwrap_or_default()
     }
 }
 impl fmt::Display for Version {
@@ -185,7 +187,7 @@ mod tests {
         for bad in ["", "v", "1.2", "1.2.3.4.5", "0.3.0-beta", "1.+2.3", "1.2.99999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
-        assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(Version::own().to_string(), option_env!("SMOOTH_VERSION").unwrap_or(VERSION));
     }
     #[test]
     fn a_release() {
