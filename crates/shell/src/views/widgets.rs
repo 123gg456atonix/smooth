@@ -17,23 +17,16 @@ const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
-const PREVIEW_COMPACT: (f32, f32) = (180.0, 120.0);
 const PREVIEW_GAP: f32 = 6.0;
 const PREVIEW_NORMAL_PAD: f32 = 8.0;
 const PREVIEW_NORMAL_TOP: f32 = 34.0;
-const PREVIEW_COMPACT_PAD: f32 = 4.0;
-const PREVIEW_COMPACT_TOP: f32 = 12.0;
-
-fn preview_card(st: &State) -> (f32, f32) {
-    match st.cfg.bar.preview_size {
-        smooth_core::config::PreviewSize::Normal => PREVIEW,
-        smooth_core::config::PreviewSize::Compact => PREVIEW_COMPACT,
-    }
-}
+const PREVIEW_COMPACT_PAD: f32 = 3.0;
+const PREVIEW_COMPACT_TOP: f32 = 16.0;
+const PREVIEW_COMPACT_ICON: f32 = 12.0;
 
 /// How many windows of an app stand next to each other: not so many that they cover the icon at an upright bar.
 fn abreast(st: &State, ctx: Ctx) -> usize {
-    let step = preview_card(st).0 + PREVIEW_GAP;
+    let step = PREVIEW.0 + PREVIEW_GAP;
     if st.cfg.bar.edge.upright() {
         (((ctx.w - crate::layout::strip(st) - 36.0) / step) as usize).clamp(1, 4)
     } else {
@@ -48,9 +41,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let most = abreast(st, ctx);
-            let (pw, ph) = preview_card(st);
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (n.min(most) as f32 * (pw + PREVIEW_GAP) + 20.0, (n.div_ceil(most) as f32 * (ph + PREVIEW_GAP) + 20.0 + keys).min(max))
+            (n.min(most) as f32 * (PREVIEW.0 + PREVIEW_GAP) + 20.0, (n.div_ceil(most) as f32 * (PREVIEW.1 + PREVIEW_GAP) + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + 44.0),
@@ -827,10 +819,9 @@ fn app_windows(ui: &mut Ui, id: &str) {
     }
     let most = abreast(st, ui.ctx);
     let rows = list.len().div_ceil(most).max(1);
-    let (pw, ph) = preview_card(st);
-    let step = ((area.h - 20.0) / rows as f32).min(ph + PREVIEW_GAP);
+    let step = ((area.h - 20.0) / rows as f32).min(PREVIEW.1 + PREVIEW_GAP);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % most) as f32 * (pw + PREVIEW_GAP), 13.0 + (n / most) as f32 * step, pw, step - PREVIEW_GAP);
+        let r = rect(13.0 + (n % most) as f32 * (PREVIEW.0 + PREVIEW_GAP), 13.0 + (n / most) as f32 * step, PREVIEW.0, step - PREVIEW_GAP);
         let on = w.hwnd == st.active;
         if on {
             ui.chosen(r, 15.0, 0.18);
@@ -843,12 +834,16 @@ fn app_windows(ui: &mut Ui, id: &str) {
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
     let compact = ui.st.cfg.bar.preview_size == smooth_core::config::PreviewSize::Compact;
     let shot = if compact {
-        let mut h = rect(r.x + PREVIEW_COMPACT_PAD, r.y + 1.0, (r.w - PREVIEW_COMPACT_PAD * 2.0).max(0.0), PREVIEW_COMPACT_TOP);
+        let mut h = rect(r.x + PREVIEW_COMPACT_PAD + 1.0, r.y + 1.0, (r.w - PREVIEW_COMPACT_PAD * 2.0 - 2.0).max(0.0), PREVIEW_COMPACT_TOP);
         if closes {
-            let x = h.cut_right(14.0);
-            ui.icon_button(x.center(12.0, 12.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd)).tip = None;
+            let x = h.cut_right(16.0);
+            ui.icon_button(x.center(14.0, 14.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd)).tip = None;
         }
-        ui.text(&w.title, h, 10.0, 500, ui.c.text);
+        if let Some(id) = ui.st.owner.get(&w.hwnd) {
+            ui.picture(&IconRef::App(id.clone()), h.cut_left(PREVIEW_COMPACT_ICON).center(PREVIEW_COMPACT_ICON, PREVIEW_COMPACT_ICON));
+            h.cut_left(4.0);
+        }
+        ui.text(&w.title, h, 10.5, 500, ui.c.text);
         rect(r.x + PREVIEW_COMPACT_PAD, r.y + PREVIEW_COMPACT_TOP + 2.0, (r.w - PREVIEW_COMPACT_PAD * 2.0).max(0.0), r.h - PREVIEW_COMPACT_TOP - PREVIEW_COMPACT_PAD - 2.0)
     } else {
         let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
