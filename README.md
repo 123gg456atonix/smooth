@@ -144,12 +144,7 @@ Track remaining usage and pace projections across **T3 Code**, **Claude**, **Cod
 
 ---
 
-## Detailed Guide & Reference
-
-<details>
-<summary><strong>Full feature overview (bar, pill, Start, clipboard, Quick Settings, languages)</strong></summary>
-
-<br>
+## Full Feature Overview
 
 - **The bar:** Modular islands for apps, date and weather, memory, processor, graphics card, disks, network, device batteries, AI limits, GitHub activity, screen time (today or since signing in), and wallpaper. Drag to reorder on any edge (bottom, top, left, right) and any monitor.
 - **Tactile motion:** Interruptible spring physics with **Springy** and **Calm** styles, three speeds, selectable press styles (**Bubbly**, **macOS**, **Windows**), and opt-in **rolling changing digits**. Respects reduced-motion, power-saving, and high-contrast settings.
@@ -160,12 +155,9 @@ Track remaining usage and pace projections across **T3 Code**, **Claude**, **Cod
 - **Quick Settings (<kbd>Win</kbd>+<kbd>A</kbd>):** Wi-Fi, Bluetooth, sound output, per-app volume mixer, brightness, power mode, color picker, night light, customizable tiles, USB eject, tray icons, and opt-in floating mode (keeps Weather and clock visible).
 - **40 languages** with RTL layout support for Arabic and Persian. Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md#languages).
 
-</details>
+---
 
-<details>
-<summary><strong>Keyboard &amp; mouse shortcuts</strong></summary>
-
-<br>
+## Keyboard &amp; Mouse Shortcuts
 
 | Keys / Action | Behavior |
 |---|---|
@@ -185,12 +177,9 @@ Track remaining usage and pace projections across **T3 Code**, **Claude**, **Cod
 | Drop a shortcut / `.exe` on the bar | Pin it there |
 | <kbd>Shift</kbd>+*Restart* | Reboot into Windows recovery options |
 
-</details>
+---
 
-<details>
-<summary><strong>Taskbar safety, installation, building &amp; updates</strong></summary>
-
-<br>
+## Taskbar Safety, Installation, Building &amp; Updates
 
 ### Your taskbar always comes back
 - Explorer's taskbar state is recorded before hiding it.
@@ -229,24 +218,18 @@ cargo build --release --locked
 ### Updates
 In-app updates check [`123gg456atonix/smooth`](https://github.com/123gg456atonix/smooth/releases) using 4-part fork versions (`0.7.1.x`). Disable checks anytime under *Settings → About*. See **[CHANGELOG.md](CHANGELOG.md)** for full version history.
 
-</details>
+---
 
-<details>
-<summary><strong>Performance &amp; privacy</strong></summary>
-
-<br>
+## Performance &amp; Privacy
 
 See **[Performance.md](Performance.md)** for detailed measurements and comparisons.
 
 - **Zero telemetry, zero accounts.** Network access only occurs for features you enable (update checks, Open-Meteo weather, public GitHub contributions, `.ics` calendars, LRCLIB lyrics, and optional AI usage endpoints).
 - **Local data only:** Notifications, recent files, active downloads (if enabled), Steam manifests, Wallpaper Engine projects (if enabled), and encrypted clipboard history remain on your computer.
 
-</details>
+---
 
-<details>
-<summary><strong>Repository architecture</strong></summary>
-
-<br>
+## Repository Architecture
 
 | Crate | Responsibility |
 |---|---|
@@ -258,8 +241,6 @@ See **[Performance.md](Performance.md)** for detailed measurements and compariso
 | [`crates/shell`](crates/shell) | Application state, layout, views, rolling digits, rendering, preview generator (`--render`) |
 
 See [docs/DESIGN.md](docs/DESIGN.md), [CHANGELOG.md](CHANGELOG.md), [Performance.md](Performance.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [`film`](film).
-
-</details>
 
 ---
 
