@@ -79,6 +79,8 @@ pub enum Tick {
     Tip,
     /// The pointer has rested on the music in the pill.
     Keys,
+    /// Animates the hover music controls sliding up from the bottom of the pill.
+    KeysSlide,
     /// The next line of the song.
     Line,
     /// Ask for the words of what has been playing for a moment.
@@ -338,6 +340,7 @@ pub struct App {
     pub before: isize,
     active: bool,
     tray_menu: Option<TrayMenu>,
+    keys_anim: Option<(Instant, f32, f32)>,
     passing: Option<Passing>,
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
@@ -537,6 +540,7 @@ impl App {
             passing: None,
             active: false,
             tray_menu: None,
+            keys_anim: None,
             covered: vec![],
             reached: vec![],
             revealed: None,
@@ -1058,6 +1062,26 @@ impl App {
             Tick::Keys => {
                 if let Some((monitor, width)) = self.over_music() {
                     self.st.keys = Some(Keys { monitor, width, hold: false });
+                    self.animate_keys(1.0);
+                    self.dirty |= topic::PILL;
+                }
+            }
+            Tick::KeysSlide => {
+                if let Some((start, from, to)) = self.keys_anim {
+                    const DUR: f32 = 0.22;
+                    let t = (start.elapsed().as_secs_f32() / DUR).clamp(0.0, 1.0);
+                    // Smooth cubic ease-out.
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    self.st.keys_slide = from + (to - from) * eased;
+                    if t >= 1.0 {
+                        self.st.keys_slide = to;
+                        self.keys_anim = None;
+                        if to <= 0.0 {
+                            self.st.keys = None;
+                        }
+                    } else {
+                        self.after(Tick::KeysSlide, 16);
+                    }
                     self.dirty |= topic::PILL;
                 }
             }
@@ -2308,6 +2332,8 @@ impl App {
         self.end_peek();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;
+        self.st.keys_slide = 0.0;
+        self.keys_anim = None;
         self.grab = crate::input::Grab::None;
         self.st.pin_drag = None;
         self.st.start_folder = None;
@@ -2402,14 +2428,34 @@ impl App {
         }
         (self.st.cfg.pill.keys && what == Pill::Media).then_some((s.m.id, f.rect.w))
     }
-    /// Its keys come when the pointer rests there, not when it passes by, and go with it.
+    /// Smoothly slides the music pill content up and buttons up from the bottom (or back down).
+    fn animate_keys(&mut self, to: f32) {
+        if self.motion.reduced {
+            self.keys_anim = None;
+            self.st.keys_slide = to;
+            if to <= 0.0 {
+                self.st.keys = None;
+            }
+            return;
+        }
+        self.keys_anim = Some((Instant::now(), self.st.keys_slide, to));
+        self.after(Tick::KeysSlide, 16);
+    }
+    /// Its keys come when the pointer rests there, not when it passes by, and slide back down when leaving.
     pub fn media_keys(&mut self) {
         match (self.over_music(), self.st.keys) {
-            (Some(o), Some(k)) if o.0 == k.monitor => {}
+            (Some(o), Some(k)) if o.0 == k.monitor => {
+                // Re-entering mid-exit reverses smoothly back up.
+                if self.keys_anim.is_some_and(|(_, _, to)| to <= 0.0) {
+                    self.animate_keys(1.0);
+                }
+            }
             (None, None) => self.cancel(Tick::Keys),
             (_, Some(_)) => {
-                self.st.keys = None;
-                self.dirty |= topic::PILL;
+                if !self.keys_anim.is_some_and(|(_, _, to)| to <= 0.0) {
+                    self.animate_keys(0.0);
+                    self.dirty |= topic::PILL;
+                }
             }
             (Some(_), None) if !self.waiting(Tick::Keys) => self.after(Tick::Keys, 140),
             _ => {}

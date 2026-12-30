@@ -775,6 +775,8 @@ pub struct State {
     pub light: Option<(f32, Instant)>,
     pub hint: Option<Hint>,
     pub keys: Option<Keys>,
+    /// Slide progress (`0.0` = song/lyrics at rest, `1.0` = content up, buttons risen from below).
+    pub keys_slide: f32,
     /// How bright the panel is in percent, if Windows tells.
     pub bright: Option<u8>,
     pub tray: Vec<os::tray::Icon>,
@@ -996,6 +998,7 @@ impl State {
             light: None,
             hint: None,
             keys: None,
+            keys_slide: 0.0,
             bright: None,
             tray: vec![],
             tray_drag: None,

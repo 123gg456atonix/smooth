@@ -1470,36 +1470,83 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(16.0);
                 return;
             };
-            // The keys take the place of the wave, and what else they need from the title. If too little is left of that, all of it.
-            let room = keys.width - COVER;
-            let left = room - 3.0 * KEY - 14.0;
-            let step = if left >= 84.0 {
-                f.add(left, |ui, r| song(ui, st, t, r));
-                f.gap(6.0);
-                KEY
-            } else {
-                let step = ((room - 8.0) / 3.0).clamp(KEY, KEY + 10.0);
-                f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
-                step
-            };
+            // Keep width locked while the content slides up out of the pill and the controls slide
+            // up from below (and reverse smoothly when the pointer leaves).
+            let alpha = st.keys_slide.clamp(0.0, 1.0);
+            let travel = PILL_H * 0.9;
+            let text_w = if singing(st) { LYRIC.min(ctx.w * 0.16) } else { shown };
+            let text_off = -alpha * travel;
+            let text_a = (1.0 - alpha * 1.45).clamp(0.0, 1.0);
+            let wave_a = (1.0 - alpha * 1.8).clamp(0.0, 1.0);
+            let btn_off = (1.0 - alpha) * travel;
+            let clip_r = rect(COVER, 0.0, (keys.width - COVER).max(0.0), PILL_H);
+            if text_a > 0.01 {
+                f.add(text_w, |ui, r| {
+                    ui.p.clip(clip_r);
+                    let shifted = rect(r.x, r.y + text_off, r.w, r.h);
+                    if singing(st) {
+                        let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
+                        let parts = [t.title.as_str(), t.artist.as_str()];
+                        let (line, below) = match line {
+                            Some(l) => (l, parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ")),
+                            None => (parts[0], parts[1].to_string()),
+                        };
+                        let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= shifted.w).unwrap_or(11.5);
+                        let high = if below.is_empty() { shifted.center(shifted.w, 22.0) } else { rect(shifted.x, 5.0 + text_off, shifted.w, 20.0) };
+                        ui.center(line, high, size, 600, c.text.alpha(text_a));
+                        ui.center(&below, rect(shifted.x, 24.0 + text_off, shifted.w, 15.0), 11.0, 400, c.dim.alpha(text_a));
+                    } else if t.artist.is_empty() {
+                        ui.text(&t.title, shifted, 13.0, 600, c.text.alpha(text_a));
+                    } else {
+                        ui.text(&t.title, rect(shifted.x, 6.0 + text_off, shifted.w, 18.0), 13.0, 600, c.text.alpha(text_a));
+                        ui.text(&t.artist, rect(shifted.x, 23.0 + text_off, shifted.w, 16.0), 11.5, 400, c.dim.alpha(text_a));
+                    }
+                    ui.p.unclip();
+                });
+            }
+            if wave_a > 0.01 {
+                f.add(0.0, |ui, _| {
+                    let wx = (keys.width - 16.0 - 26.0).max(COVER);
+                    let wr = rect(wx, (PILL_H - 20.0) / 2.0 + text_off, 26.0, 20.0);
+                    ui.out.wave = Some((wr, music_color(st).alpha(wave_a)));
+                });
+            }
+            let room = (keys.width - COVER).max(0.0);
+            let btn_w = ((room - 12.0) / 3.0).clamp(KEY, 40.0);
+            let btn_h = 32.0;
+            let ctrl_w = btn_w * 3.0;
+            let x0 = (COVER + (room - ctrl_w) / 2.0).round();
+            let y_rest = (PILL_H - btn_h) / 2.0;
             let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-            let mut all = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
+            let mut all = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev, false), (true, play.0, play.1, Cmd::Toggle, true), (t.can_next, g::NEXT, tr("Next"), Cmd::Next, false)];
             if st.rtl {
                 // A song runs from left to right in every language.
                 all.reverse();
             }
-            for (can, glyph, label, cmd) in all {
-                f.add(step, |ui, r| {
-                    let r = r.center(30.0, 30.0);
-                    if can {
-                        ui.icon_button(r, glyph, label, Act::Media(cmd));
+            f.add(0.0, |ui, _| {
+                ui.p.clip(clip_r);
+                let ink = if c.dark { c.solid } else { smooth_core::color::Color::WHITE };
+                for (idx, (can, glyph, label, cmd, is_play)) in all.into_iter().enumerate() {
+                    let bx = x0 + idx as f32 * btn_w;
+                    let br = rect(bx, y_rest + btn_off, btn_w, btn_h);
+                    let col = if can { c.text.alpha(alpha) } else { c.faint.alpha(alpha) };
+                    if is_play {
+                        ui.p.circle(br.cx(), br.cy(), 15.0, col);
+                        ui.p.icon(glyph, br, 13.5, ink.alpha(alpha));
                     } else {
-                        // It keeps its place, so that the others keep theirs.
-                        ui.p.icon(glyph, r, 15.0, c.faint);
-                        ui.spot(r, label, 0.0, Act::None).glow = None;
+                        ui.p.icon(glyph, br, 15.0, col);
                     }
-                });
-            }
+                    if alpha > 0.15 {
+                        let hit = rect(bx, y_rest, btn_w, btn_h);
+                        if can {
+                            ui.spot(hit, label, btn_h / 2.0, Act::Media(cmd));
+                        } else {
+                            ui.spot(hit, label, 0.0, Act::None).glow = None;
+                        }
+                    }
+                }
+                ui.p.unclip();
+            });
             f.x = keys.width;
         }
         Pill::Timer => {
