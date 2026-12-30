@@ -138,7 +138,7 @@ struct LiquidCache {
     scale: f32,
     dark: bool,
     bevel_only: bool,
-    last_key: Option<(i32, i32, i32, i32, i32)>,
+    last_key: Option<(i32, i32, i32, i32, i32, bool)>,
 }
 
 pub struct Glass {
@@ -273,8 +273,10 @@ impl Glass {
             }
             return Ok(());
         };
-        let key =
-            ((shape.rect.x / 2.0).round() as i32, (shape.rect.y / 2.0).round() as i32, (shape.rect.w / 2.0).round() as i32, (shape.rect.h / 2.0).round() as i32, (shape.radius / 2.0).round() as i32);
+        // Include `settled` in the cache key so the final resting frame always snaps the
+        // swapchain to exact `goal` dimensions after a spring animation finishes.
+        let still = self.settled(Instant::now());
+        let key = (shape.rect.x.round() as i32, shape.rect.y.round() as i32, shape.rect.w.round() as i32, shape.rect.h.round() as i32, shape.radius.round() as i32, still);
         if !force && cache.last_key == Some(key) {
             return Ok(());
         }
@@ -296,7 +298,7 @@ impl Glass {
                 }
             }
             if let Some(gl) = gl_slot.as_mut() {
-                if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), self.settled(Instant::now()), &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
+                if gl.render(wall, cache.overlay, shape, (goal.w, goal.h), still, &cache.params, cache.scale, cache.dark, cache.bevel_only).is_ok() {
                     let _ = gl.visual.SetIsVisible(!self.bare.get());
                     let _ = self.backdrop.SetIsVisible(false);
                     cache.last_key = Some(key);
@@ -325,7 +327,7 @@ impl Glass {
         let mut slot = self.liquid_cache.borrow_mut();
         let Some(cache) = slot.as_mut() else { return Ok(()) };
         cache.wall = Some(wall);
-        let pad = (cache.params.depth * cache.scale * (cache.params.refraction / 100.0).max(0.15) * 1.45).max(cache.params.frost * cache.scale) + 4.0;
+        let pad = (cache.params.depth * cache.scale * (cache.params.refraction / 100.0).max(0.15) * 1.45).max(cache.params.frost * cache.scale) + 8.0 * cache.scale;
         let cur = self.shape(Instant::now());
         let touches = dirty.is_none_or(|(dx, dy, dw, dh)| {
             let (l, t, r, b) = (cur.rect.x - pad, cur.rect.y - pad, cur.rect.right() + pad, cur.rect.bottom() + pad);
@@ -380,6 +382,11 @@ impl Glass {
         if self.liquid_cache.borrow().is_some() && self.visible() {
             let _ = self.bake_liquid(self.shape(now), false);
         }
+    }
+
+    /// True while a visible Liquid Glass surface still has a spring in motion and needs lens ticks.
+    pub fn liquid_moving(&self, now: Instant) -> bool {
+        self.liquid_cache.borrow().is_some() && self.visible() && !self.settled(now)
     }
 
     /// For glass that lies on other glass. The live backdrop only knows what is behind the window, so

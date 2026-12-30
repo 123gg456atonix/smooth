@@ -59,6 +59,7 @@ pub struct Thumbs {
     parked: Vec<Pic>,
     /// The last list applied on the current tree, including windows DWM refused to register.
     wanted: Vec<(isize, Rect)>,
+    last_bounds: Option<Rect>,
 }
 
 struct Pic {
@@ -68,6 +69,8 @@ struct Pic {
     /// The place it was given, and the part of it that it fills.
     at: Rect,
     fills: Rect,
+    /// Last applied local clip rect `[left, top, right, bottom]` inside `fills`.
+    clip_rect: (f32, f32, f32, f32),
     id: isize,
     /// Only with rounded corners.
     page: Option<IDCompositionVisual2>,
@@ -102,13 +105,21 @@ fn same_list(a: &[(isize, Rect)], b: &[(isize, Rect)]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|((ha, ra), (hb, rb))| ha == hb && same_rect(*ra, *rb))
 }
 
+fn same_bounds(a: Option<Rect>, b: Option<Rect>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_rect(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -> bool {
     tree_valid && same_list(wanted, list)
 }
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![], parked: vec![], wanted: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], parked: vec![], wanted: vec![], last_bounds: None }
     }
     /// Whether the composition device, if created, is still valid.
     pub fn healthy(&self) -> bool {
@@ -126,6 +137,10 @@ impl Thumbs {
     /// Whether this exact list has already been applied on a healthy device.
     pub fn shows(&self, list: &[(isize, Rect)]) -> bool {
         settled(self.healthy(), &self.wanted, list)
+    }
+    /// Whether this exact list and clip bounds have already been applied on a healthy device.
+    pub fn shows_in(&self, list: &[(isize, Rect)], bounds: Option<Rect>) -> bool {
+        settled(self.healthy(), &self.wanted, list) && same_bounds(self.last_bounds, bounds)
     }
     /// Whether all requested windows already have a warm thumbnail cached on a healthy device.
     pub fn warm(&self, list: &[(isize, Rect)]) -> bool {
@@ -175,6 +190,7 @@ impl Thumbs {
     /// Drop the composition device so the next preview builds a fresh one after a display or DWM reset.
     pub fn recover(&mut self) {
         self.wanted.clear();
+        self.last_bounds = None;
         for p in std::mem::take(&mut self.shown).into_iter().chain(std::mem::take(&mut self.parked)) {
             self.drop_pic(p);
         }
@@ -182,13 +198,18 @@ impl Thumbs {
     }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
+        self.show_in(list, radius, None);
+    }
+    /// Show exactly these windows at these places, optionally clipped to the live glass panel bounds so
+    /// thumbnails never spill outside a moving or resizing frame.
+    pub fn show_in(&mut self, list: &[(isize, Rect)], radius: f32, bounds: Option<Rect>) {
         if !self.healthy() {
             self.recover();
         }
-        if same_list(&self.wanted, list) {
+        if same_list(&self.wanted, list) && same_bounds(self.last_bounds, bounds) {
             return;
         }
-        self.apply(list, radius, true);
+        self.apply(list, radius, true, bounds);
         let mut rebuilt = false;
         loop {
             let ok = self.tree.as_ref().is_none_or(|t| unsafe { t.dev.Commit() }.is_ok());
@@ -197,17 +218,18 @@ impl Thumbs {
                 Recovery::Rebuild => {
                     rebuilt = true;
                     self.recover();
-                    self.apply(list, radius, true);
+                    self.apply(list, radius, true, bounds);
                 }
                 Recovery::Plain => {
                     self.recover();
-                    self.apply(list, radius, false);
+                    self.apply(list, radius, false, bounds);
                     break;
                 }
             }
         }
         self.wanted.clear();
         self.wanted.extend_from_slice(list);
+        self.last_bounds = bounds;
     }
     fn alive_same_size(&self, p: &Pic) -> bool {
         unsafe {
@@ -221,21 +243,21 @@ impl Thumbs {
     fn reusable(&self, p: &Pic, source: isize, rounded: bool) -> bool {
         p.source == source && p.page.is_some() == rounded && self.alive_same_size(p)
     }
-    fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool) {
+    fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool, bounds: Option<Rect>) {
         let mut old = std::mem::take(&mut self.shown);
         let mut parked = std::mem::take(&mut self.parked);
         // Attach/update everything needed first before hiding stale entries so one Commit() swaps atomically with no blink.
         for (source, at) in list {
             let reused = if let Some(i) = old.iter().position(|p| self.reusable(p, *source, rounded)) {
-                Some(old.remove(i).fit(*at, radius))
+                Some(old.remove(i).fit_in(*at, radius, bounds))
             } else if let Some(i) = parked.iter().position(|p| self.reusable(p, *source, rounded)) {
-                let pic = parked.remove(i).fit(*at, radius);
+                let pic = parked.remove(i).fit_in(*at, radius, bounds);
                 self.set_visible(&pic, true);
                 Some(pic)
             } else {
                 None
             };
-            let pic = reused.or_else(|| self.add(*source, *at, radius, rounded));
+            let pic = reused.or_else(|| self.add(*source, *at, radius, rounded).map(|p| p.fit_in(*at, radius, bounds)));
             self.shown.extend(pic);
         }
         // Keep still-alive old thumbnails warm in `parked`; unregister dead ones or overflow past MAX_PARKED.
@@ -282,6 +304,7 @@ impl Thumbs {
     }
     pub fn clear(&mut self) {
         self.wanted.clear();
+        self.last_bounds = None;
         if self.shown.is_empty() {
             if !self.healthy() {
                 self.recover();
@@ -354,13 +377,13 @@ impl Thumbs {
                         let v = IUnknown::from_raw(v);
                         if let Ok((page, clip)) = place(t, &v, q, radius) {
                             let _ = DwmUnregisterThumbnail(plain);
-                            return Some(Pic { source: src, src_size: (size.cx, size.cy), at, fills: q, id, page: Some(page), clip: Some(clip) });
+                            return Some(Pic { source: src, src_size: (size.cx, size.cy), at, fills: q, clip_rect: (0.0, 0.0, q.w, q.h), id, page: Some(page), clip: Some(clip) });
                         }
                         let _ = DwmUnregisterThumbnail(id);
                     }
                 }
             }
-            let p = Pic { source: src, src_size: (size.cx, size.cy), at, fills: q, id: plain, page: None, clip: None };
+            let p = Pic { source: src, src_size: (size.cx, size.cy), at, fills: q, clip_rect: (0.0, 0.0, q.w, q.h), id: plain, page: None, clip: None };
             p.put();
             Some(p)
         }
@@ -368,15 +391,27 @@ impl Thumbs {
 }
 
 impl Pic {
-    /// Repositions and resizes an existing live DWM thumbnail in place (no unregister/reload flash).
-    fn fit(mut self, at: Rect, radius: f32) -> Pic {
+    /// Repositions, resizes, and optionally clips an existing live DWM thumbnail in place
+    /// (no unregister/reload flash). When only position changes, skips `DwmUpdateThumbnailProperties`
+    /// and clip updates so moving previews stay locked to the glass frame at full compositor rate.
+    fn fit_in(mut self, at: Rect, radius: f32, bounds: Option<Rect>) -> Pic {
         let (sw, sh) = (self.src_size.0 as f32, self.src_size.1 as f32);
         let k = (at.w / sw).min(at.h / sh).min(1.0);
         let q = at.center((sw * k).round().max(1.0), (sh * k).round().max(1.0));
         let q = rect(q.x.round(), q.y.round(), q.w, q.h);
         let size_changed = (self.fills.w - q.w).abs() >= 1.0 || (self.fills.h - q.h).abs() >= 1.0;
+        let next_clip = match bounds {
+            Some(b) => ((b.x - q.x).clamp(0.0, q.w), (b.y - q.y).clamp(0.0, q.h), (b.right() - q.x).clamp(0.0, q.w), (b.bottom() - q.y).clamp(0.0, q.h)),
+            None => (0.0, 0.0, q.w, q.h),
+        };
+        let clip_changed = size_changed
+            || (self.clip_rect.0 - next_clip.0).abs() >= 0.5
+            || (self.clip_rect.1 - next_clip.1).abs() >= 0.5
+            || (self.clip_rect.2 - next_clip.2).abs() >= 0.5
+            || (self.clip_rect.3 - next_clip.3).abs() >= 0.5;
         self.fills = q;
         self.at = at;
+        self.clip_rect = next_clip;
         unsafe {
             match (&self.page, &self.clip) {
                 (Some(v), Some(clip)) => {
@@ -388,8 +423,6 @@ impl Pic {
                             ..Default::default()
                         };
                         let _ = DwmUpdateThumbnailProperties(self.id, &p);
-                        let _ = clip.SetRight2(q.w);
-                        let _ = clip.SetBottom2(q.h);
                         let _ = clip.SetTopLeftRadiusX2(radius);
                         let _ = clip.SetTopLeftRadiusY2(radius);
                         let _ = clip.SetTopRightRadiusX2(radius);
@@ -398,6 +431,12 @@ impl Pic {
                         let _ = clip.SetBottomLeftRadiusY2(radius);
                         let _ = clip.SetBottomRightRadiusX2(radius);
                         let _ = clip.SetBottomRightRadiusY2(radius);
+                    }
+                    if clip_changed {
+                        let _ = clip.SetLeft2(next_clip.0);
+                        let _ = clip.SetTop2(next_clip.1);
+                        let _ = clip.SetRight2(next_clip.2);
+                        let _ = clip.SetBottom2(next_clip.3);
                     }
                     let _ = v.SetTransform2(&Matrix3x2::translation(q.x, q.y));
                 }

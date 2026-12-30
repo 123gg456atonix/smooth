@@ -1333,7 +1333,8 @@ impl Surface {
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
         self.glass.freshen_liquid(now);
-        self.old.iter().map(|o| o.1).chain(a).chain(b).min()
+        let c = self.glass.liquid_moving(now).then(|| now + Duration::from_millis(8));
+        self.old.iter().map(|o| o.1).chain(a).chain(b).chain(c).min()
     }
 }
 

@@ -505,14 +505,19 @@ impl Overlay {
             room,
             screen,
         );
-        let pop = smooth_core::live::around(
-            [&self.pop, &self.sheet, &self.menu, &self.note, &self.vol].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| {
-                let r = s.rect;
-                rect(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale)
-            }),
-            room + 16.0 * self.scale,
-            screen,
-        );
+        let now = Instant::now();
+        let both = |s: &Surface| {
+            let r = rect(s.rect.x * self.scale, s.rect.y * self.scale, s.rect.w * self.scale, s.rect.h * self.scale);
+            let c = s.glass.shape(now).rect;
+            if c.w >= 1.0 && c.h >= 1.0 {
+                let (x, y) = (r.x.min(c.x), r.y.min(c.y));
+                rect(x, y, r.right().max(c.right()) - x, r.bottom().max(c.bottom()) - y)
+            } else {
+                r
+            }
+        };
+        let pop =
+            smooth_core::live::around([&self.pop, &self.sheet, &self.menu, &self.note, &self.vol].into_iter().flatten().filter(|s| s.glass.visible()).map(both), room + 16.0 * self.scale, screen);
         [bar, pop]
     }
 
@@ -1037,8 +1042,8 @@ impl Overlay {
         if self.cargo.is_some() {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            let (list, bounds) = self.wanted_pictures_at(Instant::now());
+            self.thumbs.show_in(&list, 9.0 * self.scale, bounds);
         }
 
         let k = self.scale;
@@ -1104,8 +1109,8 @@ impl Overlay {
     pub fn preload_thumbs(&mut self, hwnds: &[isize]) {
         self.thumbs.preload(hwnds, (320.0 * self.scale, 180.0 * self.scale), 9.0 * self.scale);
     }
-    /// Live pictures of windows belong to the compositor, not to our glass, so they are placed by hand. They
-    /// cannot travel with it: they go when it sets out, and come when it is there.
+    /// Live pictures of windows belong to the compositor, not to our glass, so they are placed in lockstep
+    /// with the glass frame's live shape and clipped inside its bounds as it moves or resizes.
     fn pictures(&mut self, motion: Motion) {
         let list = self.wanted_pictures();
         let now = Instant::now();
@@ -1118,10 +1123,11 @@ impl Overlay {
         } else {
             motion.popover().max(there)
         };
-        if delay.is_zero() && !list.is_empty() && !self.thumbs.shows(&list) {
+        if delay.is_zero() && !list.is_empty() {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            let (live_list, bounds) = self.wanted_pictures_at(now);
+            self.thumbs.show_in(&live_list, 9.0 * self.scale, bounds);
             return;
         }
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
@@ -1148,6 +1154,36 @@ impl Overlay {
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
         let k = self.scale;
         [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
+    }
+    /// Computes thumbnail rects locked to each surface's live animated frame (matching `Glass::pin`'s
+    /// anchor formula) and returns the live glass clip bounds while moving or resizing.
+    fn wanted_pictures_at(&self, now: Instant) -> (Vec<(isize, Rect)>, Option<Rect>) {
+        let k = self.scale;
+        let mut out = Vec::new();
+        let mut bounds = None;
+        for s in [&self.sheet, &self.pop, &self.cargo].into_iter().flatten() {
+            if s.page.out.thumbs.is_empty() {
+                continue;
+            }
+            let live = s.glass.shape(now).rect;
+            let dest = px(s.rect, k);
+            let (ax, ay) = s.glass.anchor();
+            // Match `Glass::pin`: `page_top_left = (g.px - page_w * ax, g.py - page_h * ay)`.
+            let ox = live.x + (live.w - dest.w) * ax;
+            let oy = live.y + (live.h - dest.h) * ay;
+            if !s.glass.settled(now) {
+                bounds = Some(live);
+            }
+            for (h, r) in &s.page.out.thumbs {
+                let p = px(*r, k);
+                out.push((*h, rect(p.x + ox, p.y + oy, p.w, p.h)));
+            }
+        }
+        (out, bounds)
+    }
+    /// True when any surface currently showing thumbnails still has a moving glass spring.
+    fn thumbs_moving(&self, now: Instant) -> bool {
+        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().any(|s| !s.page.out.thumbs.is_empty() && !s.glass.settled(now))
     }
 
     /// How thick the part of a hidden bar is that waits for the pointer.
@@ -1639,8 +1675,16 @@ impl Overlay {
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
-            let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            let (list, bounds) = self.wanted_pictures_at(now);
+            self.thumbs.show_in(&list, 9.0 * self.scale, bounds);
+        } else if self.thumbs_at.is_none() {
+            let (list, bounds) = self.wanted_pictures_at(now);
+            if !list.is_empty() && !self.thumbs.shows_in(&list, bounds) {
+                self.thumbs.show_in(&list, 9.0 * self.scale, bounds);
+            }
+        }
+        if self.thumbs_at.is_none() && self.thumbs_moving(now) {
+            soon(Some(now + Duration::from_millis(8)));
         }
         soon(self.thumbs_at);
         let panels = &self.panels;

@@ -1156,6 +1156,7 @@ fn glass_loop(link: &Link) {
             }
         }
         let mut next = start + Duration::from_millis(250);
+        let mut flushed = false;
         let mut out = vec![];
         for &(id, x, y, w, h) in &t.screens {
             if !t.live_apps {
@@ -1251,6 +1252,12 @@ fn glass_loop(link: &Link) {
                     if let Some(c) = eye.caps.next(slot == 0 && eye.rush.fast(began.elapsed()), Magnifiers::MOST + t.screens.len().saturating_sub(1), &t.exclude) {
                         c.resize(aw, ah);
                         c.set_excluded(&t.exclude);
+                        // Align panel captures (Start / Win+S / menus) to a completed DWM composition
+                        // frame so `MagSetWindowSource` never reads mid-frame horizontal tears.
+                        if slot == 1 {
+                            let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+                            flushed = true;
+                        }
                         if c.capture_into(x + ax, y + ay, &mut eye.spare) {
                             news = if eye.last.len() == eye.spare.len() { live::changed(&eye.last, &eye.spare, aw as usize) } else { Some((0, 0, aw, ah)) };
                         } else {
@@ -1259,18 +1266,20 @@ fn glass_loop(link: &Link) {
                     }
                     if let Some(n) = news {
                         // Never overwrite `eye.last` until the candidate frame in `eye.spare` is verified.
-                        // Confirm full-width partial-height bands (common DWM/translucent-window tears during redraw)
+                        // Confirm wide partial-height bands (common DWM/translucent-window tears during redraw)
                         // using a separate confirm buffer so a rejected tear can never poison `eye.last`.
-                        let torn_candidate = slot == 1 && !eye.last.is_empty() && n.2 == aw && n.3 < ah && n.3 <= ah / 2;
+                        let torn_candidate = slot == 1 && !eye.last.is_empty() && n.2 >= (aw * 3) / 4 && n.3 < ah;
                         let confirmed = if torn_candidate {
                             if let Some(c) = eye.caps.all.first() {
                                 let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };
+                                flushed = true;
                                 if c.capture_into(x + ax, y + ay, &mut confirm_buf) && confirm_buf.len() == eye.last.len() {
-                                    // Compare the re-captured frame against the last clean frame:
-                                    // if the tear vanished or expanded cleanly, accept the confirmed frame.
+                                    // Compare the re-captured post-flush frame against the last clean frame:
+                                    // reject if the tear vanished; accept if both captures agree or expanded cleanly.
                                     if let Some(n2) = live::changed(&eye.last, &confirm_buf, aw as usize) {
+                                        let steady = live::changed(&eye.spare, &confirm_buf, aw as usize).is_none();
                                         std::mem::swap(&mut eye.spare, &mut confirm_buf);
-                                        n2.3 >= n.3
+                                        steady || n2.3 >= n.3
                                     } else {
                                         false
                                     }
@@ -1327,7 +1336,7 @@ fn glass_loop(link: &Link) {
         }
         if !wait.is_zero() {
             std::thread::park_timeout(wait);
-        } else if start.elapsed() > Duration::from_millis(3) {
+        } else if flushed || start.elapsed() > Duration::from_millis(3) {
         } else if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
             std::thread::sleep(Duration::from_millis(7));
         }
