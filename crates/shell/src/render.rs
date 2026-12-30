@@ -79,7 +79,7 @@ pub fn run(args: &[String]) -> Result<()> {
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let bake = has("bake");
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "bake" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
+            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| !matches!(a.as_str(), "light" | "bake" | "no-right" | "no-code") && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -93,6 +93,21 @@ pub fn run(args: &[String]) -> Result<()> {
                         Some(c) => st.cfg = c,
                         None => eprintln!("no such setting: {change}"),
                     }
+                }
+                if let Some(list) = val("order") {
+                    let parsed: Vec<Island> = list.split(',').filter_map(|s| serde_json::from_value(serde_json::Value::String(s.trim().into())).ok()).collect();
+                    if !parsed.is_empty() {
+                        st.cfg.bar.order = parsed;
+                    }
+                }
+                if has("no-right") {
+                    st.cfg.bar.right.clear();
+                }
+                if has("no-code") {
+                    st.code = None;
+                }
+                if let Some(t) = val("town") {
+                    st.cfg.weather.town = Some(Town { name: t.into(), region: String::new(), lat: 21.19594, lon: 72.83023 });
                 }
                 st.colour(st.pal.dark, st.accent);
                 st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
@@ -739,7 +754,20 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
         };
         let (name, value) = base_full.split_once(':').unwrap_or((base_full, ""));
         let mut st = demo();
-        let Some(list) = pick(&mut st, name) else {
+        let Some(list) = (if name == "pill-discord" {
+            let soon = Instant::now() + Duration::from_secs(60);
+            let mut note = st.notes[0].clone();
+            note.app = "Discord".into();
+            note.aumid = "com.squirrel.Discord.Discord".into();
+            note.title = "Rohan".into();
+            note.body = "yo check the new liquid glass shader".into();
+            note.source = Some("#general".into());
+            st.toast = Some(Toast { note, until: soon, to: To::Sender });
+            st.code = None;
+            Some(vec![What::Island(Island::Pill)])
+        } else {
+            pick(&mut st, name)
+        }) else {
             eprintln!("unknown view: {name}");
             continue;
         };

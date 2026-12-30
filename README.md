@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="Smooth floating bar with Liquid Glass over three silk wallpapers"></p>
+<p align="center"><img src="docs/images/banner.webp" width="100%" alt="Smooth floating Liquid Glass bar over violet, coral, and mint silk wallpapers cycling greeting, music, a Discord notification, and volume"></p>
 <h1 align="center">Smooth <small>(123gg456atonix fork · v0.7.1.4)</small></h1>
 <p align="center">A fast, native Windows 11 shell written in Rust: a floating bar of glass islands, one expanding pill, and real-time D3D11 Liquid Glass.</p>
 <p align="center">
@@ -19,7 +19,7 @@ Smooth replaces the Windows 11 taskbar, Start menu, Alt+Tab switcher, and Quick 
 
 ## Live Liquid Glass Preview
 
-<p align="center"><img src="docs/images/liquid-glass-preview.webp" width="92%" alt="Animated Liquid Glass preview showing Home and Start menus opening and closing over a silk wallpaper"></p>
+<p align="center"><img src="docs/images/liquid-glass-preview.webp" width="92%" alt="Animated Liquid Glass preview cycling greeting, music, Discord notification, design review, Home, Start, and Quick Settings over a silk wallpaper"></p>
 
 ---
 
