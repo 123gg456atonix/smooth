@@ -18,11 +18,8 @@ const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 const PREVIEW_GAP: f32 = 6.0;
-const PREVIEW_NORMAL_PAD: f32 = 8.0;
-const PREVIEW_NORMAL_TOP: f32 = 34.0;
-const PREVIEW_COMPACT_PAD: f32 = 3.0;
-const PREVIEW_COMPACT_TOP: f32 = 16.0;
-const PREVIEW_COMPACT_ICON: f32 = 12.0;
+const PREVIEW_PAD: f32 = 8.0;
+const PREVIEW_TOP: f32 = 34.0;
 
 /// How many windows of an app stand next to each other: not so many that they cover the icon at an upright bar.
 fn abreast(st: &State, ctx: Ctx) -> usize {
@@ -832,49 +829,34 @@ fn app_windows(ui: &mut Ui, id: &str) {
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
 fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>) {
-    let compact = ui.st.cfg.bar.preview_size == smooth_core::config::PreviewSize::Compact;
-    let shot = if compact {
-        let mut h = rect(r.x + PREVIEW_COMPACT_PAD + 1.0, r.y + 1.0, (r.w - PREVIEW_COMPACT_PAD * 2.0 - 2.0).max(0.0), PREVIEW_COMPACT_TOP);
-        if closes {
-            let x = h.cut_right(16.0);
-            ui.icon_button(x.center(14.0, 14.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd)).tip = None;
-        }
-        if let Some(id) = ui.st.owner.get(&w.hwnd) {
-            ui.picture(&IconRef::App(id.clone()), h.cut_left(PREVIEW_COMPACT_ICON).center(PREVIEW_COMPACT_ICON, PREVIEW_COMPACT_ICON));
-            h.cut_left(4.0);
-        }
-        ui.text(&w.title, h, 10.5, 500, ui.c.text);
-        rect(r.x + PREVIEW_COMPACT_PAD, r.y + PREVIEW_COMPACT_TOP + 2.0, (r.w - PREVIEW_COMPACT_PAD * 2.0).max(0.0), r.h - PREVIEW_COMPACT_TOP - PREVIEW_COMPACT_PAD - 2.0)
-    } else {
-        let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
-        if closes {
-            let x = h.cut_right(26.0);
-            ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd)).tip = None;
-        }
-        if let Some(id) = ui.st.owner.get(&w.hwnd) {
-            ui.picture(&IconRef::App(id.clone()), h.cut_left(16.0).center(16.0, 16.0));
-            h.cut_left(6.0);
-        }
-        ui.text(&w.title, h, 12.0, 400, ui.c.text);
-        rect(r.x + PREVIEW_NORMAL_PAD, r.y + PREVIEW_NORMAL_TOP, r.w - PREVIEW_NORMAL_PAD * 2.0, r.h - PREVIEW_NORMAL_TOP - PREVIEW_NORMAL_PAD)
-    };
+    let mut h = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
+    if closes {
+        let x = h.cut_right(26.0);
+        ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd)).tip = None;
+    }
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        ui.picture(&IconRef::App(id.clone()), h.cut_left(16.0).center(16.0, 16.0));
+        h.cut_left(6.0);
+    }
+    ui.text(&w.title, h, 12.0, 400, ui.c.text);
+    let shot = rect(r.x + PREVIEW_PAD, r.y + PREVIEW_TOP, r.w - PREVIEW_PAD * 2.0, r.h - PREVIEW_TOP - PREVIEW_PAD);
     if shot.h <= 0.0 || shot.w <= 0.0 {
         return;
     }
     if w.minimized {
-        ui.plate(shot, if compact { 6.0 } else { 9.0 }, ui.c.card);
+        ui.plate(shot, 9.0, ui.c.card);
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
                 let side = (shot.h - 16.0).min(104.0);
                 let tint = music_color(ui.st);
-                ui.wash(shot, if compact { 6.0 } else { 9.0 }, tint, 0.08);
+                ui.wash(shot, 9.0, tint, 0.08);
                 ui.p.image(&cover.1, shot.center(side, side), 10.0, 1.0);
                 return;
             }
         }
         // The window manager keeps the last picture of it, which covers this. One that was never open has none.
         if let Some(id) = ui.st.owner.get(&w.hwnd) {
-            ui.picture(&IconRef::App(id.clone()), shot.center(if compact { 32.0 } else { 40.0 }, if compact { 32.0 } else { 40.0 }));
+            ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
         }
     }
     ui.out.thumbs.push((w.hwnd, shot));

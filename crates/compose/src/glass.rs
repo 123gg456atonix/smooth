@@ -167,6 +167,8 @@ pub struct Glass {
     frost: RefCell<Option<SpriteVisual>>,
     /// True when this surface (`Menu`, `StartFolder`, `Tip`) currently lies above another Smooth panel.
     over_panel: Cell<bool>,
+    /// Cached rounded blur radius (in tenths of a pixel) last applied to `frost`.
+    frost_blur_q: Cell<i32>,
     liquid_cache: RefCell<Option<LiquidCache>>,
 }
 
@@ -249,6 +251,7 @@ impl Glass {
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             over_panel: Cell::new(false),
+            frost_blur_q: Cell::new(-1),
             liquid_cache: RefCell::new(None),
         })
     }
@@ -426,16 +429,18 @@ impl Glass {
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
             // Sample inside Smooth's own window so menus/tooltips over Start blur Start itself,
-            // never the wallpaper behind Smooth.
+            // never the wallpaper behind Smooth. Keep the radius light and cache the effect brush.
             let menu_blur = match s.liquid {
-                Some(liq) => (liq.frost * s.scale).max(12.0 * s.scale),
-                None => (s.shadow_reach * 0.6).max(12.0 * s.scale),
+                Some(liq) => (liq.frost * s.scale).max(6.0 * s.scale),
+                None => (s.shadow_reach * 0.5).max(6.0 * s.scale),
             };
-            if live && menu_blur > 0.25 {
+            let blur_q = (menu_blur * 10.0).round() as i32;
+            if live && menu_blur > 0.25 && self.frost_blur_q.get() != blur_q {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
+                self.frost_blur_q.set(blur_q);
             }
             let show = live && self.over_panel.get() && f.Brush().is_ok();
             f.SetIsVisible(show)?;

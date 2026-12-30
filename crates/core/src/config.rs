@@ -36,10 +36,6 @@ choice!(
     Previews { Always, Several, Never }
 );
 choice!(
-    /// Size and chrome density of window preview cards.
-    PreviewSize { Normal, Compact }
-);
-choice!(
     /// What is under the icon of an open app. Without marks there is still one when the app wants attention.
     Marks { Dots, Lines, None }
 );
@@ -565,7 +561,6 @@ pub struct Bar {
     /// The numbers and small pictures programs put on their icons, such as unread messages.
     pub badges: bool,
     pub previews: Previews,
-    pub preview_size: PreviewSize,
     /// Show a window whole while pointing at its preview.
     pub peek: bool,
     pub meters: Meters,
@@ -1231,7 +1226,6 @@ impl Default for Bar {
             jumps: true,
             badges: true,
             previews: Previews::Always,
-            preview_size: PreviewSize::Normal,
             peek: false,
             meters: Meters::Full,
             disk: DiskShows::Free,

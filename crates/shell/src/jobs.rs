@@ -1255,11 +1255,9 @@ fn glass_loop(link: &Link) {
                         }
                     }
                     if let Some(n) = news {
-                        // Windows Magnification API can occasionally deliver a transient torn tile or
-                        // mismatched band over translucent / acrylic / hardware-accelerated windows.
-                        // Confirm narrow strip updates on an open panel with a second capture on the
-                        // next DWM frame so flashes are dropped before reaching the GPU.
-                        let torn_candidate = slot == 1 && !eye.last.is_empty() && n.3 < ah && n.3 <= (ah / 3).max(96);
+                        // Confirm only full-width narrow horizontal torn bands (not small cursor/hover updates)
+                        // so normal partial updates never stall on DwmFlush() or double-capture.
+                        let torn_candidate = slot == 1 && !eye.last.is_empty() && n.2 == aw && n.3 < ah && n.3 <= 96;
                         let (confirmed, restore_spare) = if torn_candidate {
                             if let Some(c) = eye.caps.all.first() {
                                 let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() };

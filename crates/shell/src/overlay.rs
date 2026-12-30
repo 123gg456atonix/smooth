@@ -498,11 +498,11 @@ impl Overlay {
             screen,
         );
         let pop = smooth_core::live::around(
-            [&self.pop, &self.sheet, &self.menu, &self.note, &self.tip].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| {
+            [&self.pop, &self.sheet, &self.menu, &self.note].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| {
                 let r = s.rect;
                 rect(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale)
             }),
-            room + 28.0 * self.scale,
+            room + 16.0 * self.scale,
             screen,
         );
         [bar, pop]
