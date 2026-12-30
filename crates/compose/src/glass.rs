@@ -165,6 +165,8 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    /// True when this surface (`Menu`, `StartFolder`, `Tip`) currently lies above another Smooth panel.
+    over_panel: Cell<bool>,
     liquid_cache: RefCell<Option<LiquidCache>>,
 }
 
@@ -246,6 +248,7 @@ impl Glass {
             lifted: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            over_panel: Cell::new(false),
             liquid_cache: RefCell::new(None),
         })
     }
@@ -270,6 +273,12 @@ impl Glass {
         let key =
             ((shape.rect.x / 2.0).round() as i32, (shape.rect.y / 2.0).round() as i32, (shape.rect.w / 2.0).round() as i32, (shape.rect.h / 2.0).round() as i32, (shape.radius / 2.0).round() as i32);
         if !force && cache.last_key == Some(key) {
+            return Ok(());
+        }
+        if self.over_panel.get() {
+            if let Some(gl) = self.gpu_lens.borrow().as_ref() {
+                gl.visual.SetIsVisible(false)?;
+            }
             return Ok(());
         }
         let goal = self.target().rect;
@@ -363,8 +372,30 @@ impl Glass {
         let v = self.gfx.compositor.CreateSpriteVisual()?;
         v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
         v.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
-        self.backdrop.Parent()?.Children()?.InsertAbove(&v, &self.backdrop)?;
+        self.backdrop.Parent()?.Children()?.InsertBelow(&v, &self.tint)?;
         self.frost.replace(Some(v));
+        Ok(())
+    }
+    /// Marks whether this `over()` surface currently overlaps another Smooth panel inside the same window.
+    /// When true, `backdrop` and `gpu_lens` step aside so `frost` (`CreateBackdropBrush`) blurs the real
+    /// panel underneath instead of the wallpaper behind the window.
+    pub fn set_over_panel(&self, on: bool) -> Result<()> {
+        if self.over_panel.replace(on) == on {
+            return Ok(());
+        }
+        if let Some(f) = &*self.frost.borrow() {
+            let has_brush = f.Brush().is_ok();
+            let _ = f.SetIsVisible(on && has_brush);
+            let _ = self.backdrop.SetIsVisible(!on && self.gpu_lens.borrow().is_none());
+            if on {
+                if let Some(gl) = self.gpu_lens.borrow().as_ref() {
+                    let _ = gl.visual.SetIsVisible(false);
+                }
+            } else if self.visible() && self.liquid_cache.borrow().is_some() {
+                let cur = self.shape(Instant::now());
+                let _ = self.bake_liquid(cur, true);
+            }
+        }
         Ok(())
     }
     /// A formula in which `g` is the shape.
@@ -394,24 +425,26 @@ impl Glass {
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
+            // Sample inside Smooth's own window so menus/tooltips over Start blur Start itself,
+            // never the wallpaper behind Smooth.
             let menu_blur = match s.liquid {
-                Some(liq) => (liq.frost * s.scale).max(0.0),
-                None => s.shadow_reach * 0.6,
+                Some(liq) => (liq.frost * s.scale).max(12.0 * s.scale),
+                None => (s.shadow_reach * 0.6).max(12.0 * s.scale),
             };
-            let lens_active = s.liquid.is_some() && s.raw_wall.is_some();
-            let show = live && !lens_active && menu_blur > 0.25;
+            if live && menu_blur > 0.25 {
+                let src = CompositionEffectSourceParameter::Create(h!("below"))?;
+                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
+                brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
+                f.SetBrush(&brush)?;
+            }
+            let show = live && self.over_panel.get() && f.Brush().is_ok();
+            f.SetIsVisible(show)?;
             if show {
-                // Sample behind Smooth's own window so menus over Start do not blur Start's dark backdrop (issue #12).
-                if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                    let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
-                    brush.SetSourceParameter(h!("below"), &behind)?;
-                    f.SetBrush(&brush)?;
-                } else {
-                    f.SetIsVisible(false)?;
+                let _ = self.backdrop.SetIsVisible(false);
+                if let Some(gl) = self.gpu_lens.borrow().as_ref() {
+                    let _ = gl.visual.SetIsVisible(false);
                 }
             }
-            f.SetIsVisible(show && f.Brush().is_ok())?;
         }
         let ov = self.rim.Size()?;
         if let Some(liq) = s.liquid {

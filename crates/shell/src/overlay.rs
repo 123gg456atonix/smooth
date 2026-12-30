@@ -498,7 +498,7 @@ impl Overlay {
             screen,
         );
         let pop = smooth_core::live::around(
-            [&self.pop, &self.sheet, &self.menu, &self.note].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| {
+            [&self.pop, &self.sheet, &self.menu, &self.note, &self.tip].into_iter().flatten().filter(|s| s.glass.visible()).map(|s| {
                 let r = s.rect;
                 rect(r.x * self.scale, r.y * self.scale, r.w * self.scale, r.h * self.scale)
             }),
@@ -1143,6 +1143,24 @@ impl Overlay {
         for r in resting {
             let r = px(r, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+        }
+        // Floating menus, folders, and tooltips use internal backdrop blur whenever they sit over another Smooth surface.
+        let overlaps = |a: Rect, b: Rect| a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+        let pop_rect = self.pop.as_ref().filter(|s| s.glass.visible()).map(|s| s.rect);
+        let sheet_rect = self.sheet.as_ref().filter(|s| s.glass.visible()).map(|s| s.rect);
+        let over_any_panel = |r: Rect, include_sheet: bool| {
+            pop_rect.is_some_and(|p| overlaps(r, p)) || (include_sheet && sheet_rect.is_some_and(|p| overlaps(r, p))) || self.bar.iter().any(|(_, s)| s.glass.visible() && overlaps(r, s.rect))
+        };
+        if let Some(s) = &self.sheet {
+            if matches!(s.what, What::StartFolder(_)) {
+                let _ = s.glass.set_over_panel(over_any_panel(s.rect, false));
+            }
+        }
+        if let Some(s) = &self.menu {
+            let _ = s.glass.set_over_panel(over_any_panel(s.rect, true));
+        }
+        if let Some(s) = &self.tip {
+            let _ = s.glass.set_over_panel(over_any_panel(s.rect, true));
         }
         for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.note, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
