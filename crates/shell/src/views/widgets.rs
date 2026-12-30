@@ -1087,6 +1087,10 @@ mod tests {
             can_next: true,
             can_prev: true,
             can_seek: false,
+            shuffle: false,
+            repeat: smooth_platform::media::Repeat::Off,
+            can_shuffle: false,
+            can_repeat: false,
             sources: 1,
             source: None,
         });

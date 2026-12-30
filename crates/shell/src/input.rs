@@ -964,12 +964,12 @@ impl App {
                 self.st.size = Some(General::size_at(v));
                 self.dirty |= topic::VIEW;
             }
-            Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::Tint => self.set(|c| c.look.tint = ((0.3 + 0.65 * v) * 100.0).round() / 100.0),
             Slide::Growth => self.set(|c| c.bar.growth = ((Bar::GROWTH_MIN + (Bar::GROWTH_MAX - Bar::GROWTH_MIN) * v) * 20.0).round() / 20.0),
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
             Slide::ShadowRadius => self.set(|c| c.look.shadow_radius = (64.0 * v).round()),
-            Slide::ShadowOpacity => self.set(|c| c.look.shadow_opacity = v),
-            Slide::MaximizedShade => self.set(|c| c.bar.maximized_shade = v),
+            Slide::ShadowOpacity => self.set(|c| c.look.shadow_opacity = (v * 100.0).round() / 100.0),
+            Slide::MaximizedShade => self.set(|c| c.bar.maximized_shade = (v * 100.0).round() / 100.0),
             Slide::AccentValue => {
                 let base = smooth_core::color::Color::parse(&self.st.cfg.look.accent).unwrap_or(self.st.accent);
                 let (h, s, _) = base.hsv();

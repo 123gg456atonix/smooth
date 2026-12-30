@@ -610,14 +610,14 @@ fn look(l: &mut List) {
             if cfg.look.material == Material::Glass {
                 l.collapse(tr("Liquid Glass options"), tr("Refraction, depth, dispersion, frost, light and splay"), st.glass_options, Act::ToggleGlassOptions);
                 if st.glass_options {
-                    l.amount(tr("Refraction"), &percent(cfg.look.glass_refraction), cfg.look.glass_refraction / 100.0, Slide::GlassRefraction);
+                    l.amount(tr("Refraction"), &percent(cfg.look.glass_refraction.round() as u32), cfg.look.glass_refraction / 100.0, Slide::GlassRefraction);
                     l.amount(tr("Depth"), &format!("{:.0} px", cfg.look.glass_depth), (cfg.look.glass_depth - 4.0) / 56.0, Slide::GlassDepth);
-                    l.amount(tr("Dispersion"), &percent(cfg.look.glass_dispersion), cfg.look.glass_dispersion / 100.0, Slide::GlassDispersion);
+                    l.amount(tr("Dispersion"), &percent(cfg.look.glass_dispersion.round() as u32), cfg.look.glass_dispersion / 100.0, Slide::GlassDispersion);
                     l.amount(tr("Frost"), &format!("{:.1}", cfg.look.glass_frost), cfg.look.glass_frost / 24.0, Slide::GlassFrost);
                     l.amount(tr("Light angle"), &format!("{:.0}°", cfg.look.glass_light_angle), (cfg.look.glass_light_angle + 180.0) / 360.0, Slide::GlassLightAngle);
-                    l.amount(tr("Light intensity"), &percent(cfg.look.glass_light_intensity), cfg.look.glass_light_intensity / 100.0, Slide::GlassLightIntensity);
-                    l.amount(tr("Splay"), &percent(cfg.look.glass_splay), cfg.look.glass_splay / 100.0, Slide::GlassSplay);
-                    l.amount(tr("Glass border"), &percent(cfg.look.glass_border), cfg.look.glass_border / 100.0, Slide::GlassBorder);
+                    l.amount(tr("Light intensity"), &percent(cfg.look.glass_light_intensity.round() as u32), cfg.look.glass_light_intensity / 100.0, Slide::GlassLightIntensity);
+                    l.amount(tr("Splay"), &percent(cfg.look.glass_splay.round() as u32), cfg.look.glass_splay / 100.0, Slide::GlassSplay);
+                    l.amount(tr("Glass border"), &percent(cfg.look.glass_border.round() as u32), cfg.look.glass_border / 100.0, Slide::GlassBorder);
                 }
             }
             l.pick(
@@ -638,13 +638,13 @@ fn look(l: &mut List) {
         l.toggle(tr("Shadows"), "", cfg.look.shadow, |c| c.look.shadow ^= true);
         if cfg.look.shadow {
             l.amount(tr("Shadow radius"), &format!("{:.0} px", cfg.look.shadow_radius), cfg.look.shadow_radius / 64.0, Slide::ShadowRadius);
-            l.amount(tr("Shadow opacity"), &percent(cfg.look.shadow_opacity * 100.0), cfg.look.shadow_opacity, Slide::ShadowOpacity);
+            l.amount(tr("Shadow opacity"), &percent((cfg.look.shadow_opacity * 100.0).round() as u32), cfg.look.shadow_opacity, Slide::ShadowOpacity);
         }
         let op = cfg.bar.maximized_shade.clamp(0.0, 1.0);
-        let shade_lbl = if op <= 0.005 { tr("Off").to_string() } else { percent(op * 100.0) };
+        let shade_lbl = if op <= 0.005 { tr("Off").to_string() } else { percent((op * 100.0).round() as u32) };
         l.amount(tr("Darken when maximized"), &shade_lbl, op, Slide::MaximizedShade);
     }
-    l.amount(tr("Round corners"), &percent(cfg.look.corners), cfg.look.corners / 100.0, Slide::Corners);
+    l.amount(tr("Round corners"), &percent(cfg.look.corners.round() as u32), cfg.look.corners / 100.0, Slide::Corners);
     if own {
         l.pick(tr("Border"), "", picks!(cfg.look.border, look.border; tr("Off") => Border::Off, tr("Normal") => Border::Normal, tr("Clearer") => Border::Clear));
     }
