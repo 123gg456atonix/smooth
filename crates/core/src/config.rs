@@ -943,6 +943,8 @@ pub struct PillCfg {
     pub player: bool,
     /// The words of the song, line by line. They come from the internet.
     pub lyrics: bool,
+    /// Opt-in Clean memory button in the pill / bar right-click menu.
+    pub clean_memory: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1280,7 +1282,19 @@ impl Default for Status {
 }
 impl Default for PillCfg {
     fn default() -> Self {
-        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
+        Self {
+            at_rest: AtRest::Greeting,
+            words: String::new(),
+            brightness: true,
+            changes: false,
+            music: true,
+            quiet: vec![],
+            keys: true,
+            progress: false,
+            player: false,
+            lyrics: false,
+            clean_memory: false,
+        }
     }
 }
 impl Default for Home {

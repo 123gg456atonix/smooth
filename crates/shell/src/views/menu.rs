@@ -192,10 +192,12 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             if !super::bar::opens_quick(st) {
                 v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
             }
+            v.extend([i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))), i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))), None]);
+            if st.cfg.pill.clean_memory {
+                let label = if st.cleaning_memory { tr("Cleaning…") } else { tr("Clean memory") };
+                v.push(i(g::MEMORY, label, if st.cleaning_memory { Act::None } else { Act::CleanMemory }));
+            }
             v.extend([
-                i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
-                i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
-                None,
                 i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
@@ -560,5 +562,15 @@ mod tests {
         assert!(press(&st, &Menu::Bar, 'U').is_none(), "other menus have none");
         st.can_hibernate = false;
         assert!(press(&st, &Menu::Power, 'H').is_none());
+    }
+
+    #[test]
+    fn bar_menu_clean_memory_is_opt_in() {
+        let mut st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let has_clean = |st: &State| items(st, ctx, &Menu::Bar).iter().flatten().any(|it| matches!(it.act, Act::CleanMemory));
+        assert!(!has_clean(&st));
+        st.cfg.pill.clean_memory = true;
+        assert!(has_clean(&st));
     }
 }

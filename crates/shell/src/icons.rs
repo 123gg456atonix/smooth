@@ -36,6 +36,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
     }
+    if let Some(p) = key.strip_prefix("we:") {
+        return apps::icon(p, 256, false);
+    }
     if key.starts_with("tray:") || key.is_empty() {
         return None;
     }

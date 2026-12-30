@@ -1864,6 +1864,7 @@ impl App {
             }
             Msg::NotOpened(name) => self.say(tr("That did not work"), &name),
             Msg::Dropped(all, after) => self.pin_dropped(&all, after.as_deref()),
+            Msg::DroppedStart(all) => self.pin_dropped_start(&all),
             Msg::Icon(k, p) => {
                 // Whatever is still in use will be asked for again.
                 if st.icons.borrow().len() > 500 {
@@ -2076,10 +2077,14 @@ impl App {
                 jobs::glass_frame_done();
             }
             Msg::DesktopChanged => self.wallpaper(),
-            Msg::Wallpapers(v, installed, running, active, recent) => {
+            Msg::Wallpapers(v, installed, running, exe, active, recent) => {
+                if let Some(p) = exe.as_ref() {
+                    self.to.loader.load(format!("we:{p}"), None);
+                }
                 st.wallpapers = v;
                 st.wall_engine = installed;
                 st.wall_engine_running = running;
+                st.wall_engine_exe = exe;
                 st.wall_active = active;
                 st.wall_recent = recent;
                 if running {
@@ -2552,6 +2557,25 @@ impl App {
             c.bar.pins = Some(pins);
             c.bar.hidden_apps.retain(|h| !ids.contains(h));
         });
+    }
+
+    /// Pin programs or shortcuts dropped onto the Start menu.
+    fn pin_dropped_start(&mut self, all: &[smooth_core::tasks::Shortcut]) {
+        let apps: Vec<(&str, &str)> = self.st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        let shared = shared(&self.st.apps);
+        let mut ids: Vec<String> = vec![];
+        for id in all.iter().map(|s| smooth_core::tasks::stands_for(s, &apps, &shared)) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if !ids.is_empty() {
+            self.arrange(|pins| {
+                for id in &ids {
+                    pins.set_pin(id, true);
+                }
+            });
+        }
     }
 
     /// Read the list of windows and match them with apps.

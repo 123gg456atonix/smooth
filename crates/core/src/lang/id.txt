@@ -1008,3 +1008,5 @@ Lightweight frosted glass (default) = Lightweight frosted glass (default)
 Real-time refraction & dispersion (D3D11) = Real-time refraction & dispersion (D3D11)
 You can fine-tune frost, refraction, and wallpaper live mode anytime in Settings → Appearance. = You can fine-tune frost, refraction, and wallpaper live mode anytime in Settings → Appearance.
 Preview size = Preview size
+Clean memory in pill menu = Clean memory in pill menu
+Adds a Clean memory button when you right-click the pill = Adds a Clean memory button when you right-click the pill
