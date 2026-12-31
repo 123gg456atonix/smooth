@@ -324,12 +324,14 @@ pub fn date_name(st: &State, d: DateShows) -> String {
 }
 
 /// The ways of the pill to rest, with their names.
-pub fn at_rest() -> [(AtRest, &'static str); 6] {
+pub fn at_rest() -> [(AtRest, &'static str); 8] {
     [
         (AtRest::Greeting, tr("Greeting")),
         (AtRest::Date, tr("Date")),
         (AtRest::Weather, tr("Weather")),
         (AtRest::Words, tr("Your own words")),
+        (AtRest::Todo, tr("Next to-do")),
+        (AtRest::Fun, tr("Daily quotes")),
         (AtRest::Dot, tr("Only a dot")),
         (AtRest::Nothing, tr("Nothing")),
     ]
@@ -413,6 +415,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.on_alert",
             "bar.reserve_space",
             "bar.distance",
+            "bar.pill_size",
+            "bar.pill_height",
             "bar.backing",
             "bar.locked",
             "bar.scrolling",
@@ -736,6 +740,15 @@ fn bar(l: &mut List) {
     l.section(tr("Position"));
     l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
     l.amount(tr("Distance from the edge"), &format!("{} px", cfg.bar.distance as u32), cfg.bar.distance / Bar::DISTANCE_MAX, Slide::Distance);
+    l.pick(
+        tr("Pill & bar size"),
+        tr("Normal keeps the default 46 px height"),
+        picks!(cfg.bar.pill_size, bar.pill_size; tr("Small") => PillSize::Small, tr("Normal") => PillSize::Normal, tr("Large") => PillSize::Large, tr("Custom") => PillSize::Custom),
+    );
+    if cfg.bar.pill_size == PillSize::Custom {
+        let ph = cfg.bar.pill_height;
+        l.amount(tr("Height"), &format!("{} px", ph as u32), (ph - Bar::PILL_H_MIN) / (Bar::PILL_H_MAX - Bar::PILL_H_MIN), Slide::PillHeight);
+    }
     l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
     if cfg.bar.all_screens {
         l.pick(
@@ -809,7 +822,7 @@ fn island_place(l: &mut List, i: Island) {
     }
 }
 
-fn island_settings_link(i: Island) -> Option<(Page, &'static str)> {
+pub fn island_settings_link(i: Island) -> Option<(Page, &'static str)> {
     match i {
         Island::Apps => Some((Page::Apps, tr("Apps and windows"))),
         Island::Network => Some((Page::Downloads, tr("Downloads and network"))),
@@ -817,6 +830,9 @@ fn island_settings_link(i: Island) -> Option<(Page, &'static str)> {
         Island::Batteries => Some((Page::Devices, tr("Devices"))),
         Island::Pill => Some((Page::Home, tr("Home panel"))),
         Island::Status => Some((Page::Quick, tr("Quick settings"))),
+        Island::Github => Some((Page::Feeds, tr("Weather and accounts"))),
+        Island::Wallpaper => Some((Page::Look, tr("Appearance"))),
+        Island::Desktops => Some((Page::Keys, tr("Shortcuts"))),
         _ => None,
     }
 }

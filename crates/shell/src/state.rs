@@ -87,6 +87,8 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// Right-click menu for a specific island, including a direct link to its settings page.
+    Island(Island),
     /// The tools of Windows, as under Win+X.
     System,
     Power,
@@ -241,6 +243,7 @@ pub enum Slide {
     Growth,
     Recent,
     Distance,
+    PillHeight,
     Size,
 }
 
