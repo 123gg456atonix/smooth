@@ -357,6 +357,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::Batteries => tr("Device batteries"),
+        Island::HyperV => tr("Hyper-V"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }

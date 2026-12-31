@@ -582,6 +582,70 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.wall_tab = WallTab::Engine;
             What::Widget(Island::Wallpaper)
         }
+        "widget-hyperv" => {
+            use os::hyperv::{Vm, VmSnapshot, VmState};
+            st.hyperv.loaded = true;
+            st.hyperv.perf_open = true;
+            st.hyperv.status = os::hyperv::HyperVStatus {
+                vms: vec![
+                    Vm {
+                        name: "Ubuntu-server-24.04.3-AMD64".into(),
+                        id: "demo-ubuntu".into(),
+                        state: VmState::Running,
+                        status: "Operating normally".into(),
+                        cpu_usage: 18.4,
+                        cpu_count: 2,
+                        mem_assigned_mb: 4096,
+                        mem_demand_mb: 1920,
+                        mem_startup_mb: 4096,
+                        mem_used_mb: 1640,
+                        mem_guest_total_mb: 4096,
+                        uptime_secs: 5120,
+                        generation: 2,
+                        version: "11.0".into(),
+                        ip: Some("172.24.12.8".into()),
+                        switch: Some("Default Switch".into()),
+                        snapshots: vec![
+                            VmSnapshot { name: "Clean base".into(), id: "s1".into(), created: "2026-12-30 14:22".into(), snap_type: "Standard".into() },
+                            VmSnapshot { name: "Pre-update".into(), id: "s2".into(), created: "2026-12-28 09:10".into(), snap_type: "Standard".into() },
+                        ],
+                    },
+                    Vm {
+                        name: "Debian".into(),
+                        id: "demo-debian".into(),
+                        state: VmState::Off,
+                        status: "Operating normally".into(),
+                        cpu_usage: 0.0,
+                        cpu_count: 2,
+                        mem_assigned_mb: 0,
+                        mem_demand_mb: 0,
+                        mem_startup_mb: 2048,
+                        mem_used_mb: 0,
+                        mem_guest_total_mb: 0,
+                        uptime_secs: 0,
+                        generation: 2,
+                        version: "11.0".into(),
+                        ip: None,
+                        switch: Some("Default Switch".into()),
+                        snapshots: vec![],
+                    },
+                ],
+                switches: vec!["Default Switch".into()],
+                error: None,
+            };
+            st.hyperv.order = vec!["Ubuntu-server-24.04.3-AMD64".into(), "Debian".into()];
+            st.hyperv.selected = Some("Ubuntu-server-24.04.3-AMD64".into());
+            let hist = (0..60)
+                .map(|i| {
+                    let t = i as f32 * 0.24;
+                    let cpu = (0.14 + 0.12 * t.sin().abs() + if i % 11 == 0 { 0.14 } else { 0.0 }).clamp(0.0, 1.0);
+                    let ram = (0.36 + 0.06 * (t * 0.55).cos()).clamp(0.0, 1.0);
+                    (cpu, ram)
+                })
+                .collect();
+            st.hyperv.history.insert("Ubuntu-server-24.04.3-AMD64".into(), hist);
+            What::Widget(Island::HyperV)
+        }
         _ => match name.split_once('-') {
             Some(("settings", "pill")) => {
                 (st.cfg.pill.at_rest, st.cfg.pill.words) = (AtRest::Words, "Back at two".into());
