@@ -272,27 +272,8 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::Bar => {
-            let mut v = vec![];
-            if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
-            }
-            if !super::bar::opens_quick(st) {
-                v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
-            }
-            v.extend([i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))), i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))), None]);
-            if st.cfg.pill.clean_memory {
-                let label = if st.cleaning_memory { tr("Cleaning…") } else { tr("Clean memory") };
-                v.push(i(g::MEMORY, label, if st.cleaning_memory { Act::None } else { Act::CleanMemory }));
-            }
-            v.extend([
-                sub(g::MORE, tr("System utilities"), Act::Open(What::Menu(Menu::SystemUtilities))),
-                i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
-                None,
-                i(g::CLOSE, tr("Quit"), Act::Quit),
-            ]);
-            v
-        }
+        Menu::Bar => bar_menu_items(st, None, &i, &sub),
+        Menu::Island(isl) => bar_menu_items(st, Some(*isl), &i, &sub),
         Menu::SystemUtilities => {
             let mem_label = if st.cleaning_memory { tr("Cleaning…") } else { tr("Clean memory") };
             let mem_act = if st.cleaning_memory { Act::None } else { Act::CleanMemory };
@@ -407,7 +388,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             if desks.all.len() > 1 {
                 v.push(i(g::CLOSE, tr("Close desktop"), Act::CloseDesktop));
             }
-            v.extend([i(g::TASK_VIEW, tr("Task View"), Act::TaskView), None, i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands)))]);
+            v.extend([i(g::TASK_VIEW, tr("Task View"), Act::TaskView), None, i(g::SETTINGS, tr("Shortcuts"), Act::Open(What::Settings(Page::Keys))), i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands)))]);
             v
         }
         Menu::Drive => {
@@ -503,6 +484,36 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v
         }
     }
+}
+
+fn bar_menu_items(
+    st: &State,
+    island: Option<smooth_core::config::Island>,
+    i: &dyn Fn(char, &str, Act) -> Option<Item>,
+    sub: &dyn Fn(char, &str, Act) -> Option<Item>,
+) -> Vec<Option<Item>> {
+    let mut v = vec![];
+    if st.update.newer().is_some() {
+        v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+    }
+    if !super::bar::opens_quick(st) {
+        v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
+    }
+    if let Some((target, label)) = island.and_then(super::settings::island_settings_link) {
+        v.push(i(g::SETTINGS, label, Act::Open(What::Settings(target))));
+    }
+    v.extend([i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))), i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))), None]);
+    if st.cfg.pill.clean_memory {
+        let label = if st.cleaning_memory { tr("Cleaning…") } else { tr("Clean memory") };
+        v.push(i(g::MEMORY, label, if st.cleaning_memory { Act::None } else { Act::CleanMemory }));
+    }
+    v.extend([
+        sub(g::MORE, tr("System utilities"), Act::Open(What::Menu(Menu::SystemUtilities))),
+        i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
+        None,
+        i(g::CLOSE, tr("Quit"), Act::Quit),
+    ]);
+    v
 }
 
 /// The letters stand in rows, so that they are close to each other.
@@ -675,6 +686,18 @@ mod tests {
         assert!(has_clean(&st), "enabled by default");
         st.cfg.pill.clean_memory = false;
         assert!(!has_clean(&st));
+    }
+
+    #[test]
+    fn island_menu_links_directly_to_island_settings() {
+        let st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let status_items = items(&st, ctx, &Menu::Island(smooth_core::config::Island::Status));
+        assert!(status_items.iter().flatten().any(|it| matches!(it.act, Act::Open(What::Settings(Page::Quick)))));
+        let ai_items = items(&st, ctx, &Menu::Island(smooth_core::config::Island::Ai));
+        assert!(ai_items.iter().flatten().any(|it| matches!(it.act, Act::Open(What::Settings(Page::Ai)))));
+        let desk_items = items(&st, ctx, &Menu::Desktops);
+        assert!(desk_items.iter().flatten().any(|it| matches!(it.act, Act::Open(What::Settings(Page::Keys)))));
     }
 
     #[test]

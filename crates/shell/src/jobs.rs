@@ -40,6 +40,7 @@ pub static WEATHER: Turn = Turn(AtomicU64::new(0));
 pub static TOWNS: Turn = Turn(AtomicU64::new(0));
 pub static CALENDARS: Turn = Turn(AtomicU64::new(0));
 pub static GITHUB: Turn = Turn(AtomicU64::new(0));
+pub static QUOTES: Turn = Turn(AtomicU64::new(0));
 pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
 
 /// Everything that arrives from other threads. A number in front is the turn it belongs to.
@@ -122,6 +123,8 @@ pub enum Msg {
     Here(u64, Option<(f64, f64)>),
     Events(u64, Vec<Event>),
     Github(u64, Vec<(Date, u8, u32)>),
+    /// Whether `quotes.json` is installed on disk; carries no quote text in RAM.
+    Quotes(u64, bool),
     Limits(Vec<Plan>, Found),
     /// One of the programs has answered, or a file with limits was written.
     MoreLimits,
@@ -672,6 +675,41 @@ pub fn github(link: &Link, user: &str) {
         if let Ok(t) = os::web::get(&url) {
             link.send(Msg::Github(turn, feeds::contributions(&t)));
         }
+    });
+}
+
+fn quotes_file() -> PathBuf {
+    data_dir().join("quotes.json")
+}
+fn read_quotes_file() -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(quotes_file()).ok()?;
+    let mut text = String::new();
+    f.take(feeds::QUOTES_MAX_BYTES as u64 + 1).read_to_string(&mut text).ok()?;
+    (text.len() <= feeds::QUOTES_MAX_BYTES).then_some(text)
+}
+/// Reads only the active quote for `now` from the local `quotes.json` file.
+/// Nothing is kept in RAM between calls.
+pub fn daily_quote(now: i64) -> Option<String> {
+    let text = read_quotes_file()?;
+    feeds::pick_quote_for(&text, now)
+}
+/// Installs `quotes.json` once from GitHub when "Daily quotes" is enabled and no valid
+/// local copy exists yet. After installation, no network requests are made.
+pub fn quotes(link: &Link) {
+    let (link, turn) = (link.clone(), QUOTES.next());
+    thread("quotes", move || {
+        if read_quotes_file().is_some_and(|t| !feeds::parse_quotes_catalog(&t).is_empty()) {
+            link.send(Msg::Quotes(turn, true));
+            return;
+        }
+        let catalog = os::web::get_up_to(feeds::QUOTES_URL, feeds::QUOTES_MAX_BYTES).ok().map(|body| feeds::parse_quotes_catalog(&body)).unwrap_or_default();
+        if catalog.is_empty() {
+            link.send(Msg::Quotes(turn, false));
+            return;
+        }
+        let ok = serde_json::to_vec(&catalog).ok().is_some_and(|b| b.len() <= feeds::QUOTES_MAX_BYTES && smooth_core::store::write_atomic(&quotes_file(), &b).is_ok());
+        link.send(Msg::Quotes(turn, ok));
     });
 }
 

@@ -108,9 +108,13 @@ choice!(
     PressStyle { Bubbly, Macos, Windows }
 );
 choice!(
+    /// Height preset for the pill and side islands. `Normal` keeps the default 46 / 40 px layout.
+    PillSize { Small, Normal, Large, Custom }
+);
+choice!(
     /// What the pill shows while nothing is going on. `Weather` is the date until there is a forecast. `Nothing`: the pill is not on
     /// the bar until there is something to say.
-    AtRest { Greeting, Date, Weather, Words, Dot, Nothing }
+    AtRest { Greeting, Date, Weather, Words, Todo, Fun, Dot, Nothing }
 );
 choice!(
     /// How the virtual desktops look on their island.
@@ -534,6 +538,10 @@ pub struct Bar {
     pub reserve_space: bool,
     /// How far the bar is from the edge of the screen, in units of the interface.
     pub distance: f32,
+    /// Height preset for the pill and side islands.
+    pub pill_size: PillSize,
+    /// Custom pill height when `pill_size` is `Custom`; other islands scale 6px shorter.
+    pub pill_height: f32,
     pub backing: Backing,
     /// Opacity (0.0 – 1.0) of the dark strip behind the bar when a window is maximized.
     pub maximized_shade: f32,
@@ -810,6 +818,7 @@ impl Bar {
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
+        self.pill_height = if self.pill_height.is_finite() { self.pill_height.clamp(Bar::PILL_H_MIN, Bar::PILL_H_MAX).round() } else { Bar::PILL_H_DEFAULT };
         self.maximized_shade = if self.maximized_shade.is_finite() { self.maximized_shade.clamp(0.0, 1.0) } else { 0.0 };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
@@ -869,6 +878,9 @@ impl Profile {
 
 impl Bar {
     pub const DISTANCE_MAX: f32 = 24.0;
+    pub const PILL_H_MIN: f32 = 36.0;
+    pub const PILL_H_MAX: f32 = 60.0;
+    pub const PILL_H_DEFAULT: f32 = 46.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
     pub const GROWTH_MIN: f32 = 1.1;
@@ -1227,6 +1239,8 @@ impl Default for Bar {
             on_alert: false,
             reserve_space: true,
             distance: 8.0,
+            pill_size: PillSize::Normal,
+            pill_height: Bar::PILL_H_DEFAULT,
             backing: Backing::Off,
             maximized_shade: 0.0,
             icon_size: 26.0,

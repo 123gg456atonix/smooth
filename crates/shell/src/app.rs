@@ -15,7 +15,7 @@ use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::blink::{Blinks, REST};
 use smooth_core::color::Color;
 use smooth_core::config::{
-    Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
+    Agents, AppsAs, AppsOn, AtRest, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
 };
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::{comma, pair, tr};
@@ -123,6 +123,7 @@ pub enum Tick {
     Weather,
     Calendars,
     Github,
+    Quotes,
     Limits,
     Agents,
     /// Has somebody else changed the settings file?
@@ -626,6 +627,9 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        if a.st.cfg.pill.at_rest == AtRest::Fun {
+            a.at(Tick::Quotes, now);
+        }
         a.look_at_keyboard();
         a.look_for_drives();
         a.arrived();
@@ -962,6 +966,11 @@ impl App {
                     if !self.st.cfg.feeds.github.is_empty() {
                         self.later(Tick::Github, 0);
                     }
+                    if self.st.cfg.pill.at_rest == AtRest::Fun {
+                        self.dirty |= topic::PILL;
+                    }
+                } else if self.st.cfg.pill.at_rest == AtRest::Fun && smooth_core::feeds::quote_slot(was) != smooth_core::feeds::quote_slot(self.st.now) {
+                    self.dirty |= topic::PILL;
                 }
                 self.power();
                 self.look_at_keyboard();
@@ -1196,6 +1205,11 @@ impl App {
                     self.after(Tick::Github, minutes * 60_000);
                 }
             }
+            Tick::Quotes => {
+                if self.st.cfg.pill.at_rest == AtRest::Fun {
+                    jobs::quotes(&self.link);
+                }
+            }
             Tick::Limits => {
                 let by = match self.panel() {
                     Some(What::Widget(Island::Ai) | What::Settings(Page::Ai)) => Audience::Panel,
@@ -1341,6 +1355,9 @@ impl App {
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
                     self.later(t, 8000);
+                }
+                if self.st.cfg.pill.at_rest == AtRest::Fun {
+                    self.later(Tick::Quotes, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
                 self.device_came(3000);
@@ -2152,6 +2169,7 @@ impl App {
             Msg::Towns(turn, _) | Msg::Here(turn, _) if !jobs::TOWNS.counts(turn) => {}
             Msg::Events(turn, _) if !jobs::CALENDARS.counts(turn) => {}
             Msg::Github(turn, _) if !jobs::GITHUB.counts(turn) => {}
+            Msg::Quotes(turn, _) if !jobs::QUOTES.counts(turn) => {}
             Msg::Weather(_, w) => match w {
                 Some(w) => {
                     st.weather = Some(w);
@@ -2177,6 +2195,13 @@ impl App {
                 if st.github != v {
                     st.github = v;
                     self.dirty |= topic::GITHUB;
+                }
+            }
+            Msg::Quotes(_, ok) => {
+                if ok {
+                    self.dirty |= topic::PILL;
+                } else if st.cfg.pill.at_rest == AtRest::Fun {
+                    self.later(Tick::Quotes, 60 * 60_000);
                 }
             }
             Msg::Limits(accounts, found) => {
@@ -3992,6 +4017,12 @@ impl App {
         }
         if was.pill != now.pill {
             self.lyrics();
+        }
+        if was.pill.at_rest != now.pill.at_rest {
+            jobs::QUOTES.next();
+            if now.pill.at_rest == AtRest::Fun {
+                self.later(Tick::Quotes, 0);
+            }
         }
         self.st.stash.most = Some(now.feeds.remember);
         if was.weather.town != now.weather.town {
