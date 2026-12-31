@@ -1322,7 +1322,7 @@ impl Surface {
     pub fn local(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
     }
-    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+    pub fn tick(&mut self, now: Instant, frame: Duration) -> Option<Instant> {
         let glass = &self.glass;
         self.old.retain(|(p, t)| {
             if now >= *t {
@@ -1333,7 +1333,8 @@ impl Surface {
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
         self.glass.freshen_liquid(now);
-        let c = self.glass.liquid_moving(now).then(|| now + Duration::from_millis(8));
+        // Pace spring rebakes to this monitor's refresh rate so we do not flood the 2-buffer FLIP_SEQUENTIAL swap chain.
+        let c = self.glass.liquid_moving(now).then(|| now + frame);
         self.old.iter().map(|o| o.1).chain(a).chain(b).chain(c).min()
     }
 }

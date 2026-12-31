@@ -1649,13 +1649,14 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
+        let frame = self.m.frame_period();
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.vol, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
-            soon(s.tick(now));
+            soon(s.tick(now, frame));
         }
         soon(self.band.as_ref().and_then(|b| b.tick(now).ok().flatten()));
         let mut gone = false;
         self.leaving.retain_mut(|(s, c)| {
-            let t = s.tick(now);
+            let t = s.tick(now, frame);
             soon(t);
             // A surface on its way out lives until its glass is hidden.
             let keep = s.glass.leaving();
@@ -1684,7 +1685,7 @@ impl Overlay {
             }
         }
         if self.thumbs_at.is_none() && self.thumbs_moving(now) {
-            soon(Some(now + Duration::from_millis(8)));
+            soon(Some(now + frame));
         }
         soon(self.thumbs_at);
         let panels = &self.panels;
