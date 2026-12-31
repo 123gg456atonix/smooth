@@ -53,6 +53,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Batteries => (340.0, (PAD * 2.0 + 30.0 + battery_rows_height(st).max(80.0)).min(max).min(460.0)),
+            Island::HyperV => (404.0, hyperv_height(st, max)),
             Island::Tray => super::quick::tray_size(st, ctx),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -184,6 +185,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.out.body = Some((a, battery_rows_height(st)));
             }
         }
+        Island::HyperV => hyperv(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -922,6 +924,613 @@ pub fn body(ui: &mut Ui, w: &What) {
                 ui.p.stroke(r.inset(1.0, 1.0), 11.0, 2.0, ui.c.accent);
             }
             ui.spot(r, name, 12.0, Act::Wallpaper(p.clone()));
+        }
+    }
+}
+
+const HV_CREATE_CARD: f32 = 374.0;
+const HV_DELETE_CARD: f32 = 178.0;
+const HV_PERF_CARD: f32 = 116.0;
+
+fn hyperv_height(st: &State, max: f32) -> f32 {
+    let mut h = PAD * 2.0 + 34.0; // header
+    if st.hyperv.status.error.is_some() {
+        h += 76.0;
+    }
+    if st.hyperv.creating {
+        h += HV_CREATE_CARD;
+    } else if st.hyperv.deleting.is_some() {
+        h += HV_DELETE_CARD;
+    } else if !st.hyperv.loaded {
+        h += 120.0;
+    } else if st.hyperv.status.vms.is_empty() {
+        h += 156.0;
+    } else {
+        if st.hyperv.status.vms.len() > 1 {
+            h += 42.0; // segmented VM switcher
+        }
+        h += 96.0; // hero card with concentric rings
+        h += 46.0; // capsule action buttons
+        if let Some((vm_name, res)) = &st.hyperv.disks {
+            if st.hyperv.current().is_some_and(|v| v.name == *vm_name) {
+                let rows = match res {
+                    Ok(d) => d.len().max(1).min(3) as f32,
+                    Err(_) => 1.0,
+                };
+                h += 46.0 + rows * 52.0;
+            }
+        }
+        h += 36.0; // performance header
+        if st.hyperv.perf_open {
+            h += HV_PERF_CARD + 8.0;
+        }
+        h += 34.0; // checkpoints header
+        if st.hyperv.snaps_open {
+            let n = st.hyperv.current().map_or(0, |v| v.snapshots.len().min(4));
+            h += if n == 0 { 32.0 } else { n as f32 * 42.0 + 6.0 };
+        }
+    }
+    h.min(max)
+}
+
+fn danger_btn<'a>(ui: &'a mut Ui<'_, '_>, r: Rect, glyph: Option<char>, label: &str, enabled: bool, act: Act) -> &'a mut Spot {
+    let (bg, fg) = if enabled {
+        (ui.c.bad, smooth_core::color::Color::WHITE)
+    } else {
+        (ui.c.well, ui.c.faint)
+    };
+    let q = r.h / 2.0;
+    ui.p.fill(r, q, bg);
+    match glyph {
+        Some(gl) if !label.is_empty() => {
+            let w = ui.p.measure(label, 12.5, 600) + 22.0;
+            let mut row = r.center(w.min(r.w - 14.0), r.h);
+            ui.p.icon(gl, row.cut_left(16.0), 13.5, fg);
+            row.cut_left(6.0);
+            ui.text(label, row, 12.5, 600, fg);
+        }
+        _ => ui.center(label, r.inset(10.0, 0.0), 12.5, 600, fg),
+    }
+    ui.spot(r, label, q, if enabled { act } else { Act::None })
+}
+
+fn capsule_btn<'a>(ui: &'a mut Ui<'_, '_>, r: Rect, glyph: Option<char>, label: &str, kind: Kind, act: Act) -> &'a mut Spot {
+    let (bg, fg) = match kind {
+        Kind::Primary => (ui.c.accent, ui.c.on_accent),
+        Kind::Normal => (ui.c.track, ui.c.text),
+        Kind::Quiet => (ui.c.well, ui.c.dim),
+    };
+    let q = r.h / 2.0;
+    if kind == Kind::Normal {
+        ui.plate(r, q, bg);
+    } else {
+        ui.p.fill(r, q, bg);
+    }
+    match glyph {
+        Some(gl) if label.is_empty() => ui.p.icon(gl, r, 14.5, fg),
+        Some(gl) => {
+            let w = ui.p.measure(label, 12.5, 600) + 22.0;
+            let mut row = r.center(w.min(r.w - 14.0), r.h);
+            ui.p.icon(gl, row.cut_left(16.0), 13.5, fg);
+            row.cut_left(6.0);
+            ui.text(label, row, 12.5, 600, fg);
+        }
+        None => ui.center(label, r.inset(10.0, 0.0), 12.5, 600, fg),
+    }
+    ui.spot(r, label, q, act)
+}
+
+fn short_name(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars {
+        name.to_string()
+    } else {
+        chars[..max_chars.saturating_sub(1)].iter().collect::<String>() + "…"
+    }
+}
+
+fn draw_hyperv_logo(ui: &Ui, r: Rect) {
+    let key = format!("we:{}", smooth_platform::util::system("virtmgmt.msc"));
+    if let Some(bmp) = ui.st.icon(&key) {
+        ui.p.image_fit(&bmp, r, 1.0);
+        return;
+    }
+    ui.p.icon('\u{E81E}', r, 16.5, ui.c.accent);
+}
+
+fn stepper_row(ui: &mut Ui, mut r: Rect, label: &str, value: &str, minus_act: Act, plus_act: Act) {
+    let c = ui.c;
+    let plus = r.cut_right(30.0).center(30.0, 26.0);
+    r.cut_right(4.0);
+    let val_r = r.cut_right(76.0);
+    r.cut_right(4.0);
+    let minus = r.cut_right(30.0).center(30.0, 26.0);
+    capsule_btn(ui, minus, None, "−", Kind::Normal, minus_act);
+    ui.center(value, val_r, 12.5, 600, c.text);
+    capsule_btn(ui, plus, None, "+", Kind::Normal, plus_act);
+    ui.text(label, r, 12.5, 400, c.dim);
+}
+
+fn hyperv(ui: &mut Ui, mut a: Rect) {
+    use smooth_platform::hyperv::VmState as S;
+    let c = ui.c;
+    let loaded = ui.st.hyperv.loaded;
+    let hv_err = ui.st.hyperv.status.error.clone();
+    let hv_creating = ui.st.hyperv.creating;
+    let hv_deleting = ui.st.hyperv.deleting.clone();
+    let hv_delete_typed = ui.st.draft(Field::HyperVDeleteName).trim().to_string();
+    let hv_opts = ui.st.hyperv.create_opts.clone();
+    let hv_busy = ui.st.hyperv.busy.clone();
+    let hv_snaps_open = ui.st.hyperv.snaps_open;
+    let hv_perf_open = ui.st.hyperv.perf_open;
+    let hv_disks = ui.st.hyperv.disks.clone();
+    let ordered = ui.st.hyperv.ordered_vms();
+    let vm_count = ordered.len();
+    let run_count = ordered.iter().filter(|v| v.state.is_running()).count();
+    let vm_tabs: Vec<(String, String)> = ordered.iter().take(3).map(|v| (v.name.clone(), short_name(&v.name, 14))).collect();
+    let current_vm = ui.st.hyperv.current().cloned();
+    let current_hist: Vec<(f32, f32)> = current_vm
+        .as_ref()
+        .and_then(|vm| ui.st.hyperv.history.get(&vm.name))
+        .map(|d| d.iter().copied().collect())
+        .unwrap_or_default();
+
+    // Header row: [Logo] Hyper-V [subtle status pill]       [Refresh] [+] [Manager]
+    let mut head = a.cut_top(26.0);
+    a.cut_top(8.0);
+    ui.icon_button(head.cut_right(28.0), g::WINDOW, tr("Open Hyper-V Manager"), Act::HyperVManager);
+    head.cut_right(2.0);
+    ui.icon_button(head.cut_right(28.0), g::ADD, tr("Quick create VM"), Act::HyperVCreateToggle);
+    head.cut_right(2.0);
+    ui.icon_button(head.cut_right(28.0), g::REFRESH, tr("Refresh"), Act::HyperVRefresh);
+    head.cut_right(4.0);
+    let logo_r = head.cut_left(20.0).center(18.0, 18.0);
+    draw_hyperv_logo(ui, logo_r);
+    head.cut_left(8.0);
+    let title_w = ui.p.measure("Hyper-V", 15.0, 600) + 2.0;
+    ui.text("Hyper-V", head.cut_left(title_w), 15.0, 600, c.text);
+    if loaded && vm_count > 0 {
+        head.cut_left(8.0);
+        let (pill_text, pill_bg, pill_fg) = if run_count > 0 {
+            (format!("{run_count}/{vm_count} on"), c.good.alpha(0.18), c.good)
+        } else {
+            (tr("All off").to_string(), c.well, c.faint)
+        };
+        let pw = (ui.p.measure(&pill_text, 10.5, 600) + 14.0).min(head.w);
+        if pw >= 32.0 {
+            let pr = head.cut_left(pw).center(pw, 20.0);
+            ui.p.fill(pr, 10.0, pill_bg);
+            ui.center(&pill_text, pr, 10.5, 600, pill_fg);
+        }
+    }
+
+    // Elevation / module error banner
+    if let Some(err) = &hv_err {
+        let banner = a.cut_top(66.0);
+        a.cut_top(10.0);
+        ui.card(banner);
+        let mut inner = banner.inset(12.0, 10.0);
+        ui.p.icon(g::SHIELD, inner.cut_left(22.0), 16.0, c.warn);
+        inner.cut_left(8.0);
+        let btn = inner.cut_right(86.0).center(86.0, 28.0);
+        capsule_btn(ui, btn, None, tr("Manager"), Kind::Normal, Act::HyperVManager);
+        inner.cut_right(8.0);
+        ui.text(err, inner, 12.0, 400, c.text);
+    }
+
+    // Inline Quick Create VM form with full basic configuration
+    if hv_creating {
+        let card = a.cut_top(HV_CREATE_CARD);
+        ui.card(card);
+        let mut f = card.inset(14.0, 14.0);
+        ui.text(tr("New virtual machine"), f.cut_top(20.0), 13.5, 600, c.text);
+        f.cut_top(8.0);
+        ui.field(f.cut_top(34.0), Field::HyperVName, tr("VM name"), Some(g::SCREEN), 13.0);
+        f.cut_top(10.0);
+
+        // Generation segmented toggle
+        let mut gen_row = f.cut_top(32.0);
+        f.cut_top(8.0);
+        let gen_ctrl = gen_row.cut_right(144.0);
+        let gen_tabs = [
+            (tr("Gen 2").to_string(), hv_opts.generation != 1, Act::HyperVCreateGen(2)),
+            (tr("Gen 1").to_string(), hv_opts.generation == 1, Act::HyperVCreateGen(1)),
+        ];
+        ui.segments(gen_ctrl, &gen_tabs);
+        ui.text(tr("Generation"), gen_row, 12.5, 400, c.dim);
+
+        // CPU, Memory, Disk steppers
+        let ram_label = if hv_opts.ram_mb >= 1024 && hv_opts.ram_mb % 1024 == 0 {
+            format!("{} GB", hv_opts.ram_mb / 1024)
+        } else {
+            format!("{} MB", hv_opts.ram_mb)
+        };
+        stepper_row(ui, f.cut_top(32.0), tr("Processors"), &format!("{} vCPU", hv_opts.cpu_count), Act::HyperVCreateCpu(-1), Act::HyperVCreateCpu(1));
+        f.cut_top(6.0);
+        stepper_row(ui, f.cut_top(32.0), tr("Memory"), &ram_label, Act::HyperVCreateRam(-1), Act::HyperVCreateRam(1));
+        f.cut_top(6.0);
+        stepper_row(ui, f.cut_top(32.0), tr("Disk size"), &format!("{} GB", hv_opts.disk_gb), Act::HyperVCreateDisk(-1), Act::HyperVCreateDisk(1));
+        f.cut_top(8.0);
+
+        // Network switch + Dynamic memory row
+        let mut net_row = f.cut_top(32.0);
+        f.cut_top(8.0);
+        let dyn_label = if hv_opts.dynamic_mem { tr("Dyn RAM: On") } else { tr("Dyn RAM: Off") };
+        let dyn_r = net_row.cut_right(112.0).center(112.0, 28.0);
+        capsule_btn(ui, dyn_r, None, dyn_label, if hv_opts.dynamic_mem { Kind::Normal } else { Kind::Quiet }, Act::HyperVCreateDyn);
+        net_row.cut_right(8.0);
+        let sw_name = short_name(if hv_opts.switch.is_empty() { "None" } else { &hv_opts.switch }, 20);
+        let sw_btn = net_row.center(net_row.w, 28.0);
+        let sw_s = capsule_btn(ui, sw_btn, Some(g::NETWORK), &sw_name, Kind::Normal, Act::HyperVCreateSwitch);
+        sw_s.tip = Some(tr("Click to cycle virtual switch").into());
+
+        // Optional OS Installer ISO row
+        let mut iso_row = f.cut_top(32.0);
+        f.cut_top(12.0);
+        let has_iso = !hv_opts.iso_path.trim().is_empty();
+        if has_iso {
+            let clear_r = iso_row.cut_right(30.0).center(30.0, 28.0);
+            capsule_btn(ui, clear_r, Some(g::CLOSE), "", Kind::Quiet, Act::HyperVCreateIsoClear);
+            iso_row.cut_right(6.0);
+        }
+        let browse_r = iso_row.cut_right(92.0).center(92.0, 28.0);
+        capsule_btn(ui, browse_r, Some(g::FOLDER), tr("Browse…"), Kind::Normal, Act::HyperVCreateIsoPick);
+        iso_row.cut_right(8.0);
+        let iso_label = if has_iso {
+            hv_opts.iso_path.rsplit(['\\', '/']).next().unwrap_or(&hv_opts.iso_path)
+        } else {
+            tr("No ISO image (optional)")
+        };
+        ui.text(iso_label, iso_row, 12.0, 400, if has_iso { c.text } else { c.faint });
+
+        // Properly sized capsule action buttons
+        let cols = f.cut_top(36.0).columns(2, 10.0);
+        let busy = hv_busy.as_deref() == Some("__create__");
+        capsule_btn(
+            ui,
+            cols[0],
+            Some(g::ADD),
+            if busy { tr("Creating…") } else { tr("Create VM") },
+            Kind::Primary,
+            if busy { Act::None } else { Act::HyperVCreateSubmit },
+        );
+        capsule_btn(ui, cols[1], None, tr("Cancel"), Kind::Normal, Act::HyperVCreateToggle);
+        return;
+    }
+
+    // Inline Type-to-Confirm Delete VM card
+    if let Some(target) = hv_deleting {
+        let card = a.cut_top(HV_DELETE_CARD);
+        ui.card(card);
+        let mut f = card.inset(14.0, 14.0);
+        let mut hdr = f.cut_top(22.0);
+        ui.p.icon(g::DELETE, hdr.cut_left(18.0), 15.0, c.bad);
+        hdr.cut_left(6.0);
+        ui.text(&tr("Delete {}?").replace("{}", &short_name(&target, 22)), hdr, 13.5, 600, c.text);
+        f.cut_top(6.0);
+        ui.text(tr("Removes the VM from Hyper-V. Disk files stay on disk."), f.cut_top(18.0), 11.5, 400, c.dim);
+        f.cut_top(4.0);
+        ui.text(&tr("Type \"{}\" to confirm").replace("{}", &target), f.cut_top(18.0), 11.5, 600, c.text);
+        f.cut_top(6.0);
+        ui.field(f.cut_top(34.0), Field::HyperVDeleteName, &target, None, 13.0);
+        f.cut_top(12.0);
+        let matched = hv_delete_typed == target;
+        let busy = hv_busy.as_deref() == Some(target.as_str());
+        let cols = f.cut_top(34.0).columns(2, 10.0);
+        danger_btn(
+            ui,
+            cols[0],
+            Some(g::DELETE),
+            if busy { tr("Deleting…") } else { tr("Delete VM") },
+            matched && !busy,
+            Act::HyperVDelete(target),
+        );
+        capsule_btn(ui, cols[1], None, tr("Cancel"), Kind::Normal, Act::HyperVDeleteCancel);
+        return;
+    }
+
+    if !loaded {
+        ui.empty(a, g::SCREEN, tr("Checking Hyper-V…"), tr("Querying local virtual machines"));
+        return;
+    }
+
+    let Some(vm) = current_vm else {
+        if hv_err.is_none() {
+            let btn_area = a.cut_bottom(38.0);
+            ui.empty(a, g::SCREEN, tr("No virtual machines"), tr("Create one or open Hyper-V Manager"));
+            capsule_btn(ui, btn_area.center(170.0, 34.0), Some(g::ADD), tr("Quick create VM"), Kind::Primary, Act::HyperVCreateToggle);
+        }
+        return;
+    };
+
+    // Segmented VM switcher tabs (no dots)
+    if vm_count > 1 {
+        let tabs: Vec<(String, bool, Act)> = vm_tabs
+            .into_iter()
+            .map(|(full, short)| (short, full == vm.name, Act::HyperVSelect(full)))
+            .collect();
+        ui.segments(a.cut_top(34.0), &tabs);
+        a.cut_top(8.0);
+    }
+
+    // Hero card with clickable VM name + concentric CPU & RAM rings
+    let hero = a.cut_top(86.0);
+    a.cut_top(10.0);
+    ui.card(hero);
+    let mut inner = hero.inset(14.0, 12.0);
+    let ring_box = inner.cut_right(64.0);
+    inner.cut_right(10.0);
+
+    // Concentric rings: outer = CPU, inner = RAM
+    let (cx, cy) = (ring_box.cx(), ring_box.cy());
+    let cpu_pct = vm.cpu_pct();
+    let ram_pct = vm.mem_pct();
+    let cpu_col = if cpu_pct > 0.8 { load_color(&c, cpu_pct) } else { c.accent };
+    let ram_col = if ram_pct > 0.8 { load_color(&c, ram_pct) } else { c.good };
+    ui.p.ring(cx, cy, 26.0, 4.2, cpu_pct, cpu_col, c.track);
+    ui.p.ring(cx, cy, 18.5, 4.2, ram_pct, ram_col, c.track);
+    if vm.state == S::Running {
+        ui.center(&vm.cpu_label(), rect(cx - 17.0, cy - 8.0, 34.0, 16.0), 9.0, 600, c.text);
+    } else {
+        ui.center(tr("OFF"), rect(cx - 16.0, cy - 8.0, 32.0, 16.0), 9.0, 600, c.faint);
+    }
+
+    // Clickable VM name -> opens vmconnect.exe
+    let name_row = inner.cut_top(26.0);
+    let name_w = (ui.p.measure(&vm.name, 15.0, 600) + 22.0).min(name_row.w);
+    let name_hit = rect(name_row.x, name_row.y, name_w, name_row.h);
+    let mut nr = name_hit;
+    ui.p.icon(g::LINK, nr.cut_right(16.0), 11.5, c.dim);
+    nr.cut_right(4.0);
+    ui.text(&vm.name, nr, 15.0, 600, c.text);
+    let s = ui.spot(name_hit, &vm.name, 8.0, Act::HyperVConnect(vm.name.clone()));
+    s.tip = Some(tr("Open console in Hyper-V (vmconnect)").into());
+
+    // State + telemetry metadata
+    let state_col = match vm.state {
+        S::Running | S::Starting => c.good,
+        S::Paused | S::Saved | S::Stopping => c.warn,
+        S::Error => c.bad,
+        _ => c.dim,
+    };
+    let state_label = match &vm.state {
+        S::Off => tr("Off"),
+        S::Running => tr("Running"),
+        S::Paused => tr("Paused"),
+        S::Saved => tr("Saved"),
+        S::Starting => tr("Starting"),
+        S::Stopping => tr("Stopping"),
+        S::Error => tr("Error"),
+        S::Other(other) => other.as_str(),
+    };
+    let mut rest_meta = vec![];
+    if vm.state == S::Running && vm.uptime_secs > 0 {
+        rest_meta.push(span(vm.uptime_secs as i64));
+    } else if vm.generation > 0 {
+        rest_meta.push(format!("Gen {}", vm.generation));
+    }
+    if vm.cpu_count > 0 {
+        rest_meta.push(format!("{} vCPU", vm.cpu_count));
+    }
+    let mut mr = inner.cut_top(18.0);
+    let st_w = ui.p.measure(state_label, 12.0, 600) + 2.0;
+    ui.text(state_label, mr.cut_left(st_w), 12.0, 600, state_col);
+    if !rest_meta.is_empty() {
+        let rest = format!(" · {}", rest_meta.join(" · "));
+        ui.text(&rest, mr, 12.0, 400, c.dim);
+    }
+
+    let ram_line = if vm.state == S::Running {
+        let used = vm.ram_used_mb();
+        let total = vm.ram_total_mb();
+        let ip = vm.ip.as_ref().map(|ip| format!(" · {ip}")).unwrap_or_default();
+        if used > 0 && total > 0 {
+            format!("RAM {used} / {total} MB{ip}")
+        } else if total > 0 {
+            format!("RAM {total} MB assigned{ip}")
+        } else {
+            vm.status.clone()
+        }
+    } else if vm.mem_startup_mb > 0 {
+        format!(
+            "{} MB RAM{}",
+            vm.mem_startup_mb,
+            vm.switch.as_ref().map(|sw| format!(" · {sw}")).unwrap_or_default()
+        )
+    } else {
+        vm.status.clone()
+    };
+    ui.text(&ram_line, inner.cut_top(18.0), 11.0, 400, c.faint);
+
+    // Capsule action buttons row (compact Connect + relevant power buttons when active)
+    let mut btns = a.cut_top(34.0);
+    a.cut_top(12.0);
+    let busy = hv_busy.as_deref() == Some(vm.name.as_str());
+    let more_r = btns.cut_right(34.0);
+    btns.cut_right(6.0);
+    if busy {
+        capsule_btn(ui, btns, Some(g::CLOCK), tr("Working…"), Kind::Normal, Act::None);
+    } else {
+        match vm.state {
+            S::Running => {
+                // [Shut down] [Pause] [Restart] [Save] [Connect] [⋯]
+                let conn_r = btns.cut_right(86.0);
+                btns.cut_right(6.0);
+                let save_r = btns.cut_right(34.0);
+                btns.cut_right(6.0);
+                let restart_r = btns.cut_right(34.0);
+                btns.cut_right(6.0);
+                let pause_r = btns.cut_right(34.0);
+                btns.cut_right(6.0);
+                capsule_btn(ui, btns, Some(g::POWER), tr("Shut down"), Kind::Normal, Act::HyperVAction(HyperVCmd::Shutdown, vm.name.clone()));
+                capsule_btn(ui, pause_r, Some(g::PAUSE), "", Kind::Normal, Act::HyperVAction(HyperVCmd::Pause, vm.name.clone())).tip = Some(tr("Pause").into());
+                capsule_btn(ui, restart_r, Some(g::RESTART), "", Kind::Normal, Act::HyperVAction(HyperVCmd::Restart, vm.name.clone())).tip = Some(tr("Restart").into());
+                capsule_btn(ui, save_r, Some(g::DOWNLOAD), "", Kind::Normal, Act::HyperVAction(HyperVCmd::Save, vm.name.clone())).tip = Some(tr("Save state").into());
+                capsule_btn(ui, conn_r, Some(g::WINDOW), tr("Connect"), Kind::Normal, Act::HyperVConnect(vm.name.clone()));
+            }
+            S::Paused => {
+                // [Resume] [Save] [Turn off] [Connect] [⋯]
+                let conn_r = btns.cut_right(88.0);
+                btns.cut_right(6.0);
+                let off_r = btns.cut_right(34.0);
+                btns.cut_right(6.0);
+                let save_r = btns.cut_right(34.0);
+                btns.cut_right(6.0);
+                capsule_btn(ui, btns, Some(g::PLAY), tr("Resume"), Kind::Primary, Act::HyperVAction(HyperVCmd::Resume, vm.name.clone()));
+                capsule_btn(ui, save_r, Some(g::DOWNLOAD), "", Kind::Normal, Act::HyperVAction(HyperVCmd::Save, vm.name.clone())).tip = Some(tr("Save state").into());
+                capsule_btn(ui, off_r, Some(g::STOP), "", Kind::Normal, Act::HyperVAction(HyperVCmd::TurnOff, vm.name.clone())).tip = Some(tr("Force turn off").into());
+                capsule_btn(ui, conn_r, Some(g::WINDOW), tr("Connect"), Kind::Normal, Act::HyperVConnect(vm.name.clone()));
+            }
+            _ => {
+                // [Start] [Disk] [Connect] [⋯]
+                let conn_r = btns.cut_right(96.0);
+                btns.cut_right(6.0);
+                let disk_r = btns.cut_right(34.0);
+                btns.cut_right(6.0);
+                capsule_btn(ui, btns, Some(g::PLAY), tr("Start"), Kind::Primary, Act::HyperVAction(HyperVCmd::Start, vm.name.clone()));
+                capsule_btn(ui, disk_r, Some(g::DISK), "", Kind::Normal, Act::HyperVInspect(vm.name.clone())).tip = Some(tr("Inspect disk").into());
+                capsule_btn(ui, conn_r, Some(g::WINDOW), tr("Connect"), Kind::Normal, Act::HyperVConnect(vm.name.clone()));
+            }
+        }
+    }
+    let ms = capsule_btn(ui, more_r, Some(g::MORE), "", Kind::Normal, Act::Open(What::Menu(Menu::HyperVActions(vm.name.clone()))));
+    ms.tip = Some(tr("More VM actions").into());
+
+    // Inline Inspect Disk panel
+    if let Some((vm_name, res)) = &hv_disks {
+        if *vm_name == vm.name {
+            let rows = match res {
+                Ok(d) => d.len().max(1).min(3) as f32,
+                Err(_) => 1.0,
+            };
+            let dcard = a.cut_top(36.0 + rows * 52.0);
+            a.cut_top(10.0);
+            ui.card(dcard);
+            let mut di = dcard.inset(12.0, 10.0);
+            let mut dh = di.cut_top(22.0);
+            ui.icon_button(dh.cut_right(22.0), g::CLOSE, tr("Close"), Act::HyperVCloseInspect);
+            ui.text(tr("Virtual disks"), dh, 12.5, 600, c.text);
+            di.cut_top(4.0);
+            match res {
+                Err(e) => {
+                    ui.text(e, di, 11.5, 400, c.warn);
+                }
+                Ok(disks) if disks.is_empty() => {
+                    ui.text(tr("No virtual hard disks attached."), di, 12.0, 400, c.dim);
+                }
+                Ok(disks) => {
+                    for d in disks.iter().take(3) {
+                        let mut dr = di.cut_top(50.0);
+                        let file = d.path.rsplit(['\\', '/']).next().unwrap_or(&d.path);
+                        let mut top_line = dr.cut_top(17.0);
+                        let sz = if d.max_size > 0 {
+                            format!("{} / {}", bytes(d.file_size), bytes(d.max_size))
+                        } else {
+                            String::new()
+                        };
+                        let sw = if sz.is_empty() { 0.0 } else { ui.p.measure(&sz, 11.0, 600) + 6.0 };
+                        if sw > 0.0 {
+                            ui.right(&sz, top_line.cut_right(sw), 11.0, 600, c.dim);
+                        }
+                        ui.text(file, top_line, 12.0, 600, c.text);
+                        let meta = [d.controller.as_str(), d.format.as_str(), d.vhd_type.as_str()]
+                            .into_iter()
+                            .filter(|x| !x.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        ui.text(&meta, dr.cut_top(15.0), 11.0, 400, c.faint);
+                        if d.max_size > 0 {
+                            level(ui, dr.cut_top(5.0), part(d.file_size, d.max_size));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Collapsible Performance graph drawer
+    let mut perf_head = a.cut_top(28.0);
+    let ram_used = vm.ram_used_mb();
+    let ram_pct_u = (vm.mem_pct() * 100.0).round() as u32;
+    let cpu_lbl = vm.cpu_label();
+    let p_right = if vm.state == S::Running {
+        if ram_used > 0 {
+            format!("CPU {cpu_lbl} · RAM {}%", ram_pct_u)
+        } else {
+            format!("CPU {cpu_lbl} · RAM —")
+        }
+    } else {
+        tr("Idle").to_string()
+    };
+    let pr_w = ui.p.measure(&p_right, 11.5, 400) + 6.0;
+    ui.right(&p_right, perf_head.cut_right(pr_w), 11.5, 400, c.faint);
+    let p_chev = if hv_perf_open { g::DOWN } else { g::RIGHT };
+    let mut p_row = perf_head;
+    ui.p.icon(p_chev, p_row.cut_left(16.0), 11.5, c.dim);
+    p_row.cut_left(6.0);
+    ui.text(tr("Performance"), p_row, 12.5, 600, c.dim);
+    ui.spot(perf_head, tr("Performance"), 10.0, Act::HyperVTogglePerf);
+
+    if hv_perf_open {
+        a.cut_top(4.0);
+        let pcard = a.cut_top(HV_PERF_CARD);
+        a.cut_top(6.0);
+        ui.card(pcard);
+        let mut pi = pcard.inset(12.0, 10.0);
+        let mut legend = pi.cut_top(16.0);
+        ui.right(tr("2s samples"), legend.cut_right(76.0), 10.5, 400, c.faint);
+        ui.text(&format!("CPU {cpu_lbl}"), legend.cut_left(76.0), 11.0, 600, c.accent);
+        let ram_legend = if ram_used > 0 {
+            format!("RAM {}%", ram_pct_u)
+        } else {
+            "RAM —".to_string()
+        };
+        ui.text(&ram_legend, legend.cut_left(76.0), 11.0, 600, c.good);
+        pi.cut_top(4.0);
+        let mut cpu_pts: Vec<f32> = current_hist.iter().map(|p| p.0).collect();
+        let mut ram_pts: Vec<f32> = current_hist.iter().map(|p| p.1).collect();
+        while cpu_pts.len() < 60 {
+            cpu_pts.insert(0, 0.0);
+        }
+        while ram_pts.len() < 60 {
+            ram_pts.insert(0, 0.0);
+        }
+        ui.p.chart(pi, &ram_pts, 1.8, c.good, false);
+        ui.p.chart(pi, &cpu_pts, 2.0, c.accent, true);
+        if vm.state != S::Running && current_hist.iter().all(|p| p.0 == 0.0 && p.1 == 0.0) {
+            ui.center(tr("Start VM to record live activity"), pi, 11.5, 400, c.faint);
+        }
+    }
+    a.cut_top(4.0);
+
+    // Collapsible Checkpoints drawer
+    let mut snap_head = a.cut_top(30.0);
+    let new_btn = snap_head.cut_right(68.0).center(68.0, 26.0);
+    capsule_btn(ui, new_btn, Some(g::ADD), tr("New"), Kind::Normal, Act::HyperVAction(HyperVCmd::Checkpoint, vm.name.clone()));
+    snap_head.cut_right(8.0);
+    let chev = if hv_snaps_open { g::DOWN } else { g::RIGHT };
+    let mut label_row = snap_head;
+    ui.p.icon(chev, label_row.cut_left(16.0), 11.5, c.dim);
+    label_row.cut_left(6.0);
+    let snap_title = format!("{} ({})", tr("Checkpoints"), vm.snapshots.len());
+    ui.text(&snap_title, label_row, 12.5, 600, c.dim);
+    ui.spot(snap_head, &snap_title, 10.0, Act::HyperVToggleSnaps);
+
+    if hv_snaps_open {
+        a.cut_top(4.0);
+        if vm.snapshots.is_empty() {
+            ui.text(tr("No checkpoints yet"), a.cut_top(26.0).inset(22.0, 0.0), 12.0, 400, c.faint);
+        } else {
+            for sn in vm.snapshots.iter().take(4) {
+                let mut sr = a.cut_top(38.0);
+                let restore = sr.cut_right(72.0).center(72.0, 26.0);
+                capsule_btn(ui, restore, None, tr("Restore"), Kind::Quiet, Act::HyperVRestore(vm.name.clone(), sn.name.clone()));
+                sr.cut_right(8.0);
+                ui.p.icon(g::CLOCK, sr.cut_left(16.0), 12.5, c.faint);
+                sr.cut_left(6.0);
+                ui.text(&sn.name, sr.cut_top(18.0), 12.0, 600, c.text);
+                ui.text(&sn.created, sr.cut_top(15.0), 10.5, 400, c.faint);
+            }
         }
     }
 }

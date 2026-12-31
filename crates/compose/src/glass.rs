@@ -309,7 +309,7 @@ impl Glass {
     }
 
     fn release_lens(&self) {
-        let _ = self.backdrop.SetIsVisible(true);
+        let _ = self.backdrop.SetIsVisible(self.liquid_cache.borrow().is_none() && !self.over_panel.get());
         if let Some(gl) = self.gpu_lens.borrow_mut().take() {
             let _ = gl.visual.SetIsVisible(false);
             if let Ok(parent) = gl.visual.Parent() {
@@ -409,7 +409,7 @@ impl Glass {
         if let Some(f) = &*self.frost.borrow() {
             let has_brush = f.Brush().is_ok();
             let _ = f.SetIsVisible(on && has_brush);
-            let _ = self.backdrop.SetIsVisible(!on && self.gpu_lens.borrow().is_none());
+            let _ = self.backdrop.SetIsVisible(!on && self.gpu_lens.borrow().is_none() && self.liquid_cache.borrow().is_none());
             if on {
                 if let Some(gl) = self.gpu_lens.borrow().as_ref() {
                     let _ = gl.visual.SetIsVisible(false);
@@ -430,8 +430,18 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
-        match &s.backdrop {
-            Backdrop::Live => {
+        match (&s.backdrop, s.liquid) {
+            // In live Liquid Glass mode, keep `backdrop` transparent/hidden so Windows' Acrylic
+            // HostBackdropBrush never blurs through the bevel-only transparent interior at 0 frost.
+            // Only the GPU lens renders the optical bevel (and Gaussian frost when frost > 0).
+            (Backdrop::Live, Some(_)) => {
+                self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(Color::BLACK.alpha(0.0)))?)?;
+                self.backdrop.SetOpacity(0.0)?;
+                self.backdrop.SetIsVisible(false)?;
+            }
+            (Backdrop::Live, None) => {
+                self.backdrop.SetOpacity(1.0)?;
+                self.backdrop.SetIsVisible(true)?;
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
                     // Raw blur washes colours out; put some life back.
                     let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
@@ -443,8 +453,16 @@ impl Glass {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 }
             }
-            Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
-            Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            (Backdrop::Wallpaper(b), _) => {
+                self.backdrop.SetOpacity(1.0)?;
+                self.backdrop.SetIsVisible(true)?;
+                self.backdrop.SetBrush(b)?;
+            }
+            (Backdrop::Solid, _) => {
+                self.backdrop.SetOpacity(1.0)?;
+                self.backdrop.SetIsVisible(true)?;
+                self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+            }
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);

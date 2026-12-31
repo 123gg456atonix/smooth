@@ -11,6 +11,7 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod touch_kb;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -21,41 +22,42 @@ use smooth_compose::painter::Shared;
 
 /// Parts of the state. A view is painted again only when one of its parts changed.
 pub mod topic {
-    pub const CLOCK: u32 = 1;
-    pub const MEDIA: u32 = 1 << 1;
-    pub const SOUND: u32 = 1 << 2;
-    pub const NET: u32 = 1 << 3;
-    pub const POWER: u32 = 1 << 4;
-    pub const CPU: u32 = 1 << 5;
-    pub const APPS: u32 = 1 << 6;
-    pub const ICONS: u32 = 1 << 7;
-    pub const NOTES: u32 = 1 << 8;
-    pub const TRAY: u32 = 1 << 9;
-    pub const WEATHER: u32 = 1 << 10;
-    pub const AGENDA: u32 = 1 << 11;
-    pub const LISTS: u32 = 1 << 12;
-    pub const TIMER: u32 = 1 << 13;
-    pub const SEARCH: u32 = 1 << 14;
-    pub const LIMITS: u32 = 1 << 15;
-    pub const GITHUB: u32 = 1 << 16;
-    pub const SCREEN: u32 = 1 << 17;
-    pub const WALL: u32 = 1 << 18;
-    pub const EDIT: u32 = 1 << 19;
-    pub const PRIVACY: u32 = 1 << 20;
-    pub const PILL: u32 = 1 << 21;
-    pub const VIEW: u32 = 1 << 22;
-    pub const UPDATE: u32 = 1 << 23;
-    pub const PLAYERS: u32 = 1 << 24;
-    pub const MEMORY: u32 = 1 << 25;
-    pub const DISKS: u32 = 1 << 26;
-    pub const TRAFFIC: u32 = 1 << 27;
-    pub const GPU: u32 = 1 << 30;
-    pub const STATS: u32 = CPU | MEMORY | DISKS | TRAFFIC | GPU;
-    pub const KEYBOARD: u32 = 1 << 28;
+    pub const CLOCK: u64 = 1;
+    pub const MEDIA: u64 = 1 << 1;
+    pub const SOUND: u64 = 1 << 2;
+    pub const NET: u64 = 1 << 3;
+    pub const POWER: u64 = 1 << 4;
+    pub const CPU: u64 = 1 << 5;
+    pub const APPS: u64 = 1 << 6;
+    pub const ICONS: u64 = 1 << 7;
+    pub const NOTES: u64 = 1 << 8;
+    pub const TRAY: u64 = 1 << 9;
+    pub const WEATHER: u64 = 1 << 10;
+    pub const AGENDA: u64 = 1 << 11;
+    pub const LISTS: u64 = 1 << 12;
+    pub const TIMER: u64 = 1 << 13;
+    pub const SEARCH: u64 = 1 << 14;
+    pub const LIMITS: u64 = 1 << 15;
+    pub const GITHUB: u64 = 1 << 16;
+    pub const SCREEN: u64 = 1 << 17;
+    pub const WALL: u64 = 1 << 18;
+    pub const EDIT: u64 = 1 << 19;
+    pub const PRIVACY: u64 = 1 << 20;
+    pub const PILL: u64 = 1 << 21;
+    pub const VIEW: u64 = 1 << 22;
+    pub const UPDATE: u64 = 1 << 23;
+    pub const PLAYERS: u64 = 1 << 24;
+    pub const MEMORY: u64 = 1 << 25;
+    pub const DISKS: u64 = 1 << 26;
+    pub const TRAFFIC: u64 = 1 << 27;
+    pub const GPU: u64 = 1 << 30;
+    pub const STATS: u64 = CPU | MEMORY | DISKS | TRAFFIC | GPU;
+    pub const KEYBOARD: u64 = 1 << 28;
     /// Another second on the clock of the bar.
-    pub const SECOND: u32 = 1 << 29;
-    pub const MAIL: u32 = 1 << 31;
-    pub const ALL: u32 = u32::MAX;
+    pub const SECOND: u64 = 1 << 29;
+    pub const HYPERV: u64 = 1 << 31;
+    pub const MAIL: u64 = 1 << 32;
+    pub const ALL: u64 = u64::MAX;
 }
 
 /// What a surface is called, for those who cannot see it.
@@ -71,6 +73,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
+        What::TouchKeyboard => tr("Touch keyboard").into(),
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
@@ -83,8 +86,11 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::End(p)) => menu::ending(st, p),
         What::Menu(Menu::Reset(p)) => settings::reset(*p).0.into(),
         What::Menu(Menu::GlassWarning) => tr("Liquid Glass").into(),
+        What::Menu(Menu::HyperV) => tr("Hyper-V").into(),
+        What::Menu(Menu::HyperVActions(n)) => n.clone(),
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(Menu::Desktops) => tr("Virtual desktops").into(),
+        What::Menu(Menu::SystemUtilities) => tr("System utilities").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Note => tr("Notifications").into(),
@@ -93,7 +99,7 @@ pub fn title(st: &State, w: &What) -> String {
     }
 }
 
-pub fn topics(w: &What) -> u32 {
+pub fn topics(w: &What) -> u64 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
@@ -114,6 +120,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Batteries) | What::Widget(I::Batteries) => POWER,
+        What::Island(I::HyperV) => HYPERV | ICONS,
+        What::Widget(I::HyperV) => HYPERV | VIEW | EDIT | ICONS,
         What::Widget(_) => VIEW,
         What::Home => MAIL | MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Mail => MAIL | CLOCK | EDIT | VIEW,
@@ -123,6 +131,7 @@ pub fn topics(w: &What) -> u32 {
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
+        What::TouchKeyboard => KEYBOARD | LISTS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER,
@@ -235,6 +244,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
         What::Shot => clips::shot_size(st),
+        What::TouchKeyboard => touch_kb::size(st, ctx),
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
@@ -267,6 +277,7 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
         What::Tip(_) => 11.0,
         What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note => 24.0,
         What::Volume => h * 0.5,
+        What::TouchKeyboard => 26.0,
         _ => 28.0,
     };
     round * st.cfg.look.corners / 100.0
@@ -284,6 +295,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
         What::Shot => clips::shot(ui),
+        What::TouchKeyboard => touch_kb::draw(ui),
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),

@@ -98,7 +98,7 @@ cbuffer GlassParams : register(b0) {
     float  intensity;
     float  splay;
     float  dark;
-    float  _pad0;
+    float  bevelOnly;
     float  hasFrost;
     float  border;
 };
@@ -144,12 +144,17 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float2 screenUV = (rectPos + uv * rectSize) / max(overlaySize, 1.0);
     float2 invOv = 1.0 / max(overlaySize, 1.0);
+    // In live mode at 0 frost, leave the flat interior completely transparent to DWM so there is
+    // zero capture lag, zero tearing, and zero auto-blur (glass.rs hides `HostBackdropBrush`).
+    // Only the curved optical bevel renders through the GPU swap chain.
+    float useBevelOnly = (bevelOnly > 0.5 && hasFrost < 0.5) ? 1.0 : 0.0;
     // Gradual linear ramp from crystal-clear sharp image into the blurred buffer so moving
     // Frost off 0 never snaps suddenly from sharp to fully frosted.
     float frostMix = (hasFrost > 0.5) ? saturate(frostT * 3.0) : 0.0;
 
     // Fast path for flat interior pixels well inside the bevel.
     if (d < -depthPx - 3.5) {
+        if (useBevelOnly > 0.5) return float4(0.0, 0.0, 0.0, 0.0);
         float2 clampedUV = clamp(screenUV, 0.0, 1.0);
         float3 col = srcTex.SampleLevel(linSamp, clampedUV, 0).rgb;
         if (frostMix > 0.0 && frostMix < 1.0) {
@@ -216,7 +221,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float rimA = saturate(borderBand * (baseRim + (0.85 * spec + 0.65 * opp) * border) + fresnel * 0.10 * border);
 
     float edgeAA = saturate(0.5 - d);
-    float lensA = 1.0;
+    float lensA = (useBevelOnly > 0.5)
+        ? saturate(pow(max(1.0 - u, 0.0), 0.88) * (0.90 + 0.10 * splay))
+        : 1.0;
 
     float outA = (rimA + lensA * (1.0 - rimA)) * edgeAA;
     float3 preRGB = (float3(1.0, 1.0, 1.0) * rimA + col * lensA * (1.0 - rimA)) * edgeAA;
@@ -247,7 +254,7 @@ struct GlassCb {
     intensity: f32,
     splay: f32,
     dark: f32,
-    _pad0: f32,
+    bevel_only: f32,
     has_frost: f32,
     border: f32,
 }
@@ -553,7 +560,7 @@ impl LiquidGpu {
             intensity: (liq.light_intensity / 100.0).clamp(0.0, 1.0),
             splay: (liq.splay / 100.0).clamp(0.0, 1.0),
             dark: if dark { 1.0 } else { 0.0 },
-            _pad0: 0.0,
+            bevel_only: 0.0,
             has_frost: if has_frost { 1.0 } else { 0.0 },
             border: (liq.border / 100.0).clamp(0.0, 1.0),
         };
@@ -766,7 +773,7 @@ impl GpuLens {
     /// `goal` is the size the glass will have when it stands still. The picture gets that size at once and is
     /// scaled until then: a new size for every step of the way makes it flicker.
     #[allow(clippy::too_many_arguments)]
-    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, goal: (f32, f32), still: bool, liq: &Liquid, scale: f32, dark: bool, _bevel_only: bool) -> Result<()> {
+    pub fn render(&mut self, wall: &Rc<Bitmap>, overlay: (f32, f32), shape: Shape, goal: (f32, f32), still: bool, liq: &Liquid, scale: f32, dark: bool, bevel_only: bool) -> Result<()> {
         let pixels = |w: f32, h: f32| ((w.round() as u32).clamp(4, 3840), (h.round() as u32).clamp(4, 2160));
         let (now, goal) = (pixels(shape.rect.w, shape.rect.h), pixels(goal.0, goal.1));
         // Only when it stands still. A new size while it still creeps the last pixel can be seen.
@@ -812,7 +819,7 @@ impl GpuLens {
                 intensity: (liq.light_intensity / 100.0).clamp(0.0, 1.0),
                 splay: (liq.splay / 100.0).clamp(0.0, 1.0),
                 dark: if dark { 1.0 } else { 0.0 },
-                _pad0: 0.0,
+                bevel_only: if bevel_only { 1.0 } else { 0.0 },
                 has_frost: if has_frost { 1.0 } else { 0.0 },
                 border: (liq.border / 100.0).clamp(0.0, 1.0),
             };

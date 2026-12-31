@@ -267,6 +267,122 @@ pub fn vdf(text: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// Pinned HTTPS source for the short quotes catalog.
+pub const QUOTES_URL: &str = "https://raw.githubusercontent.com/123gg456atonix/smooth/main/quotes.json";
+/// Hard byte cap for both the remote download and the local installed copy.
+pub const QUOTES_MAX_BYTES: usize = 64 * 1024;
+/// Maximum number of JSON array items inspected from a quote catalog.
+pub const QUOTES_MAX_ENTRIES: usize = 1024;
+/// Number of distinct quotes shown across one day (one per 8-hour slot).
+pub const DAILY_QUOTES: usize = 3;
+/// Minimum and maximum character lengths accepted for a quote.
+pub const QUOTE_MIN_CHARS: usize = 10;
+pub const QUOTE_MAX_CHARS: usize = 40;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub id: u32,
+    pub quote: String,
+}
+
+/// Strips non-whitespace control characters and Unicode bidi/zero-width format controls,
+/// collapses whitespace runs to single spaces, and enforces length bounds.
+pub fn sanitize_quote(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len().min(QUOTE_MAX_CHARS * 4));
+    let mut space = true;
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            if !space {
+                out.push(' ');
+                space = true;
+            }
+            continue;
+        }
+        if c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}') {
+            continue;
+        }
+        out.push(c);
+        space = false;
+        if out.chars().count() > QUOTE_MAX_CHARS {
+            return None;
+        }
+    }
+    let trimmed = out.trim();
+    let len = trimmed.chars().count();
+    (QUOTE_MIN_CHARS..=QUOTE_MAX_CHARS).contains(&len).then(|| trimmed.to_owned())
+}
+
+/// Which of the 3 daily slots corresponds to `now` (8 hours per slot).
+pub fn quote_slot(now: i64) -> usize {
+    (now.rem_euclid(86_400) / (86_400 / DAILY_QUOTES as i64)) as usize
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Strictly validates a `{ "id": u32, "quote": "..." }` catalog, dropping invalid,
+/// duplicate, or oversized entries and stripping any unexpected JSON fields.
+pub fn parse_quotes_catalog(json: &str) -> Vec<Quote> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let mut out: Vec<Quote> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for item in items.iter().take(QUOTES_MAX_ENTRIES) {
+        let Some(obj) = item.as_object() else { continue };
+        let Some(id) = obj.get("id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) else { continue };
+        let Some(raw) = obj.get("quote").and_then(Value::as_str) else { continue };
+        let Some(quote) = sanitize_quote(raw) else { continue };
+        if !seen_ids.insert(id) || out.iter().any(|q| q.quote == quote) {
+            continue;
+        }
+        out.push(Quote { id, quote });
+    }
+    out
+}
+
+/// Deterministically selects up to `DAILY_QUOTES` unique sanitized quotes for `day`
+/// using reservoir sampling over the validated catalog.
+pub fn pick_daily_quotes(json: &str, day: Date) -> Vec<String> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let mut seed = (day.y as u64).wrapping_mul(10_000) ^ (day.m as u64).wrapping_mul(100) ^ (day.d as u64) ^ 0x51A7_E9C3_4B2D_1F07;
+    let mut picked: Vec<String> = Vec::with_capacity(DAILY_QUOTES);
+    let mut seen = 0usize;
+    for item in items.iter().take(QUOTES_MAX_ENTRIES) {
+        let Some(obj) = item.as_object() else { continue };
+        let Some(id) = obj.get("id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) else { continue };
+        let _ = id;
+        let Some(raw) = obj.get("quote").and_then(Value::as_str) else { continue };
+        let Some(q) = sanitize_quote(raw) else { continue };
+        if picked.iter().any(|p| p == &q) {
+            continue;
+        }
+        if picked.len() < DAILY_QUOTES {
+            picked.push(q);
+        } else {
+            let j = (splitmix64(&mut seed) as usize) % (seen + 1);
+            if j < DAILY_QUOTES {
+                picked[j] = q;
+            }
+        }
+        seen += 1;
+    }
+    picked
+}
+
+/// Picks the single active quote for `now` from a local `quotes.json` catalog.
+pub fn pick_quote_for(json: &str, now: i64) -> Option<String> {
+    let mut today = pick_daily_quotes(json, Date::of(now));
+    if today.is_empty() {
+        return None;
+    }
+    let idx = quote_slot(now) % today.len();
+    Some(today.swap_remove(idx))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,5 +538,59 @@ mod tests {
     #[test]
     fn reads_steam() {
         assert_eq!(vdf("\"AppState\"\n{\n\t\"appid\"\t\t\"322170\"\n\t\"name\"\t\t\"Geometry Dash\"\n}", "name"), ["Geometry Dash"]);
+    }
+    #[test]
+    fn sanitizes_quotes_and_picks_daily_three() {
+        assert_eq!(sanitize_quote("  Keep  it\tsimple\n"), Some("Keep it simple".into()));
+        assert_eq!(sanitize_quote("Hi\u{202E}there friend"), Some("Hithere friend".into()));
+        assert_eq!(sanitize_quote("Too short"), None);
+        assert_eq!(sanitize_quote(&"a".repeat(QUOTE_MAX_CHARS + 1)), None);
+        let raw = serde_json::json!([
+            { "id": 0, "quote": "Zero id should be rejected." },
+            { "id": 1, "quote": "tiny" },
+            { "id": 2, "quote": "Small steps lead to big wins.", "extra": "dropped" },
+            { "id": 2, "quote": "Duplicate id should be ignored." },
+            { "id": 3, "quote": "Small steps lead to big wins." },
+            { "id": 4, "quote": "Done is better than perfect." },
+            { "id": 5, "quote": "Stay curious and keep building." },
+            { "id": 6, "quote": "Focus beats intensity every time." },
+            { "id": 7, "quote": "Create more than you consume." },
+            { "id": 8, "quote": "Progress counts more than speed." },
+            "not an object"
+        ])
+        .to_string();
+        let catalog = parse_quotes_catalog(&raw);
+        assert_eq!(catalog.len(), 6);
+        assert_eq!(catalog[0], Quote { id: 2, quote: "Small steps lead to big wins.".into() });
+        let clean = serde_json::to_string(&catalog).unwrap();
+        assert!(!clean.contains("extra"));
+        let day1 = Date::new(2026, 12, 31);
+        let day2 = Date::new(2027, 1, 1);
+        let a = pick_daily_quotes(&clean, day1);
+        let b = pick_daily_quotes(&clean, day1);
+        let c = pick_daily_quotes(&clean, day2);
+        assert_eq!(a.len(), DAILY_QUOTES);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(pick_daily_quotes("{\"quotes\":[]}", day1).is_empty());
+        assert_eq!(quote_slot(0), 0);
+        assert_eq!(quote_slot(28_800), 1);
+        assert_eq!(quote_slot(57_600), 2);
+        assert_eq!(pick_quote_for(&clean, 0), Some(pick_daily_quotes(&clean, Date::of(0))[0].clone()));
+    }
+    #[test]
+    fn bundled_quotes_json_is_valid() {
+        let raw = include_str!("../../../quotes.json");
+        assert!(raw.len() <= QUOTES_MAX_BYTES);
+        let items: Vec<Quote> = serde_json::from_str(raw).unwrap();
+        assert!(items.len() >= DAILY_QUOTES);
+        assert!(items.len() <= QUOTES_MAX_ENTRIES);
+        let catalog = parse_quotes_catalog(raw);
+        assert_eq!(catalog.len(), items.len(), "every bundled quote must be valid and unique");
+        for q in &items {
+            assert!(q.id > 0);
+            assert_eq!(sanitize_quote(&q.quote).as_deref(), Some(q.quote.as_str()), "invalid quote: {q:?}");
+        }
+        assert_eq!(pick_daily_quotes(raw, Date::new(2026, 12, 31)).len(), DAILY_QUOTES);
     }
 }

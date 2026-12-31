@@ -15,7 +15,7 @@ use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::blink::{Blinks, REST};
 use smooth_core::color::Color;
 use smooth_core::config::{
-    Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
+    Agents, AppsAs, AppsOn, AtRest, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
 };
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::{comma, pair, tr};
@@ -64,6 +64,7 @@ pub enum Tick {
     Stats,
     PeripheralBatteries,
     Mail,
+    HyperV,
     Downloads,
     /// Something the pill shows has run out.
     Pill,
@@ -123,6 +124,7 @@ pub enum Tick {
     Weather,
     Calendars,
     Github,
+    Quotes,
     Limits,
     Agents,
     /// Has somebody else changed the settings file?
@@ -145,6 +147,10 @@ pub enum Tick {
     Start,
     /// Has a program done something about the click on its message?
     Answer,
+    /// Long-press on a touch keyboard key (accent bar or Backspace repeat).
+    KeyHold,
+    /// Clear the brief tactile highlight on a touch keyboard keycap.
+    KeyFlash,
 }
 
 struct TrayMenu {
@@ -277,7 +283,7 @@ pub struct App {
     pub to: Services,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
-    pub dirty: u32,
+    pub dirty: u64,
     /// How many times something of the network was switched on or off.
     pub switched: u32,
     /// Whether the audio thread keeps an eye on the microphones.
@@ -300,6 +306,7 @@ pub struct App {
     /// The app whose message was clicked, and the window that was in front then.
     pub unanswered: Option<(String, isize)>,
     blinks: Blinks<(isize, u32)>,
+    pub key_hold: Option<(smooth_core::touch_kb::KeyAction, bool)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Another program's file or text hangs on it, over our windows.
@@ -438,7 +445,8 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
 }
 /// What a song is remembered by.
 fn song_key(t: &media::Track) -> String {
-    format!("{}\n{}", t.title, t.artist)
+    // Two recordings of one song have the same name.
+    format!("{}\n{}\n{}", t.title, t.artist, t.duration.round())
 }
 
 /// The names of the apps that share a program with others, for `tasks::match_window`.
@@ -521,6 +529,7 @@ impl App {
             agents: Default::default(),
             unanswered: None,
             blinks: Default::default(),
+            key_hold: None,
             hover: None,
             edge: None,
             dropping: false,
@@ -624,6 +633,9 @@ impl App {
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
+        }
+        if a.st.cfg.pill.at_rest == AtRest::Fun {
+            a.at(Tick::Quotes, now);
         }
         a.look_at_keyboard();
         a.look_for_drives();
@@ -739,7 +751,7 @@ impl App {
         }
     }
 
-    fn refresh(&mut self, dirty: u32) {
+    fn refresh(&mut self, dirty: u64) {
         let mut failed = false;
         let mut whole = dirty == topic::ALL;
         for s in &mut self.screens {
@@ -848,6 +860,13 @@ impl App {
         } else if !self.st.cfg.home.mail {
             self.cancel(Tick::Mail);
         }
+        if self.shows(|i| i == Island::HyperV) || matches!(self.panel(), Some(What::Widget(Island::HyperV))) {
+            if !self.waiting(Tick::HyperV) {
+                self.after(Tick::HyperV, 0);
+            }
+        } else {
+            self.cancel(Tick::HyperV);
+        }
         let mixing = match self.panel() {
             Some(What::Quick(Quick::Sound)) => true,
             Some(What::Quick(Quick::Main)) => self.st.mixer,
@@ -948,6 +967,11 @@ impl App {
                     self.after(Tick::Mail, 5 * 60_000);
                 }
             }
+            Tick::HyperV => {
+                jobs::hyperv_list(&self.link);
+                let ms = if matches!(self.panel(), Some(What::Widget(Island::HyperV))) { 2_000 } else { 15_000 };
+                self.after(Tick::HyperV, ms);
+            }
             Tick::Downloads => {
                 let c = &self.st.cfg.alerts;
                 jobs::download_track(&self.link, c.downloads, os::download_track::Browsers { chromium: c.chromium_downloads, firefox: c.firefox_downloads });
@@ -962,6 +986,11 @@ impl App {
                     if !self.st.cfg.feeds.github.is_empty() {
                         self.later(Tick::Github, 0);
                     }
+                    if self.st.cfg.pill.at_rest == AtRest::Fun {
+                        self.dirty |= topic::PILL;
+                    }
+                } else if self.st.cfg.pill.at_rest == AtRest::Fun && smooth_core::feeds::quote_slot(was) != smooth_core::feeds::quote_slot(self.st.now) {
+                    self.dirty |= topic::PILL;
                 }
                 self.power();
                 self.look_at_keyboard();
@@ -1032,6 +1061,33 @@ impl App {
                 self.dirty |= topic::PILL | topic::NOTES;
             }
             Tick::Paste => self.go_on_pasting(),
+            Tick::KeyFlash => {
+                if self.st.touch_kb.flash.is_some_and(|(_, until)| Instant::now() >= until) {
+                    self.st.touch_kb.flash = None;
+                    self.dirty |= topic::KEYBOARD;
+                }
+            }
+            Tick::KeyHold => {
+                if let Some((act, _)) = self.key_hold {
+                    use smooth_core::touch_kb::KeyAction as KA;
+                    match act {
+                        KA::Char(ch) => {
+                            let acc = smooth_core::touch_kb::accents_for(ch);
+                            if acc.is_some() {
+                                self.st.touch_kb.accents = acc;
+                                self.key_hold = Some((act, true));
+                                self.dirty |= topic::KEYBOARD;
+                            }
+                        }
+                        KA::Backspace => {
+                            keys::send_vk(0x08, self.st.touch_kb.ctrl, false, false);
+                            self.key_hold = Some((act, true));
+                            self.after(Tick::KeyHold, 55);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Tick::Land => self.land(),
             Tick::Banner => {
                 if self.banner.missed() {
@@ -1167,6 +1223,11 @@ impl App {
                     // On the bar it is looked at all the time.
                     let minutes = if self.st.cfg.bar.zone(Island::Github).is_some() { 15 } else { 60 };
                     self.after(Tick::Github, minutes * 60_000);
+                }
+            }
+            Tick::Quotes => {
+                if self.st.cfg.pill.at_rest == AtRest::Fun {
+                    jobs::quotes(&self.link);
                 }
             }
             Tick::Limits => {
@@ -1315,6 +1376,9 @@ impl App {
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
                     self.later(t, 8000);
                 }
+                if self.st.cfg.pill.at_rest == AtRest::Fun {
+                    self.later(Tick::Quotes, 8000);
+                }
                 let _ = self.to.net.send(net::Cmd::Refresh);
                 self.device_came(3000);
                 self.power();
@@ -1462,6 +1526,13 @@ impl App {
             self.after(Tick::Mail, 0);
         } else if !self.st.cfg.home.mail {
             self.cancel(Tick::Mail);
+        }
+        if self.shows(|i| i == Island::HyperV) || matches!(self.panel(), Some(What::Widget(Island::HyperV))) {
+            if !self.waiting(Tick::HyperV) {
+                self.after(Tick::HyperV, 0);
+            }
+        } else {
+            self.cancel(Tick::HyperV);
         }
     }
     /// The rings for batteries hear at once who comes and goes. What is left in them is read now and then, while they are seen.
@@ -1831,6 +1902,41 @@ impl App {
                 self.say(tr("Memory cleaned"), &msg);
                 self.after(Tick::Stats, 100);
             }
+            Msg::SysUtil(res) => match res {
+                jobs::SysUtilResult::Temp(r) => {
+                    let msg = if r.files > 0 {
+                        tr("Freed {} ({} files)").replacen("{}", &crate::ui::bytes(r.freed), 1).replacen("{}", &r.files.to_string(), 1)
+                    } else {
+                        tr("Already clean").to_string()
+                    };
+                    self.say(tr("Temp files cleaned"), &msg);
+                }
+                jobs::SysUtilResult::Graphics(ok) => {
+                    if ok {
+                        self.say(tr("Graphics driver restarted"), tr("Sent Win+Ctrl+Shift+B"));
+                    } else {
+                        self.say(tr("Graphics driver restart"), tr("That did not work"));
+                    }
+                }
+                jobs::SysUtilResult::Ip(info) => match info.primary() {
+                    Some(ip) => {
+                        let copied = self.copy(ip);
+                        let title = if copied { tr("IP address copied") } else { tr("IP address") };
+                        self.say(title, &info.summary());
+                    }
+                    None => self.say(tr("IP address"), tr("No active network address found")),
+                },
+                jobs::SysUtilResult::IconCache(r) => {
+                    let msg = if r.removed > 0 {
+                        tr("Cleared {} cache files").replace("{}", &r.removed.to_string())
+                    } else {
+                        tr("Explorer restarted").to_string()
+                    };
+                    self.say(tr("Icon & thumbnail cache rebuilt"), &msg);
+                }
+                jobs::SysUtilResult::Dns(Ok(())) => self.say(tr("DNS cache flushed"), tr("Resolver cache cleared")),
+                jobs::SysUtilResult::Dns(Err(_)) => self.say(tr("DNS cache"), tr("That did not work")),
+            },
             Msg::PeripheralBatteries(devices) => {
                 if st.peripheral_batteries.as_ref() != Some(&devices) {
                     if st.cfg.alerts.low_battery {
@@ -1938,6 +2044,70 @@ impl App {
                     }
                 }
                 self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+            }
+            Msg::HyperV(status) => {
+                let icon_key = format!("we:{}", os::util::system("virtmgmt.msc"));
+                if !st.icons.borrow().contains_key(&icon_key) {
+                    self.to.loader.load(icon_key, None);
+                }
+                let prev = st.hyperv.status.clone();
+                let changed = !st.hyperv.loaded || prev != status;
+                st.hyperv.loaded = true;
+                if !status.switches.is_empty() && !status.switches.contains(&st.hyperv.create_opts.switch) && st.hyperv.create_opts.switch != "None" {
+                    st.hyperv.create_opts.switch = status.switches[0].clone();
+                }
+                st.hyperv.status = status;
+                // Keep manual VM order in sync; newly created VMs go to the back.
+                st.hyperv.order.retain(|n| st.hyperv.status.vms.iter().any(|v| v.name == *n));
+                for vm in &st.hyperv.status.vms {
+                    if !st.hyperv.order.iter().any(|n| n == &vm.name) {
+                        st.hyperv.order.push(vm.name.clone());
+                    }
+                    let hist = st.hyperv.history.entry(vm.name.clone()).or_default();
+                    hist.push_back((vm.cpu_pct(), vm.mem_pct()));
+                    while hist.len() > 60 {
+                        hist.pop_front();
+                    }
+                }
+                if let Some(sel) = &st.hyperv.selected {
+                    if !st.hyperv.status.vms.iter().any(|v| v.name == *sel) {
+                        st.hyperv.selected = None;
+                    }
+                }
+                if let Some(del) = &st.hyperv.deleting {
+                    if !st.hyperv.status.vms.iter().any(|v| v.name == *del) {
+                        st.hyperv.deleting = None;
+                    }
+                }
+                // Repaint while the performance graph is visible even when metrics repeat.
+                if changed || (st.hyperv.perf_open && matches!(self.panel(), Some(What::Widget(Island::HyperV)))) {
+                    self.dirty |= topic::HYPERV;
+                }
+            }
+            Msg::HyperVIso(path) => {
+                st.hyperv.create_opts.iso_path = path;
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Msg::HyperVDisks(vm, res) => {
+                if st.hyperv.disks.as_ref().is_some_and(|(n, _)| *n == vm) || st.hyperv.disks.is_none() {
+                    st.hyperv.disks = Some((vm, res));
+                    self.dirty |= topic::HYPERV | topic::VIEW;
+                }
+            }
+            Msg::HyperVDone(res) => {
+                st.hyperv.busy = None;
+                match res {
+                    Ok(msg) => {
+                        st.hyperv.creating = false;
+                        st.hyperv.deleting = None;
+                        self.say(tr("Hyper-V"), &msg);
+                    }
+                    Err(err) => {
+                        self.say(tr("Hyper-V"), &err);
+                    }
+                }
+                self.dirty |= topic::HYPERV | topic::VIEW;
+                self.after(Tick::HyperV, 250);
             }
             Msg::Downloads(report) => {
                 let had = !st.downloads.is_empty();
@@ -2111,6 +2281,7 @@ impl App {
             Msg::Towns(turn, _) | Msg::Here(turn, _) if !jobs::TOWNS.counts(turn) => {}
             Msg::Events(turn, _) if !jobs::CALENDARS.counts(turn) => {}
             Msg::Github(turn, _) if !jobs::GITHUB.counts(turn) => {}
+            Msg::Quotes(turn, _) if !jobs::QUOTES.counts(turn) => {}
             Msg::Weather(_, w) => match w {
                 Some(w) => {
                     st.weather = Some(w);
@@ -2136,6 +2307,13 @@ impl App {
                 if st.github != v {
                     st.github = v;
                     self.dirty |= topic::GITHUB;
+                }
+            }
+            Msg::Quotes(_, ok) => {
+                if ok {
+                    self.dirty |= topic::PILL;
+                } else if st.cfg.pill.at_rest == AtRest::Fun {
+                    self.later(Tick::Quotes, 60 * 60_000);
                 }
             }
             Msg::Limits(accounts, found) => {
@@ -2487,7 +2665,7 @@ impl App {
         if wish != self.wish {
             self.cancel(Tick::Lyrics);
             if !wish.is_empty() {
-                self.after(Tick::Lyrics, 1200);
+                self.after(Tick::Lyrics, 600);
             }
             self.wish = wish;
         }
@@ -2501,12 +2679,13 @@ impl App {
         let key = std::mem::take(&mut self.wish);
         let Some(t) = self.st.music().filter(|t| song_key(t) == key) else { return };
         let url = lyrics::address(&t.title, &t.artist, t.duration);
+        let song = (t.title.clone(), t.artist.clone(), t.duration);
         if self.songs.len() > 200 {
             self.songs.clear();
         }
         self.songs.insert(key.clone(), if url.is_some() { None } else { Some(vec![]) });
         if let Some(url) = url {
-            jobs::songs(&self.link, key, url);
+            jobs::songs(&self.link, key, song, url);
         }
         self.lyrics();
     }
@@ -3284,10 +3463,28 @@ impl App {
         self.st.drafts.remove(&Field::WifiPassword);
     }
     pub fn close_menu(&mut self) {
-        if self.shown.menu.take().is_some() {
+        let had = self.shown.menu.take().is_some();
+        let had_sub = self.shown.submenu.take().is_some();
+        if had || had_sub {
             self.show_focus(None);
             self.dirty |= topic::VIEW;
         }
+    }
+    pub fn close_submenu(&mut self) {
+        if self.shown.submenu.take().is_some() {
+            if self.focus.is_some_and(|f| f.1 == Slot::Submenu) {
+                self.show_focus(None);
+            }
+            self.dirty |= topic::VIEW;
+        }
+    }
+    pub fn open_submenu(&mut self, what: What, monitor: isize, from: Rect) {
+        let want = Panel { what, monitor, from };
+        if self.shown.submenu.as_ref().is_some_and(|s| s.what == want.what && s.monitor == want.monitor && s.from == want.from) {
+            return;
+        }
+        self.shown.submenu = Some(want);
+        self.dirty |= topic::VIEW;
     }
     /// Close the menu when nothing comes after it that would have the keyboard.
     pub fn leave_menu(&mut self) {
@@ -3321,6 +3518,7 @@ impl App {
             What::Menu(Menu::Adapter) => self.st.adapters = stats::adapters(),
             _ => {}
         }
+        self.shown.submenu = None;
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {
@@ -3931,6 +4129,12 @@ impl App {
         }
         if was.pill != now.pill {
             self.lyrics();
+        }
+        if was.pill.at_rest != now.pill.at_rest {
+            jobs::QUOTES.next();
+            if now.pill.at_rest == AtRest::Fun {
+                self.later(Tick::Quotes, 0);
+            }
         }
         self.st.stash.most = Some(now.feeds.remember);
         if was.weather.town != now.weather.town {

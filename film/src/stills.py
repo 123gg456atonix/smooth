@@ -60,6 +60,7 @@ LAYER_GROUPS = [
     ('cards-dusk', ['accent=#e0588a', 'scale=3'], ['widget-ai', 'settings-look@520', 'settings-ai@0']),
     ('cards-coral', ['accent=#ff7d5c', 'scale=3', 'set=alerts.sound=true'], ['home', 'settings-alerts@0']),
     ('cards-rose', ['accent=#ee5c93', 'scale=3'], ['widget-wallpaper-engine']),
+    ('cards-hyperv', ['accent=#2a9bea', 'scale=3'], ['widget-hyperv']),
 ]
 
 CARDS = [
@@ -70,6 +71,7 @@ CARDS = [
     ('device-batteries', 'cards-mint', 'widget-batteries', 'mint', 88, 78),
     ('ai-limits', 'cards-dusk', 'widget-ai', 'dusk', 96, 84),
     ('wallpaper-engine', 'cards-rose', 'widget-wallpaper-engine', 'rose', 96, 84),
+    ('hyperv', 'cards-hyperv', 'widget-hyperv', 'sea', 96, 84),
     ('home-download', 'cards-sea', 'home-download', 'sea', 96, 76),
     ('pill-download', 'cards-sea', 'pill-download', 'sea', 84, 62),
     ('music-controls', 'cards-violet', 'pill-music-keys', 'violet', 84, 62),
