@@ -152,7 +152,7 @@ pub fn run(args: &[String]) -> Result<()> {
 fn sing(st: &mut State) {
     let words =
         ["Neon fading into blue", "Glass reflecting city light", "", "Drifting past the quiet lane", "Chasing echoes in the night", "Soft reflections on the screen", "Everything feels smooth again"];
-    st.lyrics = Some(words.iter().enumerate().map(|(i, w)| smooth_core::lyrics::Line { at: 70.0 + 6.0 * i as f64, text: w.to_string() }).collect());
+    st.lyrics = Some(words.iter().enumerate().map(|(i, w)| smooth_core::lyrics::Line { at: 70.0 + 6.0 * i as f64, text: w.to_string(), words: vec![] }).collect());
     st.cfg.pill.lyrics = true;
     if let Some(t) = &mut st.track {
         t.position = 89.0;
