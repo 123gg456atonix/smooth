@@ -63,6 +63,7 @@ pub enum Tick {
     Clock,
     Stats,
     PeripheralBatteries,
+    Mail,
     HyperV,
     Downloads,
     /// Something the pill shows has run out.
@@ -177,6 +178,8 @@ const OWN: &str = "events.json";
 const STASH: &str = "stash.json";
 const SCREEN: &str = "screen.json";
 const HABITS: &str = "habits.json";
+const MAIL: &str = "mail.json";
+const MAIL_DRAFTS: &str = "mail_drafts.json";
 
 /// Where the agents of a program come from.
 #[derive(Default)]
@@ -199,6 +202,8 @@ pub struct Unsaved {
     pub stash: bool,
     pub screen: bool,
     pub habits: bool,
+    pub mail: bool,
+    pub mail_drafts: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -278,7 +283,7 @@ pub struct App {
     pub to: Services,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
-    pub dirty: u32,
+    pub dirty: u64,
     /// How many times something of the network was switched on or off.
     pub switched: u32,
     /// Whether the audio thread keeps an eye on the microphones.
@@ -470,6 +475,8 @@ impl App {
         // Nobody knows when: then it counts from now on.
         st.screen.signed_in(util::session::signed_in().unwrap_or_else(util::now));
         st.habits = store::load(&file(HABITS));
+        st.mail.accounts = store::load(&file(MAIL));
+        st.mail.drafts = store::load(&file(MAIL_DRAFTS));
         st.contrast = util::contrast();
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
@@ -744,7 +751,7 @@ impl App {
         }
     }
 
-    fn refresh(&mut self, dirty: u32) {
+    fn refresh(&mut self, dirty: u64) {
         let mut failed = false;
         let mut whole = dirty == topic::ALL;
         for s in &mut self.screens {
@@ -848,6 +855,11 @@ impl App {
         } else {
             self.cancel(Tick::PeripheralBatteries);
         }
+        if self.st.cfg.home.mail && !self.st.mail.accounts.is_empty() && !self.waiting(Tick::Mail) {
+            self.after(Tick::Mail, 0);
+        } else if !self.st.cfg.home.mail {
+            self.cancel(Tick::Mail);
+        }
         if self.shows(|i| i == Island::HyperV) || matches!(self.panel(), Some(What::Widget(Island::HyperV))) {
             if !self.waiting(Tick::HyperV) {
                 self.after(Tick::HyperV, 0);
@@ -946,6 +958,14 @@ impl App {
             Tick::PeripheralBatteries => {
                 let _ = self.to.peripheral_batteries.send(());
                 self.after(Tick::PeripheralBatteries, 60_000);
+            }
+            Tick::Mail => {
+                if self.st.cfg.home.mail && !self.st.mail.accounts.is_empty() {
+                    self.st.mail.syncing = true;
+                    self.dirty |= topic::MAIL;
+                    jobs::mail_sync(&self.link, self.st.mail.accounts.clone());
+                    self.after(Tick::Mail, 5 * 60_000);
+                }
             }
             Tick::HyperV => {
                 jobs::hyperv_list(&self.link);
@@ -1502,6 +1522,11 @@ impl App {
         } else {
             self.cancel(Tick::PeripheralBatteries);
         }
+        if self.st.cfg.home.mail && !self.st.mail.accounts.is_empty() && !self.waiting(Tick::Mail) {
+            self.after(Tick::Mail, 0);
+        } else if !self.st.cfg.home.mail {
+            self.cancel(Tick::Mail);
+        }
         if self.shows(|i| i == Island::HyperV) || matches!(self.panel(), Some(What::Widget(Island::HyperV))) {
             if !self.waiting(Tick::HyperV) {
                 self.after(Tick::HyperV, 0);
@@ -1932,6 +1957,93 @@ impl App {
                     st.peripheral_batteries = Some(devices);
                     self.dirty |= topic::POWER;
                 }
+            }
+            Msg::MailInbox(acct_id, res) => {
+                st.mail.syncing = false;
+                match res {
+                    Ok(items) => {
+                        st.mail.error = None;
+                        st.mail.messages.retain(|m| m.account_id != acct_id);
+                        st.mail.messages.extend(items);
+                        st.mail.messages.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.uid.cmp(&a.uid)));
+                    }
+                    Err(err) => {
+                        st.mail.error = Some(err);
+                    }
+                }
+                self.dirty |= topic::MAIL | topic::VIEW;
+            }
+            Msg::MailConnected(acct, res) => {
+                st.mail.connecting = false;
+                match res {
+                    Ok(items) => {
+                        st.mail.error = None;
+                        st.mail.accounts.retain(|a| a.id != acct.id);
+                        st.mail.accounts.push(acct.clone());
+                        st.mail.messages.retain(|m| m.account_id != acct.id);
+                        st.mail.messages.extend(items);
+                        st.mail.messages.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.uid.cmp(&a.uid)));
+                        st.mail.screen = MailScreen::Inbox;
+                        st.mail.app_pw_chars = 0;
+                        st.mail.google_opened = false;
+                        st.mail.custom_server = false;
+                        st.drafts.remove(&Field::MailEmail);
+                        st.drafts.remove(&Field::MailPassword);
+                        st.drafts.remove(&Field::MailHost);
+                        st.drafts.remove(&Field::MailPort);
+                        self.unsaved.mail = true;
+                        self.after(Tick::Save, 400);
+                        self.after(Tick::Mail, 5 * 60_000);
+                        self.say(tr("Mail"), &tr("Connected {}").replace("{}", &acct.email));
+                    }
+                    Err(err) => {
+                        st.mail.app_pw_chars = 0;
+                        st.mail.error = Some(err);
+                    }
+                }
+                self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+            }
+            Msg::MailBody(msg_id, res) => {
+                if st.mail.body.as_ref().is_none_or(|(id, _)| *id == msg_id) {
+                    st.mail.body = Some((msg_id, res));
+                    self.dirty |= topic::MAIL | topic::VIEW;
+                }
+            }
+            Msg::MailOpDone(_msg_id, res) => {
+                if let Err(err) = res {
+                    self.say(tr("Mail"), &err);
+                }
+                self.dirty |= topic::MAIL | topic::VIEW;
+            }
+            Msg::MailSent(draft_id, res) => {
+                st.mail.sending = false;
+                let mut need_save = false;
+                match res {
+                    Ok(()) => {
+                        st.mail.error = None;
+                        if let Some(id) = draft_id {
+                            st.mail.drafts.retain(|d| d.id != id);
+                            need_save = true;
+                        }
+                        st.drafts.remove(&Field::MailTo);
+                        st.drafts.remove(&Field::MailSubject);
+                        st.drafts.remove(&Field::MailBody);
+                        st.mail.screen = MailScreen::Inbox;
+                        if st.mail.filter == smooth_core::mail::MailFilter::Drafts && st.mail.drafts.is_empty() {
+                            st.mail.filter = smooth_core::mail::MailFilter::All;
+                        }
+                        self.set_field(None);
+                        if need_save {
+                            self.unsaved.mail_drafts = true;
+                            self.after(Tick::Save, 400);
+                        }
+                        self.say(tr("Mail"), tr("Message sent"));
+                    }
+                    Err(err) => {
+                        st.mail.error = Some(err);
+                    }
+                }
+                self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
             }
             Msg::HyperV(status) => {
                 let icon_key = format!("we:{}", os::util::system("virtmgmt.msc"));
@@ -3119,7 +3231,7 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Calendar | What::Quick(_) => Island::Status,
+            What::Weather | What::Calendar | What::Quick(_) | What::Mail => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -4157,6 +4269,12 @@ impl App {
         if u.habits {
             ok &= to.save(file(HABITS), &st.habits).is_ok();
         }
+        if u.mail {
+            ok &= to.save(file(MAIL), &st.mail.accounts).is_ok();
+        }
+        if u.mail_drafts {
+            ok &= to.save(file(MAIL_DRAFTS), &st.mail.drafts).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -4173,6 +4291,8 @@ impl App {
             Some(STASH) => u.stash = true,
             Some(SCREEN) => u.screen = true,
             Some(HABITS) => u.habits = true,
+            Some(MAIL) => u.mail = true,
+            Some(MAIL_DRAFTS) => u.mail_drafts = true,
             _ => return,
         }
         self.after(Tick::Save, 30_000);

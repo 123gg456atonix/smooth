@@ -1015,6 +1015,8 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    /// Opt-in Mail inbox button in Calendar, Quick settings, and Home.
+    pub mail: bool,
     pub focus_minutes: i64,
     /// The break that starts by itself afterwards; 0 for none.
     pub break_minutes: i64,
@@ -1305,7 +1307,7 @@ impl Default for Status {
             seconds: false,
             date: DateShows::Day,
             two_lines: false,
-            calendar: false,
+            calendar: true,
             hidden: vec![],
             battery_percent: Percentage::Always,
             devices: false,
@@ -1342,7 +1344,8 @@ impl Default for Home {
             stash: true,
             todo: true,
             notifications: true,
-            calendar: true,
+            calendar: false,
+            mail: false,
             focus_minutes: 25,
             break_minutes: 0,
             timers: [5, 15],

@@ -516,7 +516,13 @@ fn main(ui: &mut Ui, mut a: Rect) {
         a.cut_top(8.0);
     }
     let mut foot = a.cut_top(36.0);
-    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
+    if st.cfg.home.mail {
+        let mail_btn = foot.cut_right(36.0).center(34.0, 34.0);
+        ui.icon_button(mail_btn, '\u{E715}', tr("Mail"), Act::MailOpen);
+        if st.mail.unread_count() > 0 {
+            ui.p.circle(mail_btn.right() - 7.0, mail_btn.y + 8.0, 4.0, c.accent);
+        }
+    }
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     if let Some(b) = &st.battery {

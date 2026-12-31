@@ -72,6 +72,25 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::RebuildIconCache
             | Act::FlushDns
             | Act::Keyboard(_)
+            | Act::MailOpen
+            | Act::MailOpenAccounts
+            | Act::MailBack
+            | Act::MailFilter(_)
+            | Act::MailGoogleStart
+            | Act::MailGoogleReopen
+            | Act::MailConnect
+            | Act::MailToggleCustom
+            | Act::MailRemove(_)
+            | Act::MailOpenMsg(_)
+            | Act::MailMarkSeen(..)
+            | Act::MailDeleteMsg(_)
+            | Act::MailRefresh
+            | Act::MailCompose
+            | Act::MailReply(_)
+            | Act::MailOpenDraft(_)
+            | Act::MailSaveDraft
+            | Act::MailDeleteDraft(_)
+            | Act::MailSend
             | Act::HyperVSelect(_)
             | Act::HyperVConnect(_)
             | Act::HyperVManager
@@ -1152,6 +1171,303 @@ impl App {
             Act::HyperVRefresh => {
                 jobs::hyperv_list(&self.link);
             }
+            Act::MailOpen => {
+                self.st.mail.error = None;
+                self.st.mail.body = None;
+                self.st.mail.screen = MailScreen::Inbox;
+                self.st.mail.origin = match self.panel() {
+                    Some(What::Quick(_)) => MailOrigin::Quick,
+                    Some(What::Calendar) => MailOrigin::Calendar,
+                    _ => MailOrigin::Home,
+                };
+                let (monitor, from) = self
+                    .shown
+                    .panel
+                    .as_ref()
+                    .map(|p| (Some(p.monitor), Some(p.from)))
+                    .unwrap_or((None, None));
+                self.open(What::Mail, monitor, from);
+                if !self.st.mail.accounts.is_empty() {
+                    self.st.mail.syncing = true;
+                    jobs::mail_sync(&self.link, self.st.mail.accounts.clone());
+                }
+                self.dirty |= topic::MAIL | topic::VIEW;
+            }
+            Act::MailOpenAccounts => {
+                self.st.mail.error = None;
+                self.st.mail.google_opened = false;
+                self.st.mail.app_pw_chars = 0;
+                self.st.mail.screen = MailScreen::Accounts;
+                self.set_field(Some(Field::MailEmail));
+                self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+            }
+            Act::MailBack => {
+                self.st.mail.error = None;
+                match self.st.mail.screen.clone() {
+                    MailScreen::Message(_) | MailScreen::Accounts => {
+                        self.st.mail.body = None;
+                        self.st.mail.screen = MailScreen::Inbox;
+                        self.set_field(None);
+                    }
+                    MailScreen::GmailSteps(_) => {
+                        self.st.mail.screen = MailScreen::Accounts;
+                        self.set_field(Some(Field::MailEmail));
+                    }
+                    MailScreen::Compose { reply_to_id, .. } => {
+                        self.st.mail.screen = match reply_to_id {
+                            Some(id) if self.st.mail.message(&id).is_some() => MailScreen::Message(id),
+                            _ => MailScreen::Inbox,
+                        };
+                        self.set_field(None);
+                    }
+                    MailScreen::Inbox => {
+                        let (monitor, from) = self
+                            .shown
+                            .panel
+                            .as_ref()
+                            .map(|p| (Some(p.monitor), Some(p.from)))
+                            .unwrap_or((None, None));
+                        let back = match self.st.mail.origin {
+                            MailOrigin::Quick => What::Quick(Quick::Main),
+                            MailOrigin::Calendar => What::Calendar,
+                            MailOrigin::Home => What::Home,
+                        };
+                        self.open(back, monitor, from);
+                        return;
+                    }
+                }
+                self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+            }
+            Act::MailFilter(f) => {
+                self.st.mail.filter = f;
+                self.dirty |= topic::MAIL | topic::VIEW;
+            }
+            Act::MailGoogleStart => {
+                let raw = self.st.draft(Field::MailEmail).trim().to_ascii_lowercase();
+                let email = if raw.contains('@') { raw } else { "your Gmail account".into() };
+                self.st.mail.error = None;
+                self.st.mail.google_opened = true;
+                self.st.mail.app_pw_chars = 0;
+                self.st.mail.screen = MailScreen::GmailSteps(email);
+                self.st.drafts.insert(Field::MailPassword, TextBox::default());
+                self.set_field(None);
+                util::open(smooth_core::mail::GOOGLE_APP_PASSWORDS_URL);
+                self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+            }
+            Act::MailGoogleReopen => {
+                util::open(smooth_core::mail::GOOGLE_APP_PASSWORDS_URL);
+            }
+            Act::MailConnect => {
+                self.submit(Field::MailPassword);
+            }
+            Act::MailToggleCustom => {
+                self.st.mail.custom_server = !self.st.mail.custom_server;
+                self.dirty |= topic::MAIL | topic::VIEW;
+            }
+            Act::MailRemove(id) => {
+                smooth_platform::mail::vault_delete(&id);
+                self.st.mail.accounts.retain(|a| a.id != id);
+                self.st.mail.messages.retain(|m| m.account_id != id);
+                self.unsaved.mail = true;
+                self.after(Tick::Save, 400);
+                self.dirty |= topic::MAIL | topic::VIEW;
+            }
+            Act::MailOpenMsg(id) => {
+                if let Some(m) = self.st.mail.message(&id).cloned() {
+                    if let Some(acct) = self.st.mail.account(&m.account_id).cloned() {
+                        self.st.mail.body = None;
+                        self.st.mail.screen = MailScreen::Message(id.clone());
+                        jobs::mail_body(&self.link, acct.clone(), id.clone(), m.uid);
+                        if m.unread {
+                            if let Some(item) = self.st.mail.messages.iter_mut().find(|x| x.id == id) {
+                                item.unread = false;
+                            }
+                            jobs::mail_set_seen(&self.link, acct, id, m.uid, true);
+                        }
+                        self.dirty |= topic::MAIL | topic::VIEW;
+                    }
+                }
+            }
+            Act::MailMarkSeen(id, seen) => {
+                if let Some(m) = self.st.mail.message(&id).cloned() {
+                    if let Some(acct) = self.st.mail.account(&m.account_id).cloned() {
+                        if let Some(item) = self.st.mail.messages.iter_mut().find(|x| x.id == id) {
+                            item.unread = !seen;
+                        }
+                        jobs::mail_set_seen(&self.link, acct, id, m.uid, seen);
+                        self.dirty |= topic::MAIL | topic::VIEW;
+                    }
+                }
+            }
+            Act::MailDeleteMsg(id) => {
+                if let Some(m) = self.st.mail.message(&id).cloned() {
+                    if let Some(acct) = self.st.mail.account(&m.account_id).cloned() {
+                        self.st.mail.messages.retain(|x| x.id != id);
+                        if matches!(&self.st.mail.screen, MailScreen::Message(cur) if *cur == id) {
+                            self.st.mail.screen = MailScreen::Inbox;
+                            self.st.mail.body = None;
+                        }
+                        jobs::mail_delete(&self.link, acct, id, m.uid);
+                        self.dirty |= topic::MAIL | topic::VIEW;
+                    }
+                }
+            }
+            Act::MailRefresh => {
+                if !self.st.mail.accounts.is_empty() && !self.st.mail.syncing {
+                    self.st.mail.syncing = true;
+                    self.st.mail.error = None;
+                    jobs::mail_sync(&self.link, self.st.mail.accounts.clone());
+                    self.dirty |= topic::MAIL | topic::VIEW;
+                }
+            }
+            Act::MailCompose => {
+                self.st.mail.error = None;
+                self.st.drafts.insert(Field::MailTo, TextBox::default());
+                self.st.drafts.insert(Field::MailSubject, TextBox::default());
+                self.st.drafts.insert(Field::MailBody, TextBox::default());
+                self.st.mail.screen = MailScreen::Compose { draft_id: None, reply_to_id: None };
+                self.set_field(Some(Field::MailTo));
+                self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+            }
+            Act::MailReply(id) => {
+                if let Some(m) = self.st.mail.message(&id).cloned() {
+                    let reply_addr = match &self.st.mail.body {
+                        Some((bid, Ok(detail))) if *bid == id => detail.reply_address(&m.from_addr),
+                        _ => m.from_addr.clone(),
+                    };
+                    let subj = smooth_core::mail::reply_subject(&m.subject);
+                    self.st.mail.error = None;
+                    self.st.drafts.insert(Field::MailTo, TextBox::new(&reply_addr));
+                    self.st.drafts.insert(Field::MailSubject, TextBox::new(&subj));
+                    self.st.drafts.insert(Field::MailBody, TextBox::default());
+                    self.st.mail.screen = MailScreen::Compose { draft_id: None, reply_to_id: Some(id) };
+                    self.set_field(Some(Field::MailBody));
+                    self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::MailOpenDraft(id) => {
+                if let Some(d) = self.st.mail.draft_item(&id).cloned() {
+                    self.st.mail.error = None;
+                    self.st.drafts.insert(Field::MailTo, TextBox::new(&d.to));
+                    self.st.drafts.insert(Field::MailSubject, TextBox::new(&d.subject));
+                    self.st.drafts.insert(Field::MailBody, TextBox::new(&d.body));
+                    self.st.mail.screen = MailScreen::Compose { draft_id: Some(d.id), reply_to_id: None };
+                    self.set_field(Some(Field::MailBody));
+                    self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::MailSaveDraft => {
+                let to = self.st.draft(Field::MailTo).trim().to_string();
+                let subject = self.st.draft(Field::MailSubject).trim().to_string();
+                let body = self.st.draft(Field::MailBody).to_string();
+                if to.is_empty() && subject.is_empty() && body.trim().is_empty() {
+                    self.st.mail.error = Some("Write something before saving a draft.".into());
+                    self.dirty |= topic::MAIL | topic::VIEW;
+                    return;
+                }
+                let (existing_id, reply_to_id) = match &self.st.mail.screen {
+                    MailScreen::Compose { draft_id, reply_to_id } => (draft_id.clone(), reply_to_id.clone()),
+                    _ => return,
+                };
+                let in_reply_to = reply_to_id
+                    .as_deref()
+                    .and_then(|rid| match &self.st.mail.body {
+                        Some((bid, Ok(detail))) if bid == rid => Some(detail.message_id.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let account_id = reply_to_id
+                    .as_deref()
+                    .and_then(|rid| self.st.mail.message(rid))
+                    .map(|m| m.account_id.clone())
+                    .or_else(|| self.st.mail.accounts.first().map(|a| a.id.clone()))
+                    .unwrap_or_default();
+                let id = existing_id.unwrap_or_else(|| format!("draft-{}", self.st.now));
+                let draft = smooth_core::mail::Draft {
+                    id: id.clone(),
+                    account_id,
+                    to,
+                    subject,
+                    body,
+                    in_reply_to,
+                    updated_at: self.st.now,
+                };
+                self.st.mail.drafts.retain(|d| d.id != id);
+                self.st.mail.drafts.insert(0, draft);
+                self.st.mail.screen = MailScreen::Compose { draft_id: Some(id), reply_to_id };
+                self.st.mail.error = None;
+                self.unsaved.mail_drafts = true;
+                self.after(Tick::Save, 400);
+                self.say(tr("Mail"), tr("Draft saved"));
+                self.dirty |= topic::MAIL | topic::VIEW;
+            }
+            Act::MailDeleteDraft(id) => {
+                self.st.mail.drafts.retain(|d| d.id != id);
+                self.unsaved.mail_drafts = true;
+                self.after(Tick::Save, 400);
+                if matches!(&self.st.mail.screen, MailScreen::Compose { draft_id: Some(cur), .. } if cur == &id) {
+                    self.st.drafts.remove(&Field::MailTo);
+                    self.st.drafts.remove(&Field::MailSubject);
+                    self.st.drafts.remove(&Field::MailBody);
+                    self.st.mail.screen = MailScreen::Inbox;
+                    self.set_field(None);
+                }
+                if self.st.mail.filter == smooth_core::mail::MailFilter::Drafts && self.st.mail.drafts.is_empty() {
+                    self.st.mail.filter = smooth_core::mail::MailFilter::All;
+                }
+                self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+            }
+            Act::MailSend => {
+                if self.st.mail.sending {
+                    return;
+                }
+                let to = self.st.draft(Field::MailTo).trim().to_string();
+                let subject = self.st.draft(Field::MailSubject).trim().to_string();
+                let body = self.st.draft(Field::MailBody).to_string();
+                if smooth_core::mail::parse_recipients(&to).is_empty() {
+                    self.st.mail.error = Some("Enter a valid recipient email address.".into());
+                    self.set_field(Some(Field::MailTo));
+                    self.dirty |= topic::MAIL | topic::VIEW;
+                    return;
+                }
+                let (draft_id, reply_to_id) = match &self.st.mail.screen {
+                    MailScreen::Compose { draft_id, reply_to_id } => (draft_id.clone(), reply_to_id.clone()),
+                    _ => return,
+                };
+                let existing_draft_reply = draft_id
+                    .as_deref()
+                    .and_then(|did| self.st.mail.draft_item(did))
+                    .map(|d| d.in_reply_to.clone())
+                    .unwrap_or_default();
+                let in_reply_to = reply_to_id
+                    .as_deref()
+                    .and_then(|rid| match &self.st.mail.body {
+                        Some((bid, Ok(detail))) if bid == rid => Some(detail.message_id.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or(existing_draft_reply);
+                let acct = reply_to_id
+                    .as_deref()
+                    .and_then(|rid| self.st.mail.message(rid))
+                    .and_then(|m| self.st.mail.account(&m.account_id))
+                    .or_else(|| {
+                        draft_id
+                            .as_deref()
+                            .and_then(|did| self.st.mail.draft_item(did))
+                            .and_then(|d| self.st.mail.account(&d.account_id))
+                    })
+                    .or_else(|| self.st.mail.accounts.first())
+                    .cloned();
+                let Some(acct) = acct else {
+                    self.st.mail.error = Some("Connect a mailbox before sending email.".into());
+                    self.dirty |= topic::MAIL | topic::VIEW;
+                    return;
+                };
+                self.st.mail.error = None;
+                self.st.mail.sending = true;
+                self.dirty |= topic::MAIL | topic::VIEW;
+                jobs::mail_send(&self.link, acct, draft_id, to, subject, body, in_reply_to);
+            }
         }
         if done {
             self.leave_menu();
@@ -1473,6 +1789,37 @@ impl App {
                 self.set_field(None);
             }
             Field::Name | Field::Words | Field::Engine | Field::Github => self.set_field(None),
+            Field::MailEmail => {
+                let provider = smooth_core::mail::Provider::detect(&text);
+                if provider.is_google() {
+                    let email = text.to_ascii_lowercase();
+                    self.st.mail.error = None;
+                    self.st.mail.google_opened = true;
+                    self.st.mail.app_pw_chars = 0;
+                    self.st.mail.screen = MailScreen::GmailSteps(email);
+                    self.st.drafts.insert(Field::MailPassword, TextBox::default());
+                    self.set_field(None);
+                    util::open(smooth_core::mail::GOOGLE_APP_PASSWORDS_URL);
+                    self.dirty |= topic::MAIL | topic::VIEW | topic::EDIT;
+                } else {
+                    self.set_field(Some(Field::MailPassword));
+                }
+            }
+            Field::MailPassword | Field::MailHost | Field::MailPort => {
+                let email = match &self.st.mail.screen {
+                    MailScreen::GmailSteps(e) => e.clone(),
+                    _ => self.st.draft(Field::MailEmail).trim().to_string(),
+                };
+                let pw = self.st.draft(Field::MailPassword).trim().to_string();
+                let clean_pw = smooth_core::mail::extract_app_password(&pw).unwrap_or(pw);
+                self.mail_connect_with(email, clean_pw);
+            }
+            Field::MailTo => self.set_field(Some(Field::MailSubject)),
+            Field::MailSubject => self.set_field(Some(Field::MailBody)),
+            Field::MailBody => {
+                self.st.drafts.entry(Field::MailBody).or_default().insert_multiline("\n");
+                self.dirty |= topic::EDIT | topic::MAIL;
+            }
             Field::HyperVName => {
                 if text.is_empty() {
                     self.say(tr("Hyper-V"), tr("Enter a name for the virtual machine."));
@@ -1497,6 +1844,27 @@ impl App {
                 self.set_field(None);
                 self.dirty |= topic::HYPERV | topic::VIEW | topic::EDIT;
                 jobs::hyperv_delete(&self.link, target);
+            }
+        }
+    }
+    pub fn mail_connect_with(&mut self, email: String, password: String) {
+        if password.trim().is_empty() {
+            self.st.mail.error = Some("Enter your password or app password.".into());
+            self.dirty |= topic::MAIL | topic::VIEW;
+            return;
+        }
+        let host = self.st.draft(Field::MailHost);
+        let port = self.st.draft(Field::MailPort);
+        match smooth_core::mail::Account::from_input(&email, &host, &port) {
+            Ok(acct) => {
+                self.st.mail.error = None;
+                self.st.mail.connecting = true;
+                self.dirty |= topic::MAIL | topic::VIEW;
+                jobs::mail_connect(&self.link, acct, password);
+            }
+            Err(err) => {
+                self.st.mail.error = Some(err);
+                self.dirty |= topic::MAIL | topic::VIEW;
             }
         }
     }

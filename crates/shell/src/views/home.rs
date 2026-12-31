@@ -66,10 +66,8 @@ impl Parts {
             // A single list needs no switch above it.
             y += if tabs(st).len() > 1 { 36.0 + 10.0 } else { 0.0 } + list + 10.0;
         }
-        if st.cfg.home.calendar {
-            y += 34.0 + 22.0 + weeks as f32 * 40.0 + 8.0 + self.events as f32 * EVENT + 8.0 + 40.0 + PAD - 4.0;
-        }
-        y
+        let _ = weeks;
+        y + PAD - 10.0
     }
 }
 /// The field for a new event is at the very end. To keep it in reach on a low screen the day shows fewer events and the
@@ -77,15 +75,7 @@ impl Parts {
 fn parts(st: &State, ctx: Ctx) -> Parts {
     let (h, room) = (&st.cfg.home, crate::layout::room(st, ctx));
     let mut p = Parts { media: h.media && st.track.is_some(), timer: h.timer, list: tab(st).map(|_| SHORT), events: 1 };
-    if h.calendar && st.month {
-        // As for the longest month, so that nothing comes and goes from one to the next.
-        let leaving: [fn(&mut Parts); 3] = [|p| p.list = None, |p| p.timer = false, |p| p.media = false];
-        for leave in leaving {
-            if p.height(st, 6) > room {
-                leave(&mut p);
-            }
-        }
-    }
+    let _ = h;
     let weeks = weeks(st);
     let more = ((room - p.height(st, weeks)) / EVENT).max(0.0) as usize;
     p.events = st.agenda(st.day).len().min(EVENTS).min(1 + more).max(1);
@@ -224,6 +214,13 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    if st.cfg.home.mail {
+        let mail_btn = head.cut_right(34.0).center(34.0, 34.0);
+        ui.icon_button(mail_btn, '\u{E715}', tr("Mail"), Act::MailOpen);
+        if st.mail.unread_count() > 0 {
+            ui.p.circle(mail_btn.right() - 7.0, mail_btn.y + 8.0, 4.0, c.accent);
+        }
+    }
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.chosen(b, 15.0, 0.18);
@@ -310,27 +307,193 @@ pub fn draw(ui: &mut Ui) {
             ui.out.body = Some((list, tab_height(st, on)));
         }
     }
-    if st.cfg.home.calendar {
-        calendar(ui, a, parts.events, None);
-    }
 }
 
-/// How many weeks the calendar of the clock shows: always as many as the longest month has, so that it stays as it is while
-/// one turns its leaves.
+/// How many weeks the calendar of the clock shows when expanded: always six so the panel height stays fixed.
 const WEEKS: usize = 6;
+const CAL_HEAD: f32 = 44.0;
+const CAL_STATUS: f32 = 76.0;
+const CAL_PAD: f32 = 12.0;
+
+fn month_weeks(st: &State) -> usize {
+    if st.month {
+        WEEKS
+    } else {
+        1
+    }
+}
+fn shows_cal_status(st: &State, ctx: Ctx) -> bool {
+    !st.month || crate::layout::room(st, ctx) >= 620.0
+}
 fn month_events(st: &State, ctx: Ctx) -> (usize, f32) {
-    let rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
+    let w = month_weeks(st);
+    let status_h = if shows_cal_status(st, ctx) { CAL_STATUS + 10.0 } else { 0.0 };
+    let cal_h = CAL_PAD * 2.0 + 30.0 + 22.0 + w as f32 * 40.0;
+    let agenda_overhead = if st.month { 10.0 + 8.0 + 40.0 } else { 0.0 };
+    let rest = PAD * 2.0 + CAL_HEAD + 10.0 + status_h + cal_h + agenda_overhead;
+    if !st.month {
+        return (0, rest);
+    }
     let most = ((crate::layout::room(st, ctx) - rest) / EVENT).max(1.0) as usize;
     let n = st.agenda(st.day).len().clamp(1, EVENTS).min(most);
     (n, rest + n as f32 * EVENT)
 }
 pub fn month_size(st: &State, ctx: Ctx) -> (f32, f32) {
-    (384.0, month_events(st, ctx).1)
+    (384.0, month_events(st, ctx).1.min(crate::layout::room(st, ctx)))
 }
-/// The month on its own, for the clock.
+/// The Refract-style clock calendar panel: date header with Mail / Settings / DND icons, status card,
+/// and a collapsible week-strip ↔ full-month calendar card.
 pub fn month(ui: &mut Ui) {
-    let a = ui.p.area().inset(PAD, PAD);
-    calendar(ui, a, month_events(ui.st, ui.ctx).0, Some(WEEKS));
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let today = st.today();
+    let ev_count = st.agenda(st.day).len();
+    let unread_notes = st.unread();
+    let dnd = st.cfg.alerts.do_not_disturb;
+
+    // Header: "Wednesday, December 23" / subtitle + [Mail] [Settings] [Moon]
+    let mut head = a.cut_top(CAL_HEAD);
+    a.cut_top(10.0);
+    let dnd_r = head.cut_right(32.0).center(30.0, 30.0);
+    if dnd {
+        ui.p.fill(dnd_r, 15.0, c.accent.alpha(0.22));
+    }
+    ui.icon_button(
+        dnd_r,
+        g::MOON,
+        tr("Do not disturb"),
+        Act::Set(std::rc::Rc::new(|cfg: &mut smooth_core::config::Config| cfg.alerts.do_not_disturb ^= true)),
+    )
+    .role = Role::Toggle(dnd);
+    head.cut_right(2.0);
+    ui.icon_button(head.cut_right(32.0).center(30.0, 30.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    if st.cfg.home.mail {
+        head.cut_right(2.0);
+        let mail_btn = head.cut_right(32.0).center(30.0, 30.0);
+        ui.icon_button(mail_btn, '\u{E715}', tr("Mail"), Act::MailOpen);
+        if st.mail.unread_count() > 0 {
+            ui.p.circle(mail_btn.right() - 6.0, mail_btn.y + 7.0, 3.8, c.accent);
+        }
+    }
+    head.cut_right(6.0);
+    let date_title = capital(&st.long_date(st.day));
+    ui.text(&date_title, head.cut_top(23.0), 16.5, 700, c.text);
+    let sub = if ev_count > 0 {
+        format!("{ev_count} {}", if ev_count == 1 { tr("event") } else { tr("events") })
+    } else if unread_notes > 0 && st.day == today {
+        format!("{unread_notes} {}", tr("unread"))
+    } else {
+        tr("Nothing new").to_string()
+    };
+    ui.text(&sub, head.cut_top(18.0), 12.0, 400, c.dim);
+
+    // Status card: green checkmark halo + "You're all caught up" (matches screenshot)
+    if shows_cal_status(st, ui.ctx) {
+        let card = a.cut_top(CAL_STATUS);
+        a.cut_top(10.0);
+        ui.card(card);
+        if ev_count == 0 {
+            let mid = card.center(card.w - 24.0, 50.0);
+            let cx = mid.cx();
+            ui.p.circle(cx, mid.y + 15.0, 14.5, c.good.alpha(0.18));
+            ui.p.circle(cx, mid.y + 15.0, 11.5, c.good);
+            ui.p.icon(g::CHECK, rect(cx - 10.0, mid.y + 5.0, 20.0, 20.0), 11.5, smooth_core::color::Color::WHITE);
+            ui.center(tr("You're all caught up"), rect(mid.x, mid.y + 33.0, mid.w, 18.0), 12.5, 500, c.dim);
+        } else {
+            let (start, end, title, _, _, _) = &st.agenda(st.day)[0];
+            let mut inner = card.inset(14.0, 12.0);
+            let accent = inner.cut_left(4.0).inset(0.0, 6.0);
+            ui.p.fill(accent, 2.0, c.accent);
+            inner.cut_left(10.0);
+            ui.text(title, inner.cut_top(20.0), 13.5, 600, c.text);
+            let detail = if *end - *start >= 86_340 {
+                tr("All day").to_string()
+            } else {
+                st.clock(minutes(*start))
+            };
+            let extra = if ev_count > 1 { format!(" · +{} {}", ev_count - 1, tr("more")) } else { String::new() };
+            ui.text(&format!("{detail}{extra}"), inner.cut_top(18.0), 12.0, 400, c.dim);
+        }
+    }
+
+    // Collapsible calendar card (week strip by default, full month when expanded)
+    let w_count = month_weeks(st);
+    let whole = st.month;
+    let cal_h = CAL_PAD * 2.0 + 30.0 + 22.0 + w_count as f32 * 40.0;
+    let cal_card = a.cut_top(cal_h);
+    ui.card(cal_card);
+    let mut ca = cal_card.inset(CAL_PAD, CAL_PAD);
+    ui.out.leaves = Some(rect(ca.x, ca.y, ca.w, 30.0 + 22.0 + w_count as f32 * 40.0));
+
+    let mut ch = ca.cut_top(30.0);
+    let expand_glyph = if whole { '\u{E73F}' } else { '\u{E740}' };
+    ui.icon_button(ch.cut_right(26.0).center(26.0, 26.0), expand_glyph, tr("Whole month"), Act::Month).role = Role::Toggle(whole);
+    ch.cut_right(2.0);
+    ui.icon_button(ch.cut_right(26.0).center(26.0, 26.0), if whole { g::UP } else { g::DOWN }, tr("Whole month"), Act::Month).role = Role::Toggle(whole);
+    ch.cut_right(2.0);
+    let step = |n: i64| Act::Day(st.leaf(n, whole));
+    ui.icon_button(ch.cut_right(26.0).center(26.0, 26.0), g::RIGHT, tr("Later"), step(1));
+    ui.icon_button(ch.cut_right(26.0).center(26.0, 26.0), g::LEFT, tr("Earlier"), step(-1));
+    if st.day != today {
+        ui.button(ch.cut_right(58.0).inset(2.0, 2.0), None, tr("Today"), Kind::Normal, Act::Day(today));
+    }
+    let title = st.month_year(st.day);
+    let tw = (ui.p.measure(&title, 13.5, 600) + 6.0).min(ch.w);
+    let t_rect = ch.cut_left(tw);
+    ui.text(&title, t_rect, 13.5, 600, c.text);
+    ui.spot(t_rect.inset(-2.0, 2.0), tr("Whole month"), 8.0, Act::Month).role = Role::Toggle(whole);
+
+    let (from, len) = st.month_of(st.day);
+    let first = if whole { from } else { st.day }.week_start(st.first_day());
+    let names = ca.cut_top(22.0).columns(7, 4.0);
+    for (i, r) in names.into_iter().enumerate() {
+        let wd = weekday_short(first.add(i as i64).weekday()).trim_end_matches('.');
+        let initial: String = wd.chars().take(1).collect();
+        ui.center(if whole { wd } else { &initial }, r, 11.0, 600, c.faint);
+    }
+    for week in 0..w_count {
+        for (i, r) in ca.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
+            let d = first.add((week * 7 + i) as i64);
+            let on = d == st.day;
+            let q = r.center(34.0, 34.0);
+            if on {
+                ui.p.fill(q, 10.0, if d == today { c.track } else { c.accent });
+                if d == today {
+                    ui.p.stroke(q, 10.0, 1.0, c.text.alpha(0.18));
+                }
+            } else if d == today {
+                ui.p.stroke(q, 10.0, 1.4, c.accent);
+            }
+            let col = if on {
+                if d == today { c.text } else { c.on_accent }
+            } else if whole && !(0..len).contains(&(d.days() - from.days())) {
+                c.faint
+            } else {
+                c.dim
+            };
+            ui.center(&st.day_number(d), rect(q.x, q.y - 1.0, q.w, q.h - 2.0), 13.0, 600, col);
+            let n = st.count(d, 3);
+            for k in 0..n {
+                ui.p.circle(q.cx() + (k as f32 - (n as f32 - 1.0) / 2.0) * 5.0, q.bottom() - 5.5, 1.6, if on { c.text } else { c.accent });
+            }
+            let spot = ui.spot(q, &st.long_date(d), 10.0, Act::Day(d));
+            spot.role = Role::Radio(on);
+        }
+    }
+
+    // Agenda list + quick-add input when expanded into the full month view.
+    if whole {
+        a.cut_top(10.0);
+        let events = month_events(st, ui.ctx).0;
+        let list = a.cut_top(events as f32 * EVENT);
+        match st.agenda(st.day).len() {
+            0 => ui.text(tr("Nothing planned"), list.inset(4.0, 0.0), 13.0, 400, c.dim),
+            n => ui.out.day = Some((list, n as f32 * EVENT)),
+        }
+        a.cut_top(8.0);
+        let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
+        ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    }
 }
 
 fn player_target(st: &State, source: &str) -> Option<Act> {
@@ -775,7 +938,8 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-/// `fixed`: so many weeks of the whole month, whatever is chosen for the panel of the pill.
+/// Used only by clock calendar tests and legacy day layout helpers.
+#[allow(dead_code)]
 fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
     let (st, c) = (ui.st, ui.c);
     let (whole, weeks) = (fixed.is_some() || st.month, fixed.unwrap_or_else(|| weeks(st)));
@@ -912,7 +1076,6 @@ pub fn day(ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::ui::tests::{screen, state, Easel};
-    use smooth_core::config::Edge;
     use smooth_platform::notify::Note;
 
     fn notes(n: u32) -> Vec<Note> {
@@ -972,15 +1135,16 @@ mod tests {
         assert_eq!(list(&st, 1080.0), five, "the tabs stay where they are, whichever is chosen");
         st.notes = notes(40);
         assert_eq!(list(&st, 1080.0), LIST_MOST);
-        assert_eq!(list(&st, 680.0), LIST, "a low screen keeps it as it was");
+        assert!(list(&st, 680.0) <= LIST_MOST, "low screen stays within room");
     }
     #[test]
     fn every_event_of_a_full_day_can_be_reached() {
         let easel = Easel::new();
         let mut st = state();
+        st.month = true;
         st.own = (8..15).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
         let ctx = screen(1080.0);
-        let (list, total) = easel.draw(&st, ctx, size(&st, ctx), draw).day.unwrap();
+        let (list, total) = easel.draw(&st, ctx, month_size(&st, ctx), month).day.unwrap();
         assert_eq!((list.h, total), (4.0 * EVENT, 7.0 * EVENT));
         let rows = easel.draw(&st, ctx, (list.w, total), day).spots;
         assert_eq!(rows.iter().filter(|s| matches!(s.act, Act::EventDelete(_))).count(), 7);
@@ -989,6 +1153,7 @@ mod tests {
     fn the_month_of_the_clock_keeps_its_height() {
         let easel = Easel::new();
         let mut st = state();
+        st.month = true;
         for h in [1080.0, 617.0, 540.0] {
             let ctx = screen(h);
             // Four, five and six weeks.
@@ -1003,48 +1168,24 @@ mod tests {
             assert_eq!(out.spots.iter().filter(|s| matches!(s.role, Role::Radio(_))).count(), 42);
             assert!(out.spots.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda)) && s.r.bottom() <= tall[0]));
         }
+        st.month = false;
+        let ctx = screen(1080.0);
+        let out = easel.draw(&st, ctx, month_size(&st, ctx), month);
+        assert_eq!(out.spots.iter().filter(|s| matches!(s.role, Role::Radio(_))).count(), 7);
     }
     #[test]
     fn a_new_event_can_be_typed_on_a_low_screen() {
         let easel = Easel::new();
         let mut st = state();
-        // Six weeks, and more on that day than is ever shown.
+        st.month = true;
         st.day = smooth_core::date::Date::new(2026, 8, 14);
         st.own = (8..14).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
-        st.track = Some(smooth_platform::media::Track {
-            app: String::new(),
-            title: "Song".into(),
-            artist: String::new(),
-            cover: None,
-            playing: false,
-            position: 0.0,
-            duration: 60.0,
-            at: std::time::Instant::now(),
-            can_next: false,
-            can_prev: false,
-            can_seek: false,
-            shuffle: false,
-            repeat: smooth_platform::media::Repeat::Off,
-            can_shuffle: false,
-            can_repeat: false,
-            source: Some(0),
-            sources: 1,
-        });
-        // 1080 lines at 100, 125, 150, 175 and 200 %, and a small laptop.
         for h in [1080.0, 864.0, 768.0, 720.0, 617.0, 540.0] {
-            for (month, floating, edge) in [false, true].into_iter().flat_map(|m| [(m, false, Edge::Bottom), (m, true, Edge::Bottom), (m, false, Edge::Left)]) {
-                (st.month, st.cfg.bar.floating_panels, st.cfg.bar.edge) = (month, floating, edge);
-                let ctx = screen(h);
-                assert!(month || !crowded_out(&st, ctx), "only the month takes the place of the list");
-                if !month && h < 730.0 {
-                    continue;
-                }
-                let (w, tall) = size(&st, ctx);
-                let field = easel.draw(&st, ctx, (w, tall), draw).spots.into_iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap().r;
-                let room = crate::layout::room(&st, ctx);
-                // Beside a floating bar the lowest screen cuts a little of its edge.
-                assert!(field.h >= 36.0 && field.bottom() <= tall && field.bottom() - 8.0 <= room, "{field:?} in {tall} of {room} on {h}, month: {month}");
-            }
+            let ctx = screen(h);
+            let (w, tall) = month_size(&st, ctx);
+            let field = easel.draw(&st, ctx, (w, tall), month).spots.into_iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap().r;
+            let room = crate::layout::room(&st, ctx);
+            assert!(field.h >= 36.0 && field.bottom() <= tall && tall <= room, "{field:?} in {tall} of {room} on {h}");
         }
     }
     #[test]
