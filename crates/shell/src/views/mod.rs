@@ -10,6 +10,7 @@ pub mod quick;
 pub mod settings;
 pub mod start;
 pub mod switcher;
+pub mod touch_kb;
 pub mod update;
 pub mod welcome;
 pub mod widgets;
@@ -53,6 +54,7 @@ pub mod topic {
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
     pub const SECOND: u32 = 1 << 29;
+    pub const HYPERV: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -68,6 +70,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
+        What::TouchKeyboard => tr("Touch keyboard").into(),
         What::Update => tr("New version").into(),
         What::Quick(_) => tr("Quick settings").into(),
         What::Weather => tr("Weather").into(),
@@ -80,6 +83,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::End(p)) => menu::ending(st, p),
         What::Menu(Menu::Reset(p)) => settings::reset(*p).0.into(),
         What::Menu(Menu::GlassWarning) => tr("Liquid Glass").into(),
+        What::Menu(Menu::HyperV) => tr("Hyper-V").into(),
+        What::Menu(Menu::HyperVActions(n)) => n.clone(),
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(Menu::Desktops) => tr("Virtual desktops").into(),
         What::Menu(Menu::SystemUtilities) => tr("System utilities").into(),
@@ -112,6 +117,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Batteries) | What::Widget(I::Batteries) => POWER,
+        What::Island(I::HyperV) => HYPERV | ICONS,
+        What::Widget(I::HyperV) => HYPERV | VIEW | EDIT | ICONS,
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
@@ -120,6 +127,7 @@ pub fn topics(w: &What) -> u32 {
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
+        What::TouchKeyboard => KEYBOARD | LISTS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER,
@@ -218,6 +226,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
         What::Shot => clips::shot_size(st),
+        What::TouchKeyboard => touch_kb::size(st, ctx),
         What::Update => update::size(st, sh, ctx),
         What::Switcher => switcher::size(st, ctx),
         What::Quick(q) => quick::size(st, ctx, *q),
@@ -250,6 +259,7 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
         What::Tip(_) => 11.0,
         What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note => 24.0,
         What::Volume => h * 0.5,
+        What::TouchKeyboard => 26.0,
         _ => 28.0,
     };
     round * st.cfg.look.corners / 100.0
@@ -266,6 +276,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),
         What::Shot => clips::shot(ui),
+        What::TouchKeyboard => touch_kb::draw(ui),
         What::Update => update::draw(ui),
         What::Switcher => switcher::draw(ui),
         What::Quick(q) => quick::draw(ui, *q),

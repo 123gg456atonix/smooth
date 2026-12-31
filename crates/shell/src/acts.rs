@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, keys, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -72,6 +72,30 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::RebuildIconCache
             | Act::FlushDns
             | Act::Keyboard(_)
+            | Act::HyperVSelect(_)
+            | Act::HyperVConnect(_)
+            | Act::HyperVManager
+            | Act::HyperVAction(..)
+            | Act::HyperVCreateToggle
+            | Act::HyperVCreateSubmit
+            | Act::HyperVCreateGen(_)
+            | Act::HyperVCreateCpu(_)
+            | Act::HyperVCreateRam(_)
+            | Act::HyperVCreateDisk(_)
+            | Act::HyperVCreateDyn
+            | Act::HyperVCreateSwitch
+            | Act::HyperVCreateIsoPick
+            | Act::HyperVCreateIsoClear
+            | Act::HyperVDelete(_)
+            | Act::HyperVDeleteAsk(_)
+            | Act::HyperVDeleteCancel
+            | Act::HyperVToggleSnaps
+            | Act::HyperVTogglePerf
+            | Act::HyperVMove(..)
+            | Act::HyperVInspect(_)
+            | Act::HyperVCloseInspect
+            | Act::HyperVRestore(..)
+            | Act::HyperVRefresh
     )
 }
 
@@ -163,6 +187,98 @@ impl App {
             Act::Close => self.close(true),
             // The menu has the keyboard at the moment.
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),
+            Act::ToggleTouchKeyboard => {
+                if self.panel() == Some(&What::TouchKeyboard) {
+                    self.close(false);
+                } else {
+                    self.st.touch_kb.accents = None;
+                    self.open_soft(What::TouchKeyboard, at.monitor, at.from);
+                }
+            }
+            Act::KeyDrag => {}
+            Act::KeyDismissAccents => {
+                self.st.touch_kb.accents = None;
+                self.dirty |= topic::KEYBOARD;
+            }
+            Act::KeyClips => {
+                self.st.touch_kb.show_clips ^= true;
+                self.st.touch_kb.accents = None;
+                self.dirty |= topic::KEYBOARD;
+            }
+            Act::KeyPaste(text) => {
+                keys::send_text(&text);
+                self.st.touch_kb.show_clips = false;
+                self.dirty |= topic::KEYBOARD;
+            }
+            Act::KeyAccent(ch) => {
+                let ctrl = self.st.touch_kb.ctrl;
+                keys::send_char(ch, ctrl, false);
+                self.st.touch_kb.shift = self.st.touch_kb.shift.after_char();
+                self.st.touch_kb.ctrl = false;
+                self.st.touch_kb.accents = None;
+                self.dirty |= topic::KEYBOARD;
+            }
+            Act::KeyTap(act) => {
+                use smooth_core::touch_kb::{self, KeyAction as KA};
+                self.st.touch_kb.flash = Some((act, Instant::now() + Duration::from_millis(115)));
+                self.after(Tick::KeyFlash, 125);
+                match act {
+                    KA::Char(ch) => {
+                        let out = touch_kb::apply_case(ch, self.st.touch_kb.shift.upper());
+                        let ctrl = self.st.touch_kb.ctrl;
+                        keys::send_char(out, ctrl, false);
+                        self.st.touch_kb.shift = self.st.touch_kb.shift.after_char();
+                        self.st.touch_kb.ctrl = false;
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Space => {
+                        let ctrl = self.st.touch_kb.ctrl;
+                        keys::send_vk(0x20, ctrl, false, false);
+                        self.st.touch_kb.ctrl = false;
+                    }
+                    KA::Backspace => {
+                        let ctrl = self.st.touch_kb.ctrl;
+                        keys::send_vk(0x08, ctrl, false, false);
+                        self.st.touch_kb.ctrl = false;
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Enter => {
+                        let (ctrl, sh) = (self.st.touch_kb.ctrl, self.st.touch_kb.shift.upper());
+                        keys::send_vk(0x0D, ctrl, false, sh);
+                        self.st.touch_kb.ctrl = false;
+                        self.st.touch_kb.shift = self.st.touch_kb.shift.after_char();
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Shift => {
+                        self.st.touch_kb.shift = self.st.touch_kb.shift.tap();
+                    }
+                    KA::Layer(l) => {
+                        self.st.touch_kb.layer = l;
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Globe => {
+                        let next = crate::views::touch_kb::active_map(&self.st).next();
+                        self.st.touch_kb.map = Some(next);
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Undo => {
+                        keys::send_vk(0x5A, true, false, false);
+                    }
+                    KA::Ctrl => {
+                        self.st.touch_kb.ctrl ^= true;
+                    }
+                    KA::Clips => {
+                        self.st.touch_kb.show_clips ^= true;
+                        self.st.touch_kb.accents = None;
+                    }
+                    KA::Close => {
+                        self.st.touch_kb.accents = None;
+                        self.st.touch_kb.show_clips = false;
+                        self.close(false);
+                    }
+                }
+                self.dirty |= topic::KEYBOARD;
+            }
 
             Act::App(id) if at.slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.several == Several::Show && self.windows_of(&id, at.monitor).len() > 1 => {
                 let w = What::Windows(id);
@@ -869,6 +985,173 @@ impl App {
             Act::GetIpAddress => jobs::get_ip_address(&self.link),
             Act::RebuildIconCache => jobs::rebuild_icon_cache(&self.link),
             Act::FlushDns => jobs::flush_dns(&self.link),
+            Act::HyperVSelect(name) => {
+                self.st.hyperv.selected = Some(name);
+                self.st.hyperv.disks = None;
+                self.st.hyperv.creating = false;
+                self.st.hyperv.deleting = None;
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVConnect(name) => {
+                let link = self.link.clone();
+                util::thread("hyperv-connect", move || {
+                    if let Err(e) = smooth_platform::hyperv::connect(&name) {
+                        link.send(jobs::Msg::HyperVDone(Err(e)));
+                    }
+                });
+            }
+            Act::HyperVManager => {
+                util::thread("hyperv-mgr", smooth_platform::hyperv::open_manager);
+            }
+            Act::HyperVAction(cmd, name) => {
+                self.st.hyperv.busy = Some(name.clone());
+                self.dirty |= topic::HYPERV | topic::VIEW;
+                jobs::hyperv_action(&self.link, cmd, name);
+            }
+            Act::HyperVCreateToggle => {
+                self.st.hyperv.creating = !self.st.hyperv.creating;
+                self.st.hyperv.deleting = None;
+                self.st.hyperv.disks = None;
+                if self.st.hyperv.creating {
+                    self.st.hyperv.create_opts = smooth_platform::hyperv::CreateOptions::default();
+                    if let Some(first) = self.st.hyperv.status.switches.first() {
+                        self.st.hyperv.create_opts.switch = first.clone();
+                    }
+                    self.st.drafts.insert(Field::HyperVName, TextBox::default());
+                    self.set_field(Some(Field::HyperVName));
+                } else if self.st.field == Some(Field::HyperVName) {
+                    self.set_field(None);
+                }
+                self.dirty |= topic::HYPERV | topic::VIEW | topic::EDIT;
+            }
+            Act::HyperVCreateSubmit => {
+                self.submit(Field::HyperVName);
+            }
+            Act::HyperVCreateGen(g) => {
+                self.st.hyperv.create_opts.generation = if g == 1 { 1 } else { 2 };
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVCreateCpu(delta) => {
+                const STEPS: &[u32] = &[1, 2, 4, 6, 8, 12, 16];
+                let cur = self.st.hyperv.create_opts.cpu_count;
+                let idx = STEPS.iter().position(|&v| v >= cur).unwrap_or(1) as i32;
+                let next = (idx + delta).clamp(0, STEPS.len() as i32 - 1) as usize;
+                self.st.hyperv.create_opts.cpu_count = STEPS[next];
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVCreateRam(delta) => {
+                const STEPS: &[u64] = &[1024, 2048, 4096, 6144, 8192, 12288, 16384, 32768];
+                let cur = self.st.hyperv.create_opts.ram_mb;
+                let idx = STEPS.iter().position(|&v| v >= cur).unwrap_or(1) as i32;
+                let next = (idx + delta).clamp(0, STEPS.len() as i32 - 1) as usize;
+                self.st.hyperv.create_opts.ram_mb = STEPS[next];
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVCreateDisk(delta) => {
+                const STEPS: &[u64] = &[20, 40, 64, 80, 128, 256, 512];
+                let cur = self.st.hyperv.create_opts.disk_gb;
+                let idx = STEPS.iter().position(|&v| v >= cur).unwrap_or(0) as i32;
+                let next = (idx + delta).clamp(0, STEPS.len() as i32 - 1) as usize;
+                self.st.hyperv.create_opts.disk_gb = STEPS[next];
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVCreateDyn => {
+                self.st.hyperv.create_opts.dynamic_mem = !self.st.hyperv.create_opts.dynamic_mem;
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVCreateSwitch => {
+                let mut list = self.st.hyperv.status.switches.clone();
+                if list.is_empty() {
+                    list.push("Default Switch".into());
+                }
+                list.push("None".into());
+                let cur = &self.st.hyperv.create_opts.switch;
+                let idx = list.iter().position(|s| s == cur).map_or(0, |i| (i + 1) % list.len());
+                self.st.hyperv.create_opts.switch = list[idx].clone();
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVCreateIsoPick => {
+                jobs::hyperv_pick_iso(&self.link);
+            }
+            Act::HyperVCreateIsoClear => {
+                self.st.hyperv.create_opts.iso_path.clear();
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVDelete(name) => {
+                let typed = self.st.draft(Field::HyperVDeleteName).trim().to_string();
+                if self.st.hyperv.deleting.as_deref() == Some(name.as_str()) && typed != name {
+                    self.say(tr("Hyper-V"), tr("Type the exact VM name to delete."));
+                    return;
+                }
+                self.st.hyperv.busy = Some(name.clone());
+                self.st.hyperv.disks = None;
+                self.st.drafts.remove(&Field::HyperVDeleteName);
+                self.set_field(None);
+                self.dirty |= topic::HYPERV | topic::VIEW | topic::EDIT;
+                jobs::hyperv_delete(&self.link, name);
+            }
+            Act::HyperVDeleteAsk(name) => {
+                self.st.hyperv.creating = false;
+                self.st.hyperv.disks = None;
+                self.st.hyperv.selected = Some(name.clone());
+                self.st.hyperv.deleting = Some(name);
+                self.st.drafts.insert(Field::HyperVDeleteName, TextBox::default());
+                if self.panel() != Some(&What::Widget(Island::HyperV)) {
+                    self.open(What::Widget(Island::HyperV), None, None);
+                }
+                self.set_field(Some(Field::HyperVDeleteName));
+                self.dirty |= topic::HYPERV | topic::VIEW | topic::EDIT;
+            }
+            Act::HyperVDeleteCancel => {
+                self.st.hyperv.deleting = None;
+                self.st.drafts.remove(&Field::HyperVDeleteName);
+                if self.st.field == Some(Field::HyperVDeleteName) {
+                    self.set_field(None);
+                }
+                self.dirty |= topic::HYPERV | topic::VIEW | topic::EDIT;
+            }
+            Act::HyperVToggleSnaps => {
+                self.st.hyperv.snaps_open = !self.st.hyperv.snaps_open;
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVTogglePerf => {
+                self.st.hyperv.perf_open = !self.st.hyperv.perf_open;
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVMove(name, delta) => {
+                let mut order: Vec<String> = self.st.hyperv.ordered_vms().into_iter().map(|v| v.name.clone()).collect();
+                if let Some(pos) = order.iter().position(|n| *n == name) {
+                    let target = (pos as i32 + delta).clamp(0, order.len() as i32 - 1) as usize;
+                    if target != pos {
+                        let item = order.remove(pos);
+                        order.insert(target, item);
+                        self.st.hyperv.order = order;
+                        self.dirty |= topic::HYPERV | topic::VIEW;
+                    }
+                }
+            }
+            Act::HyperVInspect(name) => {
+                self.st.hyperv.creating = false;
+                self.st.hyperv.disks = None;
+                if self.panel() != Some(&What::Widget(Island::HyperV)) {
+                    self.st.hyperv.selected = Some(name.clone());
+                    self.open(What::Widget(Island::HyperV), None, None);
+                }
+                self.dirty |= topic::HYPERV | topic::VIEW;
+                jobs::hyperv_inspect(&self.link, name);
+            }
+            Act::HyperVCloseInspect => {
+                self.st.hyperv.disks = None;
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Act::HyperVRestore(vm, snap) => {
+                self.st.hyperv.busy = Some(vm.clone());
+                self.dirty |= topic::HYPERV | topic::VIEW;
+                jobs::hyperv_restore(&self.link, vm, snap);
+            }
+            Act::HyperVRefresh => {
+                jobs::hyperv_list(&self.link);
+            }
         }
         if done {
             self.leave_menu();
@@ -1190,6 +1473,31 @@ impl App {
                 self.set_field(None);
             }
             Field::Name | Field::Words | Field::Engine | Field::Github => self.set_field(None),
+            Field::HyperVName => {
+                if text.is_empty() {
+                    self.say(tr("Hyper-V"), tr("Enter a name for the virtual machine."));
+                    return;
+                }
+                let mut opts = self.st.hyperv.create_opts.clone();
+                opts.name = text;
+                self.st.hyperv.busy = Some("__create__".into());
+                self.set_field(None);
+                self.dirty |= topic::HYPERV | topic::VIEW | topic::EDIT;
+                jobs::hyperv_create(&self.link, opts);
+            }
+            Field::HyperVDeleteName => {
+                let Some(target) = self.st.hyperv.deleting.clone() else { return };
+                if text != target {
+                    self.say(tr("Hyper-V"), tr("Type the exact VM name to delete."));
+                    return;
+                }
+                self.st.hyperv.busy = Some(target.clone());
+                self.st.hyperv.disks = None;
+                self.st.drafts.remove(&Field::HyperVDeleteName);
+                self.set_field(None);
+                self.dirty |= topic::HYPERV | topic::VIEW | topic::EDIT;
+                jobs::hyperv_delete(&self.link, target);
+            }
         }
     }
     /// Fields that hold a setting take effect when they are left.

@@ -42,6 +42,9 @@ pub fn picture() -> Option<String> {
 pub fn program() -> Option<String> {
     ask(&FileOpenDialog, tr("Programs"), w!("*.exe"), PCWSTR::null())
 }
+pub fn iso() -> Option<String> {
+    ask(&FileOpenDialog, tr("ISO image"), w!("*.iso"), PCWSTR::null())
+}
 /// A file with settings, to write into or to read from.
 pub fn settings(save: bool) -> Option<String> {
     let (kind, suggest) = if save { (&FileSaveDialog, w!("Smooth.toml")) } else { (&FileOpenDialog, PCWSTR::null()) };

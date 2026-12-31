@@ -233,6 +233,7 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Batteries,
+    HyperV,
     Tray,
     Desktops,
     ShowDesktop,
@@ -253,6 +254,7 @@ impl Island {
         Island::ScreenTime,
         Island::Wallpaper,
         Island::Batteries,
+        Island::HyperV,
         Island::Tray,
         Island::Desktops,
         Island::ShowDesktop,
@@ -901,6 +903,8 @@ pub struct Status {
     pub keyboard: Shows,
     /// The pill names the new language when it changes.
     pub keyboard_pill: bool,
+    /// Show a button on the bar to open the built-in touch keyboard.
+    pub touch_keyboard: bool,
 }
 impl Status {
     /// With so much left a battery is low.
@@ -1293,6 +1297,7 @@ impl Default for Status {
             devices: false,
             keyboard: Shows::Auto,
             keyboard_pill: true,
+            touch_keyboard: false,
         }
     }
 }

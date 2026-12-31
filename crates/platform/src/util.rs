@@ -321,7 +321,24 @@ pub struct Monitor {
     pub w: i32,
     pub h: i32,
     pub scale: f32,
+    pub hz: u32,
     pub primary: bool,
+}
+impl Monitor {
+    /// One frame duration matching this monitor's current refresh rate (clamped to `24..=500` Hz).
+    pub fn frame_period(&self) -> std::time::Duration {
+        let hz = self.hz.clamp(24, 500);
+        std::time::Duration::from_micros((1_000_000.0 / hz as f64).round() as u64)
+    }
+}
+fn monitor_hz(device: &str) -> u32 {
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let ok = unsafe { EnumDisplaySettingsW(&HSTRING::from(device), ENUM_CURRENT_SETTINGS, &mut mode).as_bool() };
+    if ok && mode.dmDisplayFrequency > 1 {
+        mode.dmDisplayFrequency
+    } else {
+        60
+    }
 }
 pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
@@ -333,16 +350,9 @@ pub fn monitors() -> Vec<Monitor> {
                 let (mut dx, mut dy) = (96, 96);
                 let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
                 let r = i.monitorInfo.rcMonitor;
-                out.push(Monitor {
-                    id: m.0 as isize,
-                    name: text(&i.szDevice),
-                    x: r.left,
-                    y: r.top,
-                    w: r.right - r.left,
-                    h: r.bottom - r.top,
-                    scale: dx as f32 / 96.0,
-                    primary: i.monitorInfo.dwFlags & 1 != 0,
-                });
+                let name = text(&i.szDevice);
+                let hz = monitor_hz(&name);
+                out.push(Monitor { id: m.0 as isize, name, x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top, scale: dx as f32 / 96.0, hz, primary: i.monitorInfo.dwFlags & 1 != 0 });
             }
             true.into()
         }
@@ -921,5 +931,15 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn frame_period_matches_monitor_hz() {
+        let m = |hz| super::Monitor { id: 1, name: String::new(), x: 0, y: 0, w: 1920, h: 1080, scale: 1.0, hz, primary: true };
+        assert_eq!(m(60).frame_period(), std::time::Duration::from_micros(16_667));
+        assert_eq!(m(120).frame_period(), std::time::Duration::from_micros(8_333));
+        assert_eq!(m(144).frame_period(), std::time::Duration::from_micros(6_944));
+        assert_eq!(m(240).frame_period(), std::time::Duration::from_micros(4_167));
+        assert_eq!(m(0).frame_period(), std::time::Duration::from_micros(41_667));
+        assert_eq!(m(1000).frame_period(), std::time::Duration::from_micros(2_000));
     }
 }

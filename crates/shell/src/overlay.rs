@@ -251,6 +251,8 @@ pub struct Overlay {
     thumbs_for: Vec<(isize, Rect)>,
     strip: Option<Strip>,
     strip_tries: u8,
+    /// Extra bottom margin reserved while the full-width touch keyboard is docked.
+    kb_reserve: f32,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -354,6 +356,7 @@ impl Overlay {
             thumbs_for: vec![],
             strip: None,
             strip_tries: 0,
+            kb_reserve: 0.0,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -562,7 +565,7 @@ impl Overlay {
             self.forget_strip();
             return;
         }
-        let deep = (layout::strip(st) * self.scale).round() as i32;
+        let deep = ((layout::strip(st) + self.kb_reserve) * self.scale).round() as i32;
         self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, self.edge, deep);
     }
     /// Reserve the strip again if Explorer dropped it from this screen's work area. As a new one, since the old one may still
@@ -572,7 +575,7 @@ impl Overlay {
         if self.strip.is_none() || !smooth_platform::taskbar::calm(Duration::from_secs(1)) {
             return;
         }
-        let deep = (layout::strip(st) * self.scale).round() as i32;
+        let deep = ((layout::strip(st) + self.kb_reserve) * self.scale).round() as i32;
         let Some(work) = smooth_platform::taskbar::work_area(self.m.id) else { return };
         if ask_again(&mut self.strip_tries, smooth_platform::taskbar::strip_uncovered(work, &self.m, self.edge, deep)) {
             self.strip = None;
@@ -717,8 +720,20 @@ impl Overlay {
     /// Bring everything on this screen in line with the state.
     pub fn refresh(&mut self, st: &State, motion: Motion, shown: &Shown, dirty: u32) -> Result<()> {
         let sh = self.gfx.shared.clone();
+        let full_h = self.m.h as f32 / self.scale;
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, submenu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.submenu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+        let kb_dock = views::touch_kb::effective_dock(st);
+        let kb_full = panel.as_ref().is_some_and(|p| p.what == What::TouchKeyboard && !st.touch_kb.floating && kb_dock == TouchKbDock::Full);
+        let kb_lift = if kb_full && self.edge == Edge::Bottom { views::touch_kb::size(st, Ctx { h: full_h, ..self.ctx }).1 + layout::MARGIN + 6.0 } else { 0.0 };
+        if (self.kb_reserve - kb_lift).abs() > 1.0 {
+            self.kb_reserve = kb_lift;
+            if self.strip.is_some() {
+                self.reserve(st, true);
+            }
+        }
+        let base_h = self.m.h as f32 / self.scale;
+        self.ctx.h = (base_h - kb_lift).max(full_h / 3.0);
         let card = self.card(st).map(|c| Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, views::size(st, &sh, self.ctx, &What::Note)) });
         let vol_card = (st.cfg.pill.volume_top && st.volume_until.is_some_and(|t| t > Instant::now())).then(|| {
             let (vw, vh) = views::bar::VOLUME_POPUP;
@@ -872,7 +887,34 @@ impl Overlay {
             |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| Panel { from: layout::anchored(&p.what, p.from, &places), ..p });
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let at_bar = st.cfg.switcher.place == SwitcherAt::Bar && panel.as_ref().is_some_and(|p| p.what == What::Switcher);
-        let rect_of = |p: &Panel| place_of(st, &sh, cx.ctx, p, apps);
+        let rect_of = |p: &Panel| match &p.what {
+            What::TouchKeyboard => {
+                let s = views::touch_kb::size(st, Ctx { h: full_h, ..cx.ctx });
+                let max_x = (cx.ctx.w - s.0 - layout::MARGIN).max(layout::MARGIN);
+                let max_y = (full_h - s.1 - layout::MARGIN).max(layout::MARGIN);
+                if st.touch_kb.floating {
+                    let (x, y) = match st.touch_kb.pos {
+                        Some((px, py)) => (px.clamp(layout::MARGIN, max_x).round(), py.clamp(layout::MARGIN, max_y).round()),
+                        None => (((cx.ctx.w - s.0) / 2.0).clamp(layout::MARGIN, max_x).round(), (full_h - s.1 - layout::strip(st) - 12.0).clamp(layout::MARGIN, max_y).round()),
+                    };
+                    rect(x, y, s.0, s.1)
+                } else {
+                    let y = match self.edge {
+                        Edge::Bottom if kb_dock == TouchKbDock::Full => max_y,
+                        Edge::Bottom => (full_h - s.1 - layout::strip(st) - 8.0).clamp(layout::MARGIN, max_y),
+                        Edge::Top => (layout::strip(st) + 8.0).clamp(layout::MARGIN, max_y),
+                        _ => max_y,
+                    };
+                    let x = match kb_dock {
+                        TouchKbDock::Full => ((cx.ctx.w - s.0) / 2.0).clamp(layout::MARGIN, max_x),
+                        TouchKbDock::Left => layout::MARGIN,
+                        TouchKbDock::Right => max_x,
+                    };
+                    rect(x.round(), y.round(), s.0, s.1)
+                }
+            }
+            _ => place_of(st, &sh, cx.ctx, p, apps),
+        };
         // Start itself stays in the bar or the popover. Its folder gets the sheet above it.
         let mut sheet = floating(&panel, true);
         let mut folder_icon = None;
@@ -1661,13 +1703,14 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
+        let frame = self.m.frame_period();
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.submenu, &mut self.note, &mut self.vol, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
-            soon(s.tick(now));
+            soon(s.tick(now, frame));
         }
         soon(self.band.as_ref().and_then(|b| b.tick(now).ok().flatten()));
         let mut gone = false;
         self.leaving.retain_mut(|(s, c)| {
-            let t = s.tick(now);
+            let t = s.tick(now, frame);
             soon(t);
             // A surface on its way out lives until its glass is hidden.
             let keep = s.glass.leaving();
@@ -1696,7 +1739,7 @@ impl Overlay {
             }
         }
         if self.thumbs_at.is_none() && self.thumbs_moving(now) {
-            soon(Some(now + Duration::from_millis(8)));
+            soon(Some(now + frame));
         }
         soon(self.thumbs_at);
         let panels = &self.panels;

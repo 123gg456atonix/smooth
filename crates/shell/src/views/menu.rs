@@ -182,6 +182,84 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             i(g::SETTINGS, tr("Enable Liquid Glass"), Act::EnableLiquidGlass),
             i(g::CLOSE, tr("Cancel"), Act::None),
         ],
+        Menu::HyperV => {
+            use smooth_platform::hyperv::VmState as S;
+            let mut v = vec![];
+            if let Some(cur) = st.hyperv.current() {
+                v.push(says(QUESTION, format!("{} · {}", cur.name, cur.state.label())));
+                v.push(i(g::WINDOW, tr("Connect console"), Act::HyperVConnect(cur.name.clone())));
+                match cur.state {
+                    S::Running => v.push(i(g::POWER, tr("Shut down"), Act::HyperVAction(HyperVCmd::Shutdown, cur.name.clone()))),
+                    S::Paused => v.push(i(g::PLAY, tr("Resume"), Act::HyperVAction(HyperVCmd::Resume, cur.name.clone()))),
+                    _ => v.push(i(g::PLAY, tr("Start"), Act::HyperVAction(HyperVCmd::Start, cur.name.clone()))),
+                }
+                v.push(None);
+                for vm in st.hyperv.ordered_vms() {
+                    let chosen = vm.name == cur.name;
+                    v.push(i(
+                        if chosen { g::CHECK } else { NONE },
+                        &format!("{} ({})", vm.name, vm.state.label()),
+                        Act::HyperVSelect(vm.name.clone()),
+                    ));
+                }
+                v.push(None);
+            }
+            v.push(i(g::ADD, tr("Quick create VM"), Act::HyperVCreateToggle));
+            v.push(i(g::SETTINGS, tr("Open Hyper-V Manager"), Act::HyperVManager));
+            v
+        }
+        Menu::HyperVActions(name) => {
+            use smooth_platform::hyperv::VmState as S;
+            let state = st.hyperv.status.vms.iter().find(|v| v.name == *name).map(|v| &v.state);
+            let mut v = vec![
+                i(g::WINDOW, tr("Connect console"), Act::HyperVConnect(name.clone())),
+                i(g::DISK, tr("Inspect disk"), Act::HyperVInspect(name.clone())),
+                None,
+            ];
+            match state {
+                Some(S::Running) => {
+                    v.push(i(g::RESTART, tr("Restart"), Act::HyperVAction(HyperVCmd::Restart, name.clone())));
+                    v.push(i(g::PAUSE, tr("Pause"), Act::HyperVAction(HyperVCmd::Pause, name.clone())));
+                    v.push(i(g::DOWNLOAD, tr("Save state"), Act::HyperVAction(HyperVCmd::Save, name.clone())));
+                    v.push(bad(g::STOP, tr("Force turn off"), Act::HyperVAction(HyperVCmd::TurnOff, name.clone())));
+                }
+                Some(S::Paused) => {
+                    v.push(i(g::PLAY, tr("Resume"), Act::HyperVAction(HyperVCmd::Resume, name.clone())));
+                    v.push(i(g::DOWNLOAD, tr("Save state"), Act::HyperVAction(HyperVCmd::Save, name.clone())));
+                    v.push(bad(g::STOP, tr("Force turn off"), Act::HyperVAction(HyperVCmd::TurnOff, name.clone())));
+                }
+                Some(S::Saved) => {
+                    v.push(i(g::PLAY, tr("Start"), Act::HyperVAction(HyperVCmd::Start, name.clone())));
+                    v.push(bad(g::STOP, tr("Force turn off"), Act::HyperVAction(HyperVCmd::TurnOff, name.clone())));
+                }
+                _ => {
+                    v.push(i(g::PLAY, tr("Start"), Act::HyperVAction(HyperVCmd::Start, name.clone())));
+                }
+            }
+            v.extend([
+                None,
+                i(g::SPEED, if st.hyperv.perf_open { tr("Hide performance graph") } else { tr("Performance graph") }, Act::HyperVTogglePerf),
+                i(g::CLOCK, tr("New checkpoint"), Act::HyperVAction(HyperVCmd::Checkpoint, name.clone())),
+            ]);
+            let ordered = st.hyperv.ordered_vms();
+            if ordered.len() > 1 {
+                if let Some(pos) = ordered.iter().position(|vm| vm.name == *name) {
+                    if pos > 0 {
+                        v.push(i(g::LEFT, tr("Move left in list"), Act::HyperVMove(name.clone(), -1)));
+                    }
+                    if pos + 1 < ordered.len() {
+                        v.push(i(g::RIGHT, tr("Move right in list"), Act::HyperVMove(name.clone(), 1)));
+                    }
+                }
+            }
+            v.extend([
+                i(g::ADD, tr("Quick create VM"), Act::HyperVCreateToggle),
+                i(g::SETTINGS, tr("Open Hyper-V Manager"), Act::HyperVManager),
+                None,
+                bad(g::DELETE, tr("Delete VM…"), Act::HyperVDeleteAsk(name.clone())),
+            ]);
+            v
+        }
         Menu::End(p) => {
             let lost = says(NOTE, tr("What is not saved in it is lost").into());
             vec![says(QUESTION, ending(st, p)), lost, None, bad(g::STOP, tr("End task"), Act::EndProgram(p.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
