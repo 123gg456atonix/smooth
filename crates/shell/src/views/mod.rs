@@ -54,6 +54,7 @@ pub mod topic {
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
     pub const SECOND: u32 = 1 << 29;
+    pub const HYPERV: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -82,6 +83,8 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::End(p)) => menu::ending(st, p),
         What::Menu(Menu::Reset(p)) => settings::reset(*p).0.into(),
         What::Menu(Menu::GlassWarning) => tr("Liquid Glass").into(),
+        What::Menu(Menu::HyperV) => tr("Hyper-V").into(),
+        What::Menu(Menu::HyperVActions(n)) => n.clone(),
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(Menu::Desktops) => tr("Virtual desktops").into(),
         What::Menu(_) => tr("Menu").into(),
@@ -113,6 +116,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Batteries) | What::Widget(I::Batteries) => POWER,
+        What::Island(I::HyperV) => HYPERV | ICONS,
+        What::Widget(I::HyperV) => HYPERV | VIEW | EDIT | ICONS,
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,

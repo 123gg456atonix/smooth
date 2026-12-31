@@ -140,7 +140,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
         let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-        s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(Act::Open(What::Menu(Menu::Bar)));
+        s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(match i {
+            Island::HyperV => Act::Open(What::Menu(Menu::HyperV)),
+            _ => Act::Open(What::Menu(Menu::Bar)),
+        });
         s.detail = detail(st, i, ctx.monitor);
         s.take = match st.pill(ctx.monitor) {
             Pill::Shot if i == Island::Pill => st.shot.map(|s| s.id),
@@ -151,6 +154,13 @@ pub fn draw(ui: &mut Ui, i: Island) {
             // A number alone says neither which limit it is nor whether that much is used or left.
             Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             Island::ShowDesktop => Some(s.label.clone()),
+            Island::HyperV => Some(if let Some(err) = &st.hyperv.status.error {
+                format!("Hyper-V · {err}")
+            } else if let Some(vm) = st.hyperv.bar_vm() {
+                format!("Hyper-V · {} ({})", vm.name, vm.state.label())
+            } else {
+                format!("Hyper-V · {}", tr("No active VMs"))
+            }),
             // What was left out, and which number it is.
             i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
             Island::ScreenTime | Island::Github if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
@@ -246,6 +256,18 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             })
             .collect::<Vec<_>>()
             .join(comma()),
+        Island::HyperV => {
+            if let Some(vm) = st.hyperv.bar_vm() {
+                let run = st.hyperv.status.vms.iter().filter(|v| v.state.is_running()).count();
+                if run > 1 {
+                    tr("{} running").replace("{}", &run.to_string())
+                } else {
+                    format!("{} · {}", vm.name, vm.state.label())
+                }
+            } else {
+                tr("No active VMs").into()
+            }
+        }
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
             _ => resting(st),
@@ -286,6 +308,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Batteries => w("Device batteries"),
+        Island::HyperV => w("Hyper-V"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
     }
@@ -1025,6 +1048,32 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             }
             f.gap(PAD);
+            return;
+        }
+        Island::HyperV => {
+            use smooth_platform::hyperv::VmState as S;
+            f.x = 0.0;
+            let active = st.hyperv.bar_vm();
+            let running = st.hyperv.status.vms.iter().filter(|v| v.state.is_running()).count();
+            let col = match active.map(|v| &v.state) {
+                Some(S::Running | S::Starting) => c.good,
+                Some(S::Paused | S::Saved | S::Stopping) => c.warn,
+                Some(S::Error) => c.bad,
+                _ => c.dim,
+            };
+            // Minimalist VM Layers icon (Segoe Fluent Icons E81E), no status dot
+            const VM_LAYERS: char = '\u{E81E}';
+            if running == 0 || f.down {
+                f.add(H, |ui, r| ui.p.icon(VM_LAYERS, r, 16.5, col));
+                return;
+            }
+            let count = running.to_string();
+            let w = f.sh.measure(&count, 13.0, 600, None).0.ceil();
+            f.gap(12.0);
+            f.add(17.0, |ui, r| ui.p.icon(VM_LAYERS, r, 16.0, col));
+            f.gap(6.0);
+            f.add(w, |ui, r| ui.center(&count, r, 13.0, 600, col));
+            f.gap(12.0);
             return;
         }
         _ => {}

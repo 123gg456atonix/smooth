@@ -63,6 +63,7 @@ pub enum Tick {
     Clock,
     Stats,
     PeripheralBatteries,
+    HyperV,
     Downloads,
     /// Something the pill shows has run out.
     Pill,
@@ -842,6 +843,13 @@ impl App {
         } else {
             self.cancel(Tick::PeripheralBatteries);
         }
+        if self.shows(|i| i == Island::HyperV) || matches!(self.panel(), Some(What::Widget(Island::HyperV))) {
+            if !self.waiting(Tick::HyperV) {
+                self.after(Tick::HyperV, 0);
+            }
+        } else {
+            self.cancel(Tick::HyperV);
+        }
         let mixing = match self.panel() {
             Some(What::Quick(Quick::Sound)) => true,
             Some(What::Quick(Quick::Main)) => self.st.mixer,
@@ -933,6 +941,11 @@ impl App {
             Tick::PeripheralBatteries => {
                 let _ = self.to.peripheral_batteries.send(());
                 self.after(Tick::PeripheralBatteries, 60_000);
+            }
+            Tick::HyperV => {
+                jobs::hyperv_list(&self.link);
+                let ms = if matches!(self.panel(), Some(What::Widget(Island::HyperV))) { 2_000 } else { 15_000 };
+                self.after(Tick::HyperV, ms);
             }
             Tick::Downloads => {
                 let c = &self.st.cfg.alerts;
@@ -1471,6 +1484,13 @@ impl App {
         } else {
             self.cancel(Tick::PeripheralBatteries);
         }
+        if self.shows(|i| i == Island::HyperV) || matches!(self.panel(), Some(What::Widget(Island::HyperV))) {
+            if !self.waiting(Tick::HyperV) {
+                self.after(Tick::HyperV, 0);
+            }
+        } else {
+            self.cancel(Tick::HyperV);
+        }
     }
     /// The rings for batteries hear at once who comes and goes. What is left in them is read now and then, while they are seen.
     fn look_at_devices(&mut self) {
@@ -1859,6 +1879,70 @@ impl App {
                     st.peripheral_batteries = Some(devices);
                     self.dirty |= topic::POWER;
                 }
+            }
+            Msg::HyperV(status) => {
+                let icon_key = format!("we:{}", os::util::system("virtmgmt.msc"));
+                if !st.icons.borrow().contains_key(&icon_key) {
+                    self.to.loader.load(icon_key, None);
+                }
+                let prev = st.hyperv.status.clone();
+                let changed = !st.hyperv.loaded || prev != status;
+                st.hyperv.loaded = true;
+                if !status.switches.is_empty() && !status.switches.contains(&st.hyperv.create_opts.switch) && st.hyperv.create_opts.switch != "None" {
+                    st.hyperv.create_opts.switch = status.switches[0].clone();
+                }
+                st.hyperv.status = status;
+                // Keep manual VM order in sync; newly created VMs go to the back.
+                st.hyperv.order.retain(|n| st.hyperv.status.vms.iter().any(|v| v.name == *n));
+                for vm in &st.hyperv.status.vms {
+                    if !st.hyperv.order.iter().any(|n| n == &vm.name) {
+                        st.hyperv.order.push(vm.name.clone());
+                    }
+                    let hist = st.hyperv.history.entry(vm.name.clone()).or_default();
+                    hist.push_back((vm.cpu_pct(), vm.mem_pct()));
+                    while hist.len() > 60 {
+                        hist.pop_front();
+                    }
+                }
+                if let Some(sel) = &st.hyperv.selected {
+                    if !st.hyperv.status.vms.iter().any(|v| v.name == *sel) {
+                        st.hyperv.selected = None;
+                    }
+                }
+                if let Some(del) = &st.hyperv.deleting {
+                    if !st.hyperv.status.vms.iter().any(|v| v.name == *del) {
+                        st.hyperv.deleting = None;
+                    }
+                }
+                // Repaint while the performance graph is visible even when metrics repeat.
+                if changed || (st.hyperv.perf_open && matches!(self.panel(), Some(What::Widget(Island::HyperV)))) {
+                    self.dirty |= topic::HYPERV;
+                }
+            }
+            Msg::HyperVIso(path) => {
+                st.hyperv.create_opts.iso_path = path;
+                self.dirty |= topic::HYPERV | topic::VIEW;
+            }
+            Msg::HyperVDisks(vm, res) => {
+                if st.hyperv.disks.as_ref().is_some_and(|(n, _)| *n == vm) || st.hyperv.disks.is_none() {
+                    st.hyperv.disks = Some((vm, res));
+                    self.dirty |= topic::HYPERV | topic::VIEW;
+                }
+            }
+            Msg::HyperVDone(res) => {
+                st.hyperv.busy = None;
+                match res {
+                    Ok(msg) => {
+                        st.hyperv.creating = false;
+                        st.hyperv.deleting = None;
+                        self.say(tr("Hyper-V"), &msg);
+                    }
+                    Err(err) => {
+                        self.say(tr("Hyper-V"), &err);
+                    }
+                }
+                self.dirty |= topic::HYPERV | topic::VIEW;
+                self.after(Tick::HyperV, 250);
             }
             Msg::Downloads(report) => {
                 let had = !st.downloads.is_empty();

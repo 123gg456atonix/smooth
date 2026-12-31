@@ -357,6 +357,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::Batteries => tr("Device batteries"),
+        Island::HyperV => tr("Hyper-V"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -796,8 +797,21 @@ fn island_place(l: &mut List, i: Island) {
             })
         })
         .collect();
+    let has_tray = cfg.bar.has_tray();
+    let hv_installed = st.hyperv.installed;
     match i {
-        Island::Tray if !cfg.bar.has_tray() => {}
+        Island::Tray if !has_tray => {}
+        Island::HyperV if !hv_installed => {
+            let Some(r) = l.card(island_name(i), tr("Hyper-V is not installed on this PC"), 48.0) else { return };
+            let c = l.ui.c;
+            let tag = tr("Not installed");
+            let tw = l.ui.p.measure(tag, 11.5, 600) + 20.0;
+            let badge = rect(r.right() - ROW_PAD - tw, r.cy() - 13.0, tw, 26.0);
+            l.ui.p.fill(badge, 13.0, c.well);
+            l.ui.center(tag, badge, 11.5, 600, c.faint);
+            // Draw a subtle muted wash over the row so it reads clearly as disabled & unclickable.
+            l.ui.p.fill(r, ROW_RADIUS, c.card.alpha(0.38));
+        }
         _ => {
             let sub = l.room(i);
             l.pick(island_name(i), sub, &places);
