@@ -82,6 +82,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::GlassWarning) => tr("Liquid Glass").into(),
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(Menu::Desktops) => tr("Virtual desktops").into(),
+        What::Menu(Menu::SystemUtilities) => tr("System utilities").into(),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Note => tr("Notifications").into(),

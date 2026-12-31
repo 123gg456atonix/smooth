@@ -398,7 +398,7 @@ impl App {
 
     fn modal_allows(&self, slot: Slot) -> bool {
         if self.shown.menu.is_some() {
-            slot == Slot::Menu
+            matches!(slot, Slot::Menu | Slot::Submenu)
         } else {
             self.st.start_folder.is_none() || slot == Slot::Sheet
         }
@@ -463,7 +463,24 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
         }
-        self.previews(hit, spot.map(|s| (s.act, s.tip)));
+        self.previews(hit, spot.as_ref().map(|s| (s.act.clone(), s.tip.clone())));
+        if let Some(mon) = self.shown.menu.as_ref().map(|m| m.monitor) {
+            match hit {
+                Some((_, Slot::Menu, Some(place))) => {
+                    if let Some(sub) = spot.as_ref().and_then(|s| crate::views::menu::submenu_of(&s.act)) {
+                        if let (Some(parent), Some((_, row_r))) = (self.screens[n].surface(Slot::Menu), self.screens[n].spot(Slot::Menu, place)) {
+                            let anchor = rect(parent.rect.x, row_r.y, parent.rect.w, row_r.h);
+                            self.open_submenu(What::Menu(sub), mon, anchor);
+                        }
+                    } else if self.shown.submenu.is_some() {
+                        self.close_submenu();
+                    }
+                }
+                // Keep the submenu open while hovering it or crossing the small gap beside its parent.
+                Some((_, Slot::Submenu, _)) => {}
+                _ => {}
+            }
+        }
         match peek_change(self.peeked, self.peek_target().map(|t| t.0), self.peek_panel_hovered()) {
             Peek::Wait => self.after(Tick::Peek, 400),
             Peek::Switch => self.peek_now(),
@@ -658,7 +675,7 @@ impl App {
         self.end_peek();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
-        if let Some(menu) = self.shown.menu.as_ref().filter(|_| !matches!(hit, Some((Slot::Menu, _)))) {
+        if let Some(menu) = self.shown.menu.as_ref().filter(|_| !matches!(hit, Some((Slot::Menu | Slot::Submenu, _)))) {
             let open = match &menu.what {
                 What::Menu(Menu::App(id)) => Some(id.as_str()),
                 _ => None,
@@ -1646,7 +1663,7 @@ impl App {
     pub fn front(&self) -> Option<(usize, Slot)> {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
-        let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
+        let slot = [Slot::Submenu, Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
@@ -1711,13 +1728,13 @@ impl App {
     }
     /// To the next entry of the menu that begins with a letter.
     fn menu_letter(&mut self, l: char) {
-        let Some((n, Slot::Menu)) = self.front() else { return };
-        let Some(s) = self.screens[n].surface(Slot::Menu) else { return };
+        let Some((n, slot @ (Slot::Menu | Slot::Submenu))) = self.front() else { return };
+        let Some(s) = self.screens[n].surface(slot) else { return };
         let order = s.page.order();
-        let from = self.focus.filter(|f| f.1 == Slot::Menu).and_then(|f| order.iter().position(|p| *p == f.2)).map_or(0, |i| i + 1);
+        let from = self.focus.filter(|f| f.1 == slot).and_then(|f| order.iter().position(|p| *p == f.2)).map_or(0, |i| i + 1);
         let begins = |p: &&Place| s.page.spot(**p).is_some_and(|s| s.label.chars().next().is_some_and(|c| c.to_uppercase().next() == Some(l)));
         if let Some(p) = order[from..].iter().chain(&order[..from]).find(begins).copied() {
-            self.focus_on(n, Slot::Menu, p);
+            self.focus_on(n, slot, p);
         }
     }
     fn focus_on(&mut self, n: usize, slot: Slot, p: Place) {

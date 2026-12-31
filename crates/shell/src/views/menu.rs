@@ -20,6 +20,8 @@ struct Item {
     bad: bool,
     /// The letter that chooses it at once.
     key: Option<char>,
+    /// Draws a trailing chevron to indicate a submenu.
+    arrow: bool,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -52,12 +54,20 @@ pub fn program(p: &Process) -> Option<Act> {
 pub fn chosen(st: &State, ctx: Ctx, m: &Menu, key: u16) -> Option<Act> {
     items(st, ctx, m).into_iter().flatten().find(|i| i.key.is_some_and(|l| l as u16 == key)).map(|i| i.act)
 }
+/// Returns the cascading submenu opened by a menu entry, if any.
+pub fn submenu_of(a: &Act) -> Option<Menu> {
+    match a {
+        Act::Open(What::Menu(m @ Menu::SystemUtilities)) => Some(m.clone()),
+        _ => None,
+    }
+}
 fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: None });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, key: None });
-    let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false, key: None });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: None, arrow: false });
+    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: None, arrow: true });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, key: None, arrow: false });
+    let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false, key: None, arrow: false });
     // The letters are those of an English Windows 11, in every language.
-    let k = |key, glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: Some(key) });
+    let k = |key, glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: Some(key), arrow: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -150,7 +160,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, key: None };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, key: None, arrow: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::Program(p) => {
@@ -198,12 +208,25 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::MEMORY, label, if st.cleaning_memory { Act::None } else { Act::CleanMemory }));
             }
             v.extend([
+                sub(g::MORE, tr("System utilities"), Act::Open(What::Menu(Menu::SystemUtilities))),
                 i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
-                i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
                 i(g::CLOSE, tr("Quit"), Act::Quit),
             ]);
             v
+        }
+        Menu::SystemUtilities => {
+            let mem_label = if st.cleaning_memory { tr("Cleaning…") } else { tr("Clean memory") };
+            let mem_act = if st.cleaning_memory { Act::None } else { Act::CleanMemory };
+            vec![
+                i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
+                i(g::DELETE, tr("Clean Temp"), Act::CleanTemp),
+                i(g::MEMORY, mem_label, mem_act),
+                i(g::SCREEN, tr("Restart Graphics Driver"), Act::RestartGraphics),
+                i(g::NETWORK, tr("Get IP Address"), Act::GetIpAddress),
+                i(g::PICTURE, tr("Rebuild Icon & Thumbnail Cache"), Act::RebuildIconCache),
+                i(g::GLOBE, tr("Clean DNS Cache"), Act::FlushDns),
+            ]
         }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
@@ -465,7 +488,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let w = w.fold(if cols > 1 { 0.0 } else { 120.0 }, f32::max).min(if matches!(m, Menu::App(_)) { 400.0 } else { 320.0 });
     let first = &v[..v.len().div_ceil(cols)];
     let h = if scrolls(m) { height(&v, ROW).min(SEEN) } else { height(first, row_height(ctx, first)) };
-    let key = if v.iter().flatten().any(|i| i.key.is_some()) { KEY } else { 0.0 };
+    let key = if v.iter().flatten().any(|i| i.key.is_some() || i.arrow) { KEY } else { 0.0 };
     ((w.ceil() + 54.0 + key) * cols as f32 + 14.0, h + 14.0)
 }
 
@@ -516,6 +539,8 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
         q.cut_left(12.0);
         if let Some(l) = i.key {
             ui.right(l.encode_utf8(&mut [0; 4]), q.cut_right(KEY), 12.0, 400, c.dim);
+        } else if i.arrow {
+            ui.p.icon(g::RIGHT, q.cut_right(16.0), 12.0, c.dim);
         }
         ui.text(&i.label, q, 13.0, 400, col);
     }
@@ -572,5 +597,22 @@ mod tests {
         assert!(has_clean(&st), "enabled by default");
         st.cfg.pill.clean_memory = false;
         assert!(!has_clean(&st));
+    }
+
+    #[test]
+    fn bar_menu_opens_system_utilities_with_all_actions() {
+        let st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let has_sub = items(&st, ctx, &Menu::Bar).iter().flatten().any(|it| it.arrow && matches!(it.act, Act::Open(What::Menu(Menu::SystemUtilities))));
+        assert!(has_sub, "Bar menu exposes System utilities submenu");
+        let utils: Vec<Act> = items(&st, ctx, &Menu::SystemUtilities).into_iter().flatten().map(|it| it.act).collect();
+        assert_eq!(utils.len(), 7);
+        assert!(matches!(utils[0], Act::RestartExplorer));
+        assert!(matches!(utils[1], Act::CleanTemp));
+        assert!(matches!(utils[2], Act::CleanMemory));
+        assert!(matches!(utils[3], Act::RestartGraphics));
+        assert!(matches!(utils[4], Act::GetIpAddress));
+        assert!(matches!(utils[5], Act::RebuildIconCache));
+        assert!(matches!(utils[6], Act::FlushDns));
     }
 }

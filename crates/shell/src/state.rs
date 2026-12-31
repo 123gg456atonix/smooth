@@ -89,6 +89,8 @@ pub enum Menu {
     Bar,
     /// The tools of Windows, as under Win+X.
     System,
+    /// Taskbar system utilities submenu (clean temp, memory, GPU reset, IP, icon cache, DNS).
+    SystemUtilities,
     Power,
     /// The languages to choose from.
     Language,
@@ -467,6 +469,11 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    CleanTemp,
+    RestartGraphics,
+    GetIpAddress,
+    RebuildIconCache,
+    FlushDns,
 }
 
 #[derive(Clone, Debug, PartialEq)]

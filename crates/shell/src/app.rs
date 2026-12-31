@@ -1806,6 +1806,41 @@ impl App {
                 self.say(tr("Memory cleaned"), &msg);
                 self.after(Tick::Stats, 100);
             }
+            Msg::SysUtil(res) => match res {
+                jobs::SysUtilResult::Temp(r) => {
+                    let msg = if r.files > 0 {
+                        tr("Freed {} ({} files)").replacen("{}", &crate::ui::bytes(r.freed), 1).replacen("{}", &r.files.to_string(), 1)
+                    } else {
+                        tr("Already clean").to_string()
+                    };
+                    self.say(tr("Temp files cleaned"), &msg);
+                }
+                jobs::SysUtilResult::Graphics(ok) => {
+                    if ok {
+                        self.say(tr("Graphics driver restarted"), tr("Sent Win+Ctrl+Shift+B"));
+                    } else {
+                        self.say(tr("Graphics driver restart"), tr("That did not work"));
+                    }
+                }
+                jobs::SysUtilResult::Ip(info) => match info.primary() {
+                    Some(ip) => {
+                        let copied = self.copy(ip);
+                        let title = if copied { tr("IP address copied") } else { tr("IP address") };
+                        self.say(title, &info.summary());
+                    }
+                    None => self.say(tr("IP address"), tr("No active network address found")),
+                },
+                jobs::SysUtilResult::IconCache(r) => {
+                    let msg = if r.removed > 0 {
+                        tr("Cleared {} cache files").replace("{}", &r.removed.to_string())
+                    } else {
+                        tr("Explorer restarted").to_string()
+                    };
+                    self.say(tr("Icon & thumbnail cache rebuilt"), &msg);
+                }
+                jobs::SysUtilResult::Dns(Ok(())) => self.say(tr("DNS cache flushed"), tr("Resolver cache cleared")),
+                jobs::SysUtilResult::Dns(Err(_)) => self.say(tr("DNS cache"), tr("That did not work")),
+            },
             Msg::PeripheralBatteries(devices) => {
                 if st.peripheral_batteries.as_ref() != Some(&devices) {
                     if st.cfg.alerts.low_battery {
@@ -3172,10 +3207,28 @@ impl App {
         self.st.drafts.remove(&Field::WifiPassword);
     }
     pub fn close_menu(&mut self) {
-        if self.shown.menu.take().is_some() {
+        let had = self.shown.menu.take().is_some();
+        let had_sub = self.shown.submenu.take().is_some();
+        if had || had_sub {
             self.show_focus(None);
             self.dirty |= topic::VIEW;
         }
+    }
+    pub fn close_submenu(&mut self) {
+        if self.shown.submenu.take().is_some() {
+            if self.focus.is_some_and(|f| f.1 == Slot::Submenu) {
+                self.show_focus(None);
+            }
+            self.dirty |= topic::VIEW;
+        }
+    }
+    pub fn open_submenu(&mut self, what: What, monitor: isize, from: Rect) {
+        let want = Panel { what, monitor, from };
+        if self.shown.submenu.as_ref().is_some_and(|s| s.what == want.what && s.monitor == want.monitor && s.from == want.from) {
+            return;
+        }
+        self.shown.submenu = Some(want);
+        self.dirty |= topic::VIEW;
     }
     /// Close the menu when nothing comes after it that would have the keyboard.
     pub fn leave_menu(&mut self) {
@@ -3209,6 +3262,7 @@ impl App {
             What::Menu(Menu::Adapter) => self.st.adapters = stats::adapters(),
             _ => {}
         }
+        self.shown.submenu = None;
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {
