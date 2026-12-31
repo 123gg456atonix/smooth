@@ -66,6 +66,11 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::AccentWheel
             | Act::Only(_)
             | Act::RestartExplorer
+            | Act::CleanTemp
+            | Act::RestartGraphics
+            | Act::GetIpAddress
+            | Act::RebuildIconCache
+            | Act::FlushDns
             | Act::Keyboard(_)
             | Act::HyperVSelect(_)
             | Act::HyperVConnect(_)
@@ -128,8 +133,16 @@ impl App {
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
+        // Opening a cascading submenu keeps its parent menu open beside it.
+        if at.slot == Slot::Menu {
+            if let Some(sub) = crate::views::menu::submenu_of(&a) {
+                let anchor = self.screen(at.monitor).and_then(|s| s.surface(Slot::Menu)).map_or(at.from, |p| rect(p.rect.x, at.from.y, p.rect.w, at.from.h));
+                self.open_submenu(What::Menu(sub), at.monitor, anchor);
+                return;
+            }
+        }
         // A menu is gone once something was chosen from it.
-        let chosen = at.slot == Slot::Menu;
+        let chosen = matches!(at.slot, Slot::Menu | Slot::Submenu);
         if chosen {
             self.close_menu();
         }
@@ -966,18 +979,12 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
-            Act::RestartExplorer => util::thread("explorer", || {
-                let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
-                pids.dedup();
-                for p in pids {
-                    wins::end(p);
-                }
-                // Windows usually starts it again by itself.
-                std::thread::sleep(Duration::from_secs(3));
-                if taskbar::explorer_bars().is_empty() {
-                    util::run(&util::explorer(), "", false);
-                }
-            }),
+            Act::RestartExplorer => util::thread("explorer", smooth_platform::sys_utils::restart_explorer),
+            Act::CleanTemp => jobs::clean_temp(&self.link),
+            Act::RestartGraphics => jobs::restart_graphics(&self.link),
+            Act::GetIpAddress => jobs::get_ip_address(&self.link),
+            Act::RebuildIconCache => jobs::rebuild_icon_cache(&self.link),
+            Act::FlushDns => jobs::flush_dns(&self.link),
             Act::HyperVSelect(name) => {
                 self.st.hyperv.selected = Some(name);
                 self.st.hyperv.disks = None;

@@ -71,6 +71,7 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
     MemoryCleaned(os::stats::CleanedMemory),
+    SysUtil(SysUtilResult),
     PeripheralBatteries(Vec<smooth_core::battery::Peripheral>),
     HyperV(os::hyperv::HyperVStatus),
     HyperVDisks(String, Result<Vec<os::hyperv::VmDisk>, String>),
@@ -339,6 +340,57 @@ pub fn clean_memory(link: &Link) {
     let link = link.clone();
     thread("mem-clean", move || {
         link.send(Msg::MemoryCleaned(os::stats::clean_memory()));
+    });
+}
+
+/// Outcome of one of the taskbar System Utilities actions.
+pub enum SysUtilResult {
+    Temp(os::sys_utils::TempCleaned),
+    Graphics(bool),
+    Ip(os::sys_utils::IpInfo),
+    IconCache(os::sys_utils::IconCacheCleaned),
+    Dns(Result<(), String>),
+}
+
+pub fn clean_temp(link: &Link) {
+    let link = link.clone();
+    thread("clean-temp", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Temp(os::sys_utils::clean_temp())));
+    });
+}
+
+pub fn restart_graphics(link: &Link) {
+    let link = link.clone();
+    thread("gpu-reset", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Graphics(os::sys_utils::restart_graphics_driver())));
+    });
+}
+
+pub fn get_ip_address(link: &Link) {
+    let link = link.clone();
+    thread("get-ip", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Ip(os::sys_utils::local_ip_addresses())));
+    });
+}
+
+static REBUILDING_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn rebuild_icon_cache(link: &Link) {
+    if REBUILDING_CACHE.swap(true, SeqCst) {
+        return;
+    }
+    let link = link.clone();
+    thread("icon-cache", move || {
+        let res = os::sys_utils::rebuild_icon_cache();
+        REBUILDING_CACHE.store(false, SeqCst);
+        link.send(Msg::SysUtil(SysUtilResult::IconCache(res)));
+    });
+}
+
+pub fn flush_dns(link: &Link) {
+    let link = link.clone();
+    thread("flush-dns", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Dns(os::sys_utils::flush_dns())));
     });
 }
 
