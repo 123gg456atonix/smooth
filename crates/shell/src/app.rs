@@ -1848,7 +1848,7 @@ impl App {
                 }
             }
             Msg::HyperV(status) => {
-                let icon_key = format!("we:{}", os::util::system("vmconnect.exe"));
+                let icon_key = format!("we:{}", os::util::system("virtmgmt.msc"));
                 if !st.icons.borrow().contains_key(&icon_key) {
                     self.to.loader.load(icon_key, None);
                 }

@@ -1030,6 +1030,11 @@ fn short_name(name: &str, max_chars: usize) -> String {
 }
 
 fn draw_hyperv_logo(ui: &Ui, r: Rect) {
+    let key = format!("we:{}", smooth_platform::util::system("virtmgmt.msc"));
+    if let Some(bmp) = ui.st.icon(&key) {
+        ui.p.image_fit(&bmp, r, 1.0);
+        return;
+    }
     ui.p.icon('\u{E81E}', r, 16.5, ui.c.accent);
 }
 

@@ -623,6 +623,18 @@ Remove-VM -VM $vm -Force -Confirm:$false -ErrorAction Stop | Out-Null
     Ok(format!("Deleted {name}"))
 }
 
+/// Fast check for whether Hyper-V is installed on this PC (no PowerShell spawn).
+pub fn is_installed() -> bool {
+    Path::new(&util::system("vmms.exe")).exists()
+        || Path::new(&util::system("virtmgmt.msc")).exists()
+        || util::reg_u32(
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Services\vmms",
+            "Start",
+        )
+        .is_some()
+}
+
 /// Launch Hyper-V Virtual Machine Connection (`vmconnect.exe localhost <name>`).
 pub fn connect(name: &str) -> Result<(), String> {
     let exe = util::system("vmconnect.exe");

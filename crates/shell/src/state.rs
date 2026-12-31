@@ -148,8 +148,9 @@ pub enum HyperVCmd {
     Checkpoint,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct HyperVState {
+    pub installed: bool,
     pub status: os::hyperv::HyperVStatus,
     pub loaded: bool,
     pub selected: Option<String>,
@@ -162,6 +163,26 @@ pub struct HyperVState {
     pub create_opts: os::hyperv::CreateOptions,
     pub disks: Option<(String, Result<Vec<os::hyperv::VmDisk>, String>)>,
     pub busy: Option<String>,
+}
+
+impl Default for HyperVState {
+    fn default() -> Self {
+        Self {
+            installed: os::hyperv::is_installed(),
+            status: Default::default(),
+            loaded: false,
+            selected: None,
+            order: vec![],
+            snaps_open: false,
+            perf_open: false,
+            history: Default::default(),
+            creating: false,
+            deleting: None,
+            create_opts: Default::default(),
+            disks: None,
+            busy: None,
+        }
+    }
 }
 
 impl HyperVState {

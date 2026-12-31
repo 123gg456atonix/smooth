@@ -85,6 +85,11 @@ pub fn run(args: &[String]) -> Result<()> {
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
             let mut icons = std::collections::HashMap::from([("Notes".to_string(), picture("icon"))]);
             icons.insert(format!("{}{}", crate::icons::FACE, val("face").unwrap_or("")), picture("face"));
+            let hv_path = os::util::system("virtmgmt.msc");
+            icons.insert(
+                format!("we:{hv_path}"),
+                os::apps::icon(&hv_path, 256, false).map(|p| Bitmap::new(p.w, p.h, p.bgra)),
+            );
             let sets: Vec<String> = args.iter().filter_map(|a| a.strip_prefix("set=").map(String::from)).collect();
             let staged = || {
                 let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
