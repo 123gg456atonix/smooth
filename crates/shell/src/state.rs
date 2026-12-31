@@ -36,6 +36,8 @@ pub enum What {
     Player,
     /// The whole month, which the clock can open.
     Calendar,
+    /// Mail inbox, provider onboarding, and message reader (from Refract #39).
+    Mail,
     Start,
     StartFolder(u32),
     Code,
@@ -214,6 +216,77 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    MailEmail,
+    MailPassword,
+    MailHost,
+    MailPort,
+    MailTo,
+    MailSubject,
+    MailBody,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MailScreen {
+    #[default]
+    Inbox,
+    Accounts,
+    GmailSteps(String),
+    Message(String),
+    Compose {
+        draft_id: Option<String>,
+        reply_to_id: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MailOrigin {
+    #[default]
+    Calendar,
+    Quick,
+    Home,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MailState {
+    pub accounts: Vec<smooth_core::mail::Account>,
+    pub messages: Vec<smooth_core::mail::MailItem>,
+    pub drafts: Vec<smooth_core::mail::Draft>,
+    pub filter: smooth_core::mail::MailFilter,
+    pub screen: MailScreen,
+    pub origin: MailOrigin,
+    pub syncing: bool,
+    pub connecting: bool,
+    pub sending: bool,
+    pub google_opened: bool,
+    pub custom_server: bool,
+    pub app_pw_chars: usize,
+    pub error: Option<String>,
+    pub body: Option<(String, Result<smooth_core::mail::MailDetail, String>)>,
+}
+
+impl MailState {
+    pub fn unread_count(&self) -> usize {
+        self.messages.iter().filter(|m| m.unread).count()
+    }
+    pub fn visible(&self) -> Vec<&smooth_core::mail::MailItem> {
+        self.messages
+            .iter()
+            .filter(|m| match self.filter {
+                smooth_core::mail::MailFilter::All => true,
+                smooth_core::mail::MailFilter::Unread => m.unread,
+                smooth_core::mail::MailFilter::Drafts => false,
+            })
+            .collect()
+    }
+    pub fn message(&self, id: &str) -> Option<&smooth_core::mail::MailItem> {
+        self.messages.iter().find(|m| m.id == id)
+    }
+    pub fn account(&self, id: &str) -> Option<&smooth_core::mail::Account> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+    pub fn draft_item(&self, id: &str) -> Option<&smooth_core::mail::Draft> {
+        self.drafts.iter().find(|d| d.id == id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -467,6 +540,25 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    MailOpen,
+    MailOpenAccounts,
+    MailBack,
+    MailFilter(smooth_core::mail::MailFilter),
+    MailGoogleStart,
+    MailGoogleReopen,
+    MailConnect,
+    MailToggleCustom,
+    MailRemove(String),
+    MailOpenMsg(String),
+    MailMarkSeen(String, bool),
+    MailDeleteMsg(String),
+    MailRefresh,
+    MailCompose,
+    MailReply(String),
+    MailOpenDraft(String),
+    MailSaveDraft,
+    MailDeleteDraft(String),
+    MailSend,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -816,6 +908,7 @@ pub struct State {
     pub stash: Stash,
     pub screen: ScreenTime,
     pub habits: Habits,
+    pub mail: MailState,
     pub accounts: Vec<Plan>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
@@ -1036,6 +1129,7 @@ impl State {
             stash: Default::default(),
             screen: Default::default(),
             habits: Default::default(),
+            mail: MailState::default(),
             accounts: vec![],
             found: Default::default(),
             github: vec![],
@@ -1195,7 +1289,7 @@ impl State {
     }
     /// Whether dots stand for what is typed here.
     pub fn masked(&self, f: Field) -> bool {
-        f == Field::WifiPassword && !self.wifi_show
+        (f == Field::WifiPassword && !self.wifi_show) || f == Field::MailPassword
     }
     /// The time at `secs` as the bar shows it.
     pub fn bar_clock(&self, secs: i64) -> String {

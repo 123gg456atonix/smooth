@@ -3,6 +3,7 @@ pub mod bar;
 pub mod clips;
 pub mod home;
 pub mod layout_preview;
+pub mod mail;
 pub mod marks;
 pub mod menu;
 pub mod note;
@@ -53,6 +54,7 @@ pub mod topic {
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
     pub const SECOND: u32 = 1 << 29;
+    pub const MAIL: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -64,6 +66,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Player => tr("Music").into(),
         What::StartFolder(_) => st.start_folder().map_or_else(|| tr("Folder").into(), |f| f.name.clone()),
         What::Calendar => tr("Calendar").into(),
+        What::Mail => tr("Mail").into(),
         What::Start => tr("Start").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
@@ -112,7 +115,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Batteries) | What::Widget(I::Batteries) => POWER,
         What::Widget(_) => VIEW,
-        What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Home => MAIL | MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
+        What::Mail => MAIL | CLOCK | EDIT | VIEW,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
         What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Calendar => AGENDA | CLOCK | EDIT | VIEW,
@@ -192,6 +196,19 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Note => (st.toast.as_ref().map_or(String::new(), |t| format!("note{}{}", t.note.id, t.note.title)), String::new()),
         What::Volume => ("volume".into(), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
+        What::Mail => (
+            match &st.mail.screen {
+                MailScreen::Inbox if st.mail.accounts.is_empty() => "mail-empty".into(),
+                MailScreen::Inbox => "mail-inbox".into(),
+                MailScreen::Accounts => "mail-accounts".into(),
+                MailScreen::GmailSteps(_) => "mail-gmail".into(),
+                MailScreen::Message(id) => format!("mail-msg-{id}"),
+                MailScreen::Compose { draft_id, reply_to_id } => {
+                    format!("mail-compose-{:?}-{:?}", draft_id, reply_to_id)
+                }
+            },
+            format!("{:?}", st.mail.filter),
+        ),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
@@ -212,6 +229,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Home => home::size(st, ctx),
         What::Player => home::player_size(st),
         What::Calendar => home::month_size(st, ctx),
+        What::Mail => mail::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::StartFolder(_) => start::folder_size(st, ctx),
         What::Code => bar::CODE_SIZE,
@@ -260,6 +278,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Home => home::draw(ui),
         What::Player => home::draw_player(ui),
         What::Calendar => home::month(ui),
+        What::Mail => mail::draw(ui),
         What::Start => start::draw(ui),
         What::StartFolder(_) => start::folder(ui),
         What::Code => bar::code(ui),
@@ -291,6 +310,7 @@ pub use home::{crowded_out, day, day_row};
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home | What::Player => home::body(ui),
+        What::Mail => mail::body(ui),
         What::Start => start::body(ui),
         What::StartFolder(_) => start::folder_body(ui),
         What::Clips => clips::body(ui),

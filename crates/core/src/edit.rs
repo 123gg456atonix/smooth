@@ -141,6 +141,20 @@ impl TextBox {
         let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
+    /// Inserts text while preserving line breaks (used by the email compose body).
+    pub fn insert_multiline(&mut self, s: &str) {
+        let mut clean = String::with_capacity(s.len());
+        let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+        for ch in normalized.chars() {
+            if ch == '\n' || !ch.is_control() {
+                clean.push(ch);
+            }
+        }
+        let (a, b) = self.selection();
+        const MOST: usize = 8000;
+        let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        self.replace(a, b, &clean);
+    }
     fn to(&self, m: Move) -> usize {
         let c: Vec<char> = self.text.chars().collect();
         let mut i = self.caret;

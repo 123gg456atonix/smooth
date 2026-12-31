@@ -433,7 +433,6 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "status.seconds",
             "status.date",
             "status.two_lines",
-            "status.calendar",
             "status.hidden",
             "status.battery_percent",
             "status.keyboard",
@@ -466,7 +465,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "switcher.by_click",
             "switcher.this_screen",
         ],
-        Page::Home => &["home.timer", "home.stash", "home.todo", "home.notifications", "home.calendar", "home.focus_minutes", "home.break_minutes", "home.timers", "home.remind_minutes", "home.ring"],
+        Page::Home => &["home.timer", "home.stash", "home.todo", "home.notifications", "home.mail", "home.focus_minutes", "home.break_minutes", "home.timers", "home.remind_minutes", "home.ring"],
         Page::Quick => &["quick.tiles", "quick.percent", "quick.all_screens", "quick.chime", "quick.float"],
         Page::Music => &["home.media", "look.album_colour", "pill.music", "home.new_songs", "pill.keys", "pill.progress", "pill.player", "pill.lyrics"],
         Page::Downloads => &["alerts.downloads", "alerts.chromium_downloads", "alerts.firefox_downloads", "bar.adapter", "bar.bits"],
@@ -937,7 +936,6 @@ fn islands(l: &mut List) {
     if clock && cfg.status.date != DateShows::Off {
         l.toggle(tr("Date below the time"), "", cfg.status.two_lines, |c| c.status.two_lines ^= true);
     }
-    l.pick(tr("A click on the clock opens"), "", picks!(cfg.status.calendar, status.calendar; tr("Home") => false, tr("Calendar") => true));
     if cfg.weather.town.is_some() {
         symbol(l, tr("Weather"), Symbol::Weather);
     }
@@ -1114,7 +1112,7 @@ fn home(l: &mut List) {
     l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
     l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
     l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
-    l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+    l.toggle(tr("Mail"), tr("Opt-in inbox button in Calendar and Quick settings"), cfg.home.mail, |c| c.home.mail ^= true);
     l.section(tr("Timer and focus"));
     l.toggle(tr("Ring when the time is up"), "", cfg.home.ring, |c| c.home.ring ^= true);
     l.pick(tr("Quick timers"), tr("Minutes"), picks!(cfg.home.timers, home.timers; "3 · 10" => [3, 10], "5 · 15" => [5, 15], "10 · 30" => [10, 30], "20 · 60" => [20, 60]));
@@ -1671,6 +1669,8 @@ mod tests {
             "search.hidden",
             "alerts.muted",
             "alerts.no_flash",
+            "status.calendar",
+            "home.calendar",
             "status.devices",
             "weather.town",
             "feeds.github",

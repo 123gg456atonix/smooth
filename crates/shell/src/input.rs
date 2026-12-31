@@ -1392,7 +1392,11 @@ impl App {
             }
             VK_V if ctrl => {
                 if let Some(s) = clipboard::read_text(host) {
-                    t.insert(&s);
+                    if f == Field::MailBody {
+                        t.insert_multiline(&s);
+                    } else {
+                        t.insert(&s);
+                    }
                 }
             }
             _ => return false,
@@ -1550,7 +1554,11 @@ impl App {
                         self.act(admin.unwrap_or(h.act), self.keyboard());
                     }
                 } else if let Some(f) = self.st.field {
-                    self.submit(f);
+                    if ctrl && f == Field::MailBody {
+                        self.act(Act::MailSend, self.keyboard());
+                    } else {
+                        self.submit(f);
+                    }
                 } else if let Some(What::Welcome(n)) = self.panel() {
                     let next = if *n < 2 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
                     self.act(next, self.keyboard());

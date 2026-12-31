@@ -518,6 +518,84 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-end" => What::Menu(Menu::End(st.top.get(1)?.clone())),
         "menu-reset" => What::Menu(Menu::Reset(Page::Look)),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "mail-connect" => {
+            st.mail.screen = MailScreen::Accounts;
+            st.drafts.insert(Field::MailEmail, TextBox::new("studio.demo"));
+            st.field = Some(Field::MailEmail);
+            What::Mail
+        }
+        "mail-google" => {
+            st.mail.screen = MailScreen::Accounts;
+            What::Mail
+        }
+        "mail-gmail" => {
+            st.mail.screen = MailScreen::GmailSteps("studio.demo@gmail.com".into());
+            st.mail.google_opened = true;
+            What::Mail
+        }
+        "mail-msg" => {
+            use smooth_core::mail::{Account, MailBlock, MailDetail, MailItem, Provider};
+            st.mail.accounts.push(Account {
+                id: "studio.demo@gmail.com".into(),
+                email: "studio.demo@gmail.com".into(),
+                host: "imap.gmail.com".into(),
+                port: 993,
+                tls: true,
+                provider: Provider::Gmail,
+            });
+            st.mail.messages.push(MailItem {
+                id: "studio.demo@gmail.com:42".into(),
+                uid: 42,
+                account_id: "studio.demo@gmail.com".into(),
+                from_name: "GitHub".into(),
+                from_addr: "notifications@github.com".into(),
+                subject: "Pull request #46 merged into main with word-by-word lyrics".into(),
+                date_raw: "Wed, 23 Dec 2026 10:32:00 +0000".into(),
+                timestamp: st.now - 1200,
+                unread: false,
+            });
+            st.mail.body = Some((
+                "studio.demo@gmail.com:42".into(),
+                Ok(MailDetail {
+                    from: "GitHub <notifications@github.com>".into(),
+                    reply_to: "reply@github.com".into(),
+                    to: "studio.demo@gmail.com".into(),
+                    message_id: "<pr46@github.com>".into(),
+                    blocks: vec![
+                        MailBlock::Heading("Your review is ready".into()),
+                        MailBlock::Paragraph("The latest build passed all unit checks and is now waiting for a quick visual check on desktop.".into()),
+                        MailBlock::Bullet("Word-by-word lyrics timing synced cleanly with active playback".into()),
+                        MailBlock::Bullet("Rich HTML email rendering with wrapped paragraphs, bullets, quotes, and links".into()),
+                        MailBlock::Quote("On Wed, Dec 23, you wrote: looks super clean, ship the reader polish next.".into()),
+                        MailBlock::Divider,
+                        MailBlock::Link {
+                            label: "View pull request".into(),
+                            url: "https://github.com/123gg456atonix/smooth".into(),
+                        },
+                    ],
+                    plain: String::new(),
+                }),
+            ));
+            st.mail.screen = MailScreen::Message("studio.demo@gmail.com:42".into());
+            What::Mail
+        }
+        "mail-compose" => {
+            use smooth_core::mail::{Account, Provider};
+            st.mail.accounts.push(Account {
+                id: "studio.demo@gmail.com".into(),
+                email: "studio.demo@gmail.com".into(),
+                host: "imap.gmail.com".into(),
+                port: 993,
+                tls: true,
+                provider: Provider::Gmail,
+            });
+            st.drafts.insert(Field::MailTo, TextBox::new("maya@example.com"));
+            st.drafts.insert(Field::MailSubject, TextBox::new("Re: Dinner tonight"));
+            st.drafts.insert(Field::MailBody, TextBox::new("Sounds good, see you around 7:30!\nI'll grab a table outside."));
+            st.field = Some(Field::MailBody);
+            st.mail.screen = MailScreen::Compose { draft_id: None, reply_to_id: None };
+            What::Mail
+        }
         "note-over" => {
             st.toast = Some(over(st));
             What::Note

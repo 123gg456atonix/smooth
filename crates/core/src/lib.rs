@@ -29,6 +29,7 @@ pub mod layout;
 pub mod live;
 pub mod looks;
 pub mod lyrics;
+pub mod mail;
 pub mod mouse;
 pub mod night;
 pub mod qr;

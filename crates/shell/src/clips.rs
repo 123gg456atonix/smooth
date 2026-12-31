@@ -88,6 +88,16 @@ impl App {
     }
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
+        // Auto-detect a copied 16-letter Google App Password while on the guided Gmail step.
+        // Never persist it into the clipboard stash history.
+        if let (StashKind::Text(t), MailScreen::GmailSteps(email)) = (&c.kind, &self.st.mail.screen) {
+            if let Some(pw) = smooth_core::mail::extract_app_password(t) {
+                let email = email.clone();
+                self.st.mail.app_pw_chars = 16;
+                self.mail_connect_with(email, pw);
+                return;
+            }
+        }
         // A code that was just offered is already there.
         if let (StashKind::Text(t), Some(code)) = (&c.kind, &self.st.code) {
             if *t == code.digits {

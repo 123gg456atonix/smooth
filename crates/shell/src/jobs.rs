@@ -72,6 +72,11 @@ pub enum Msg {
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
     MemoryCleaned(os::stats::CleanedMemory),
     PeripheralBatteries(Vec<smooth_core::battery::Peripheral>),
+    MailInbox(String, Result<Vec<smooth_core::mail::MailItem>, String>),
+    MailConnected(smooth_core::mail::Account, Result<Vec<smooth_core::mail::MailItem>, String>),
+    MailBody(String, Result<smooth_core::mail::MailDetail, String>),
+    MailOpDone(String, Result<(), String>),
+    MailSent(Option<String>, Result<(), String>),
     /// Follows active Steam, Chromium-based, and Firefox-based downloads without opening History.
     Downloads(os::download_track::Report),
     Copied(Copied),
@@ -1415,6 +1420,84 @@ pub fn load_settings(link: &Link) {
         if let Some(p) = crate::pick::settings(false) {
             link.send(Msg::Loaded(std::fs::read_to_string(p).ok().and_then(|t| Config::given(&t)).map(Box::new)));
         }
+    });
+}
+
+pub fn mail_connect(link: &Link, acct: smooth_core::mail::Account, password: String) {
+    let link = link.clone();
+    thread("mail-connect", move || {
+        let res = (|| {
+            os::mail::test_login(&acct, &password)?;
+            os::mail::vault_save(&acct.id, &acct.email, &password)?;
+            os::mail::fetch_inbox(&acct, &password, 40)
+        })();
+        link.send(Msg::MailConnected(acct, res));
+    });
+}
+
+pub fn mail_sync(link: &Link, accounts: Vec<smooth_core::mail::Account>) {
+    for acct in accounts {
+        let link = link.clone();
+        thread("mail-sync", move || {
+            let Some(pw) = os::mail::vault_load(&acct.id) else {
+                link.send(Msg::MailInbox(acct.id, Err("Password missing from Windows vault. Reconnect this account.".into())));
+                return;
+            };
+            let res = os::mail::fetch_inbox(&acct, &pw, 40);
+            link.send(Msg::MailInbox(acct.id, res));
+        });
+    }
+}
+
+pub fn mail_body(link: &Link, acct: smooth_core::mail::Account, msg_id: String, uid: u32) {
+    let link = link.clone();
+    thread("mail-body", move || {
+        let res = match os::mail::vault_load(&acct.id) {
+            Some(pw) => os::mail::fetch_body(&acct, &pw, uid),
+            None => Err("Password missing from Windows vault.".into()),
+        };
+        link.send(Msg::MailBody(msg_id, res));
+    });
+}
+
+pub fn mail_set_seen(link: &Link, acct: smooth_core::mail::Account, msg_id: String, uid: u32, seen: bool) {
+    let link = link.clone();
+    thread("mail-seen", move || {
+        let res = match os::mail::vault_load(&acct.id) {
+            Some(pw) => os::mail::set_seen(&acct, &pw, uid, seen),
+            None => Err("Password missing from Windows vault.".into()),
+        };
+        link.send(Msg::MailOpDone(msg_id, res));
+    });
+}
+
+pub fn mail_delete(link: &Link, acct: smooth_core::mail::Account, msg_id: String, uid: u32) {
+    let link = link.clone();
+    thread("mail-del", move || {
+        let res = match os::mail::vault_load(&acct.id) {
+            Some(pw) => os::mail::delete_message(&acct, &pw, uid),
+            None => Err("Password missing from Windows vault.".into()),
+        };
+        link.send(Msg::MailOpDone(msg_id, res));
+    });
+}
+
+pub fn mail_send(
+    link: &Link,
+    acct: smooth_core::mail::Account,
+    draft_id: Option<String>,
+    to: String,
+    subject: String,
+    body: String,
+    in_reply_to: String,
+) {
+    let link = link.clone();
+    thread("mail-send", move || {
+        let res = match os::mail::vault_load(&acct.id) {
+            Some(pw) => os::mail::send_mail(&acct, &pw, &to, &subject, &body, &in_reply_to),
+            None => Err("Password missing from Windows vault. Reconnect this account.".into()),
+        };
+        link.send(Msg::MailSent(draft_id, res));
     });
 }
 
