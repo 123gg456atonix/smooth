@@ -18,6 +18,7 @@ use smooth_core::start::{Folder, StartPins, Tile};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::{Aside, Task};
+use smooth_core::touch_kb::{KeyAction, KeyLayer, KeyMap, ShiftState};
 use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -26,6 +27,30 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TouchKbDock {
+    #[default]
+    Full,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TouchKbState {
+    pub map: Option<KeyMap>,
+    pub layer: KeyLayer,
+    pub shift: ShiftState,
+    pub ctrl: bool,
+    pub floating: bool,
+    pub dock: TouchKbDock,
+    pub pos: Option<(f32, f32)>,
+    pub dragging: bool,
+    pub trackpad: bool,
+    pub accents: Option<&'static [char]>,
+    pub show_clips: bool,
+    pub flash: Option<(KeyAction, Instant)>,
+}
 
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +68,8 @@ pub enum What {
     Clips,
     /// The screenshot that was just taken.
     Shot,
+    /// Built-in focus-free touch keyboard.
+    TouchKeyboard,
     /// A new version, and what is new in it.
     Update,
     Switcher,
@@ -91,6 +118,8 @@ pub enum Menu {
     Island(Island),
     /// The tools of Windows, as under Win+X.
     System,
+    /// Taskbar system utilities submenu (clean temp, memory, GPU reset, IP, icon cache, DNS).
+    SystemUtilities,
     Power,
     /// The languages to choose from.
     Language,
@@ -132,6 +161,100 @@ pub enum Menu {
     End(os::stats::Process),
     /// Warns about GPU and RAM usage before switching to Liquid Glass.
     GlassWarning,
+    /// Right-click menu on the Hyper-V bar island.
+    HyperV,
+    /// Overflow actions (`⋯`) menu for a Hyper-V virtual machine.
+    HyperVActions(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HyperVCmd {
+    Start,
+    Shutdown,
+    TurnOff,
+    Restart,
+    Pause,
+    Resume,
+    Save,
+    Checkpoint,
+}
+
+#[derive(Clone, Debug)]
+pub struct HyperVState {
+    pub installed: bool,
+    pub status: os::hyperv::HyperVStatus,
+    pub loaded: bool,
+    pub selected: Option<String>,
+    pub order: Vec<String>,
+    pub snaps_open: bool,
+    pub perf_open: bool,
+    pub history: HashMap<String, VecDeque<(f32, f32)>>,
+    pub creating: bool,
+    pub deleting: Option<String>,
+    pub create_opts: os::hyperv::CreateOptions,
+    pub disks: Option<(String, Result<Vec<os::hyperv::VmDisk>, String>)>,
+    pub busy: Option<String>,
+}
+
+impl Default for HyperVState {
+    fn default() -> Self {
+        Self {
+            installed: os::hyperv::is_installed(),
+            status: Default::default(),
+            loaded: false,
+            selected: None,
+            order: vec![],
+            snaps_open: false,
+            perf_open: false,
+            history: Default::default(),
+            creating: false,
+            deleting: None,
+            create_opts: Default::default(),
+            disks: None,
+            busy: None,
+        }
+    }
+}
+
+impl HyperVState {
+    /// Returns VMs in manual order, with any newly created VMs appended at the back.
+    pub fn ordered_vms(&self) -> Vec<&os::hyperv::Vm> {
+        let mut out = Vec::with_capacity(self.status.vms.len());
+        for name in &self.order {
+            if let Some(vm) = self.status.vms.iter().find(|v| v.name == *name) {
+                out.push(vm);
+            }
+        }
+        for vm in &self.status.vms {
+            if !out.iter().any(|existing| existing.name == vm.name) {
+                out.push(vm);
+            }
+        }
+        out
+    }
+    pub fn current(&self) -> Option<&os::hyperv::Vm> {
+        if let Some(sel) = &self.selected {
+            if let Some(vm) = self.status.vms.iter().find(|v| v.name == *sel) {
+                return Some(vm);
+            }
+        }
+        let ordered = self.ordered_vms();
+        ordered
+            .iter()
+            .copied()
+            .find(|v| v.state.is_running())
+            .or_else(|| ordered.iter().copied().find(|v| v.state.is_active()))
+            .or_else(|| ordered.first().copied())
+    }
+    pub fn bar_vm(&self) -> Option<&os::hyperv::Vm> {
+        use os::hyperv::VmState as S;
+        self.status
+            .vms
+            .iter()
+            .find(|v| matches!(v.state, S::Running | S::Starting))
+            .or_else(|| self.status.vms.iter().find(|v| matches!(v.state, S::Error)))
+            .or_else(|| self.status.vms.iter().find(|v| matches!(v.state, S::Paused | S::Saved | S::Stopping)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +339,10 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    /// Name input for Hyper-V quick create VM.
+    HyperVName,
+    /// Type-to-confirm VM name input before deletion.
+    HyperVDeleteName,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -426,6 +553,13 @@ pub enum Act {
     Quiet(bool),
     /// Type with this layout.
     Keyboard(isize),
+    ToggleTouchKeyboard,
+    KeyTap(KeyAction),
+    KeyAccent(char),
+    KeyDrag,
+    KeyDismissAccents,
+    KeyClips,
+    KeyPaste(String),
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -470,6 +604,35 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    CleanTemp,
+    RestartGraphics,
+    GetIpAddress,
+    RebuildIconCache,
+    FlushDns,
+    HyperVSelect(String),
+    HyperVConnect(String),
+    HyperVManager,
+    HyperVAction(HyperVCmd, String),
+    HyperVCreateToggle,
+    HyperVCreateSubmit,
+    HyperVCreateGen(u32),
+    HyperVCreateCpu(i32),
+    HyperVCreateRam(i32),
+    HyperVCreateDisk(i32),
+    HyperVCreateDyn,
+    HyperVCreateSwitch,
+    HyperVCreateIsoPick,
+    HyperVCreateIsoClear,
+    HyperVDelete(String),
+    HyperVDeleteAsk(String),
+    HyperVDeleteCancel,
+    HyperVToggleSnaps,
+    HyperVTogglePerf,
+    HyperVMove(String, i32),
+    HyperVInspect(String),
+    HyperVCloseInspect,
+    HyperVRestore(String, String),
+    HyperVRefresh,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -758,6 +921,7 @@ pub struct State {
     /// What the keyboard types; without any layouts while nobody wants to know.
     pub keyboard: os::keyboard::Now,
     pub keyboard_until: Option<Instant>,
+    pub touch_kb: TouchKbState,
 
     pub stats: os::stats::Stats,
     pub cpu: VecDeque<f32>,
@@ -771,6 +935,7 @@ pub struct State {
     /// True while a background RAM + standby cleanup pass is running.
     pub cleaning_memory: bool,
     pub peripheral_batteries: Option<Vec<smooth_core::battery::Peripheral>>,
+    pub hyperv: HyperVState,
     pub low_battery_warned: std::collections::BTreeSet<String>,
     pub downloads: Vec<os::download_track::Download>,
     /// Tracks which download source/name the chart history belongs to.
@@ -998,6 +1163,7 @@ impl State {
             in_use: Default::default(),
             keyboard: Default::default(),
             keyboard_until: None,
+            touch_kb: TouchKbState::default(),
             stats: Default::default(),
             cpu: Default::default(),
             gpu: Default::default(),
@@ -1007,6 +1173,7 @@ impl State {
             net_apps: vec![],
             cleaning_memory: false,
             peripheral_batteries: None,
+            hyperv: HyperVState::default(),
             low_battery_warned: std::collections::BTreeSet::new(),
             downloads: vec![],
             download_chart_key: None,
@@ -1765,7 +1932,7 @@ pub mod tests {
     }
     #[test]
     fn screens_are_told_apart() {
-        let m = |id, n: u8, x| os::util::Monitor { id, name: format!(r"\\.\DISPLAY{n}"), x, y: 0, w: 1920, h: 1080, scale: 1.0, primary: id == 1 };
+        let m = |id, n: u8, x| os::util::Monitor { id, name: format!(r"\\.\DISPLAY{n}"), x, y: 0, w: 1920, h: 1080, scale: 1.0, hz: 60, primary: id == 1 };
         let all = [m(1, 1, 0), m(2, 2, -1920), m(3, 3, 1920), m(4, 4, 3840), m(5, 5, 5760)];
         let name = |n: u8, path: &str, label: &str| (format!(r"\\.\DISPLAY{n}"), os::util::MonitorName { path: path.into(), label: label.into() });
         let names = HashMap::from([name(1, "p1", "Desk"), name(2, "p2", "Desk"), name(3, "p3", ""), name(4, "twin", "Glasses"), name(5, "twin", "Remote")]);

@@ -72,7 +72,12 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>, Option<Vec<os::stats::NetApp>>),
     MemoryCleaned(os::stats::CleanedMemory),
+    SysUtil(SysUtilResult),
     PeripheralBatteries(Vec<smooth_core::battery::Peripheral>),
+    HyperV(os::hyperv::HyperVStatus),
+    HyperVDisks(String, Result<Vec<os::hyperv::VmDisk>, String>),
+    HyperVDone(Result<String, String>),
+    HyperVIso(String),
     /// Follows active Steam, Chromium-based, and Firefox-based downloads without opening History.
     Downloads(os::download_track::Report),
     Copied(Copied),
@@ -341,6 +346,57 @@ pub fn clean_memory(link: &Link) {
     });
 }
 
+/// Outcome of one of the taskbar System Utilities actions.
+pub enum SysUtilResult {
+    Temp(os::sys_utils::TempCleaned),
+    Graphics(bool),
+    Ip(os::sys_utils::IpInfo),
+    IconCache(os::sys_utils::IconCacheCleaned),
+    Dns(Result<(), String>),
+}
+
+pub fn clean_temp(link: &Link) {
+    let link = link.clone();
+    thread("clean-temp", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Temp(os::sys_utils::clean_temp())));
+    });
+}
+
+pub fn restart_graphics(link: &Link) {
+    let link = link.clone();
+    thread("gpu-reset", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Graphics(os::sys_utils::restart_graphics_driver())));
+    });
+}
+
+pub fn get_ip_address(link: &Link) {
+    let link = link.clone();
+    thread("get-ip", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Ip(os::sys_utils::local_ip_addresses())));
+    });
+}
+
+static REBUILDING_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn rebuild_icon_cache(link: &Link) {
+    if REBUILDING_CACHE.swap(true, SeqCst) {
+        return;
+    }
+    let link = link.clone();
+    thread("icon-cache", move || {
+        let res = os::sys_utils::rebuild_icon_cache();
+        REBUILDING_CACHE.store(false, SeqCst);
+        link.send(Msg::SysUtil(SysUtilResult::IconCache(res)));
+    });
+}
+
+pub fn flush_dns(link: &Link) {
+    let link = link.clone();
+    thread("flush-dns", move || {
+        link.send(Msg::SysUtil(SysUtilResult::Dns(os::sys_utils::flush_dns())));
+    });
+}
+
 /// Measures the computer when asked. `None`: nobody looks any more.
 pub fn stats(link: &Link) -> Sender<Option<os::stats::Ask>> {
     let (tx, rx) = channel::<Option<os::stats::Ask>>();
@@ -541,9 +597,17 @@ pub fn weather(link: &Link, t: &Town, air: bool) {
         link.send(Msg::Weather(turn, w))
     });
 }
-pub fn songs(link: &Link, key: String, url: String) {
+/// The words of what plays, from where every word is timed if they are there.
+pub fn songs(link: &Link, key: String, (title, artist, duration): (String, String, f64), url: String) {
     let link = link.clone();
     thread("lyrics", move || {
+        let by_word = || {
+            let hits = os::web::get(&lyrics::word_address(&title, &artist, duration)?).ok()?;
+            lyrics::word_song(&os::web::get(&lyrics::word_match(&hits, &title, &artist, duration)?).ok()?)
+        };
+        if let Some(song) = by_word() {
+            return link.send(Msg::Songs(key, Some(vec![song])));
+        }
         let found = match os::web::get(&url) {
             Ok(j) => Some(lyrics::songs(&j)),
             Err(e) if os::web::missing(&e) => Some(vec![]),
@@ -1453,6 +1517,85 @@ pub fn load_settings(link: &Link) {
         if let Some(p) = crate::pick::settings(false) {
             link.send(Msg::Loaded(std::fs::read_to_string(p).ok().and_then(|t| Config::given(&t)).map(Box::new)));
         }
+    });
+}
+
+pub fn hyperv_list(link: &Link) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, SeqCst) {
+        return;
+    }
+    let link = link.clone();
+    thread("hyperv-list", move || {
+        let status = os::hyperv::list();
+        BUSY.store(false, SeqCst);
+        link.send(Msg::HyperV(status));
+    });
+}
+
+pub fn hyperv_action(link: &Link, cmd: crate::state::HyperVCmd, name: String) {
+    use crate::state::HyperVCmd as C;
+    let link = link.clone();
+    thread("hyperv-act", move || {
+        let res = match cmd {
+            C::Start => os::hyperv::start(&name),
+            C::Shutdown => os::hyperv::shutdown(&name),
+            C::TurnOff => os::hyperv::turn_off(&name),
+            C::Restart => os::hyperv::restart(&name),
+            C::Pause => os::hyperv::pause(&name),
+            C::Resume => os::hyperv::resume(&name),
+            C::Save => os::hyperv::save(&name),
+            C::Checkpoint => {
+                let stamp = os::util::local_now();
+                let d = date::Date::of(stamp);
+                let h = stamp.rem_euclid(86_400) / 3600;
+                let m = (stamp.rem_euclid(3600)) / 60;
+                let snap = format!("Smooth {:04}-{:02}-{:02} {:02}-{:02}", d.y, d.m, d.d, h, m);
+                os::hyperv::create_checkpoint(&name, &snap)
+            }
+        };
+        link.send(Msg::HyperVDone(res));
+    });
+}
+
+pub fn hyperv_inspect(link: &Link, name: String) {
+    let link = link.clone();
+    thread("hyperv-disks", move || {
+        let res = os::hyperv::inspect_disks(&name);
+        link.send(Msg::HyperVDisks(name, res));
+    });
+}
+
+pub fn hyperv_create(link: &Link, opts: os::hyperv::CreateOptions) {
+    let link = link.clone();
+    thread("hyperv-create", move || {
+        let res = os::hyperv::quick_create(&opts);
+        link.send(Msg::HyperVDone(res));
+    });
+}
+
+pub fn hyperv_pick_iso(link: &Link) {
+    let link = link.clone();
+    thread("hyperv-iso", move || {
+        if let Some(p) = crate::pick::iso() {
+            link.send(Msg::HyperVIso(p));
+        }
+    });
+}
+
+pub fn hyperv_delete(link: &Link, name: String) {
+    let link = link.clone();
+    thread("hyperv-delete", move || {
+        let res = os::hyperv::delete_vm(&name);
+        link.send(Msg::HyperVDone(res));
+    });
+}
+
+pub fn hyperv_restore(link: &Link, vm: String, snap: String) {
+    let link = link.clone();
+    thread("hyperv-restore", move || {
+        let res = os::hyperv::restore_checkpoint(&vm, &snap);
+        link.send(Msg::HyperVDone(res));
     });
 }
 

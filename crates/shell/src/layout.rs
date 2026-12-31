@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 /// How far panels stay from the edges of the screen at least.
-const MARGIN: f32 = 8.0;
+pub const MARGIN: f32 = 8.0;
 /// How deep the strip is that is kept free for the bar.
 pub fn strip(st: &State) -> f32 {
     st.cfg.bar.distance + bar::bar_pill_h(st) + 4.0
@@ -227,6 +227,29 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     }
     within(ctx, rect(if st.rtl { x - s.0 } else { x }, if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y }, s.0, s.1))
 }
+/// Places a cascading submenu beside its parent menu row, flipping horizontally if needed and
+/// staying clear of the bar strip so it does not overlap the bar and lose Liquid Glass.
+pub fn beside(st: &State, ctx: Ctx, row: Rect, s: (f32, f32)) -> Rect {
+    const GAP: f32 = 6.0;
+    let bar = strip(st) + 4.0;
+    let (min_x, max_x, min_y, max_y) = match st.cfg.bar.edge {
+        Edge::Left => (bar, ctx.w - MARGIN, MARGIN, ctx.h - MARGIN),
+        Edge::Right => (MARGIN, ctx.w - bar, MARGIN, ctx.h - MARGIN),
+        Edge::Top => (MARGIN, ctx.w - MARGIN, bar, ctx.h - MARGIN),
+        Edge::Bottom => (MARGIN, ctx.w - MARGIN, MARGIN, ctx.h - bar),
+    };
+    let right = row.right() + GAP;
+    let left = row.x - s.0 - GAP;
+    let x = if st.rtl {
+        if left >= min_x { left } else { right }
+    } else if right + s.0 <= max_x {
+        right
+    } else {
+        left
+    };
+    let clamp = |at: f32, lo: f32, hi: f32| at.clamp(lo, hi.max(lo));
+    rect(clamp(x, min_x, max_x - s.0), clamp(row.y - 7.0, min_y, max_y - s.1), s.0, s.1)
+}
 /// The same place on an island that slides back because the panel next to it closes.
 pub fn follow_island(edge: Edge, at: (f32, f32), was: Rect, is: Rect) -> (f32, f32) {
     let ((x, y), (was, is), (len, _)) = (edge.turn(at), (edge.turn((was.x, was.y)).0, edge.turn((is.x, is.y)).0), edge.turn((is.w, is.h)));
@@ -337,6 +360,26 @@ mod tests {
         // A menu opens to the left of the pointer, and still fits.
         assert_eq!(super::at(&st, ctx, 900.0, 400.0, (200.0, 300.0)), rect(700.0, 400.0, 200.0, 300.0));
         assert!(on_screen(ctx, super::at(&st, ctx, 60.0, 400.0, (200.0, 300.0))));
+    }
+    #[test]
+    fn submenu_sits_beside_parent_and_clears_the_bar() {
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        // Normal case: opens to the right of the parent menu with a 6px gap.
+        let r = beside(&st, ctx, rect(400.0, 500.0, 220.0, 34.0), (260.0, 250.0));
+        assert_eq!(r, rect(626.0, 493.0, 260.0, 250.0));
+        // Near the right edge: flips to the left.
+        let flipped = beside(&st, ctx, rect(1700.0, 500.0, 200.0, 34.0), (260.0, 250.0));
+        assert_eq!(flipped.right() + 6.0, 1700.0);
+        // Near the bottom bar: clamped strictly above strip(st) + 4.0 so it never overlaps the bar.
+        let low = beside(&st, ctx, rect(400.0, 960.0, 220.0, 34.0), (260.0, 252.0));
+        assert!(low.bottom() <= ctx.h - strip(&st) - 4.0, "submenu bottom {} must clear bar {}", low.bottom(), ctx.h - strip(&st) - 4.0);
+        // Also holds for top, left, and right bar edges.
+        for edge in Edge::ALL.iter().copied() {
+            st.cfg.bar.edge = edge;
+            let row = rect(400.0, 960.0, 220.0, 34.0);
+            let placed = beside(&st, ctx, row, (260.0, 252.0));
+            assert!(on_screen(ctx, placed) && edge.seat((ctx.w, ctx.h), placed).off >= strip(&st) + 4.0, "{edge:?} {placed:?}");
+        }
     }
     #[test]
     fn a_card_in_a_corner_is_clear_of_the_bar() {

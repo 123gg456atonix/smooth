@@ -2,6 +2,8 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_compose::parts::Sung;
+use smooth_compose::reading::reads_rtl;
 use smooth_compose::Align;
 use smooth_core::agents::{Maker, Phase};
 use smooth_core::bluetooth::{rings, DeviceKind};
@@ -170,7 +172,10 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
         let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-        s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(Act::Open(What::Menu(Menu::Island(i))));
+        s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(match i {
+            Island::HyperV => Act::Open(What::Menu(Menu::HyperV)),
+            _ => Act::Open(What::Menu(Menu::Island(i))),
+        });
         s.detail = detail(st, i, ctx.monitor);
         s.take = match st.pill(ctx.monitor) {
             Pill::Shot if i == Island::Pill => st.shot.map(|s| s.id),
@@ -181,6 +186,13 @@ pub fn draw(ui: &mut Ui, i: Island) {
             // A number alone says neither which limit it is nor whether that much is used or left.
             Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             Island::ShowDesktop => Some(s.label.clone()),
+            Island::HyperV => Some(if let Some(err) = &st.hyperv.status.error {
+                format!("Hyper-V · {err}")
+            } else if let Some(vm) = st.hyperv.bar_vm() {
+                format!("Hyper-V · {} ({})", vm.name, vm.state.label())
+            } else {
+                format!("Hyper-V · {}", tr("No active VMs"))
+            }),
             // What was left out, and which number it is.
             i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
             Island::ScreenTime | Island::Github if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
@@ -276,6 +288,18 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             })
             .collect::<Vec<_>>()
             .join(comma()),
+        Island::HyperV => {
+            if let Some(vm) = st.hyperv.bar_vm() {
+                let run = st.hyperv.status.vms.iter().filter(|v| v.state.is_running()).count();
+                if run > 1 {
+                    tr("{} running").replace("{}", &run.to_string())
+                } else {
+                    format!("{} · {}", vm.name, vm.state.label())
+                }
+            } else {
+                tr("No active VMs").into()
+            }
+        }
         Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
             Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
             _ => resting(st),
@@ -316,6 +340,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::Batteries => w("Device batteries"),
+        Island::HyperV => w("Hyper-V"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
     }
@@ -804,6 +829,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
                 f.reading("clock", &time, &like, 13.5, 600, c.text);
             });
+            if st.cfg.status.touch_keyboard && st.cfg.status.shows(Symbol::Clock) {
+                chunk(f, tr("Touch keyboard"), String::new(), Some(tr("Touch keyboard").into()), Act::ToggleTouchKeyboard, &mut |f| {
+                    f.icon(g::KEYBOARD, 15.0, c.dim);
+                });
+            }
             f.gap(6.0);
             return;
         }
@@ -1050,6 +1080,32 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             }
             f.gap(PAD);
+            return;
+        }
+        Island::HyperV => {
+            use smooth_platform::hyperv::VmState as S;
+            f.x = 0.0;
+            let active = st.hyperv.bar_vm();
+            let running = st.hyperv.status.vms.iter().filter(|v| v.state.is_running()).count();
+            let col = match active.map(|v| &v.state) {
+                Some(S::Running | S::Starting) => c.good,
+                Some(S::Paused | S::Saved | S::Stopping) => c.warn,
+                Some(S::Error) => c.bad,
+                _ => c.dim,
+            };
+            // Minimalist VM Layers icon (Segoe Fluent Icons E81E), no status dot
+            const VM_LAYERS: char = '\u{E81E}';
+            if running == 0 || f.down {
+                f.add(H, |ui, r| ui.p.icon(VM_LAYERS, r, 16.5, col));
+                return;
+            }
+            let count = running.to_string();
+            let w = f.sh.measure(&count, 13.0, 600, None).0.ceil();
+            f.gap(12.0);
+            f.add(17.0, |ui, r| ui.p.icon(VM_LAYERS, r, 16.0, col));
+            f.gap(6.0);
+            f.add(w, |ui, r| ui.center(&count, r, 13.0, 600, col));
+            f.gap(12.0);
             return;
         }
         _ => {}
@@ -1364,21 +1420,45 @@ fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
 }
 
 /// How wide the words of a song may be. One width for all of them, or the neighbours would move with every line.
-const LYRIC: f32 = 300.0;
+const LYRIC: f32 = 440.0;
 /// Whether the pill shows the words of the song.
 pub fn singing(st: &State) -> bool {
     st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
 }
+/// The words of the line that are still to come.
+pub fn unsung(text: Color) -> Color {
+    text.alpha(text.a * 0.45)
+}
+/// How the words of a line light up that begins `left` from the left and has `room` in all. `None` if it lights up as a whole.
+pub fn by_word(ui: &Ui, t: &smooth_platform::media::Track, l: &smooth_core::lyrics::Line, size: f32, left: f32, room: f32) -> Option<Sung> {
+    if l.words.is_empty() || !ui.st.moves() || ui.st.saving() || reads_rtl(&l.text) {
+        return None;
+    }
+    let (mut steps, mut x) = (vec![], left);
+    for w in &l.words {
+        steps.push((w.from, x));
+        x = (left + ui.p.measure(&l.text[..w.end], size, 600)).min(room);
+        steps.push((w.to, x));
+    }
+    let mut sung = Sung { steps, lit: ui.c.text, at: t.at, position: t.position };
+    if !t.playing {
+        // It stays as far as it was sung.
+        let far = sung.reached(t.at).max(left);
+        sung.steps = vec![(0.0, left), (0.0, far)];
+    }
+    Some(sung)
+}
 fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let k = pill_scale(st);
-    let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
+    let sings = st.line().and_then(|i| st.lyrics.as_ref()?.get(i)).filter(|l| !l.text.is_empty());
+    let line = sings.map(|l| l.text.as_str());
     let song = [t.title.as_str(), t.artist.as_str()];
     let (line, below) = match line {
         Some(l) => (l, song.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ")),
         None => (song[0], song[1].to_string()),
     };
     // A long line is written smaller before it is cut short.
-    let size = [13.5, 12.5, 11.5].into_iter().map(|s| (s * k).clamp(10.0, 16.0)).find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or((11.5 * k).clamp(10.0, 14.0));
+    let size = [14.5, 13.5, 12.5, 11.5].into_iter().map(|s| (s * k).clamp(10.0, 16.5)).find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or((11.5 * k).clamp(10.0, 14.0));
     let sub_sz = (11.0 * k).clamp(9.0, 13.5);
     let (high, low) = if below.is_empty() {
         (r.center(r.w, (22.0 * k).round()), None)
@@ -1386,7 +1466,11 @@ fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
         let (a, b) = two_lines(r, (18.0 * k).round(), (14.0 * k).round(), (0.5 * k).round());
         (a, Some(b))
     };
-    ui.out.verse = Some((high, line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
+    // Word by word, as far as they are timed. What is read from right to left lights up as a whole.
+    let left = ((high.w - ui.p.measure(line, size, 600)) / 2.0).max(0.0);
+    ui.out.sung = sings.and_then(|l| by_word(ui, t, l, size, left, high.w));
+    let color = if ui.out.sung.is_none() { ui.c.text } else { unsung(ui.c.text) };
+    ui.out.verse = Some((high, line.into(), Ui::style(size, 600, color, Align::Center)));
     if let Some(low) = low {
         ui.center(&below, low, sub_sz, 400, ui.c.dim);
     }
@@ -1577,7 +1661,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let shown = w.clamp(60.0, 210.0);
             let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
                 if singing(st) {
-                    f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
+                    f.add(LYRIC.min(ctx.w * 0.23), |ui, r| sung(ui, st, t, r));
                 } else {
                     f.add(shown, |ui, r| song(ui, st, t, r));
                 }

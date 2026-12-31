@@ -20,6 +20,8 @@ struct Item {
     bad: bool,
     /// The letter that chooses it at once.
     key: Option<char>,
+    /// Draws a trailing chevron to indicate a submenu.
+    arrow: bool,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -52,12 +54,20 @@ pub fn program(p: &Process) -> Option<Act> {
 pub fn chosen(st: &State, ctx: Ctx, m: &Menu, key: u16) -> Option<Act> {
     items(st, ctx, m).into_iter().flatten().find(|i| i.key.is_some_and(|l| l as u16 == key)).map(|i| i.act)
 }
+/// Returns the cascading submenu opened by a menu entry, if any.
+pub fn submenu_of(a: &Act) -> Option<Menu> {
+    match a {
+        Act::Open(What::Menu(m @ Menu::SystemUtilities)) => Some(m.clone()),
+        _ => None,
+    }
+}
 fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: None });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, key: None });
-    let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false, key: None });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: None, arrow: false });
+    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: None, arrow: true });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, key: None, arrow: false });
+    let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false, key: None, arrow: false });
     // The letters are those of an English Windows 11, in every language.
-    let k = |key, glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: Some(key) });
+    let k = |key, glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, key: Some(key), arrow: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -150,7 +160,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, key: None };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, key: None, arrow: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::Program(p) => {
@@ -172,6 +182,84 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             i(g::SETTINGS, tr("Enable Liquid Glass"), Act::EnableLiquidGlass),
             i(g::CLOSE, tr("Cancel"), Act::None),
         ],
+        Menu::HyperV => {
+            use smooth_platform::hyperv::VmState as S;
+            let mut v = vec![];
+            if let Some(cur) = st.hyperv.current() {
+                v.push(says(QUESTION, format!("{} · {}", cur.name, cur.state.label())));
+                v.push(i(g::WINDOW, tr("Connect console"), Act::HyperVConnect(cur.name.clone())));
+                match cur.state {
+                    S::Running => v.push(i(g::POWER, tr("Shut down"), Act::HyperVAction(HyperVCmd::Shutdown, cur.name.clone()))),
+                    S::Paused => v.push(i(g::PLAY, tr("Resume"), Act::HyperVAction(HyperVCmd::Resume, cur.name.clone()))),
+                    _ => v.push(i(g::PLAY, tr("Start"), Act::HyperVAction(HyperVCmd::Start, cur.name.clone()))),
+                }
+                v.push(None);
+                for vm in st.hyperv.ordered_vms() {
+                    let chosen = vm.name == cur.name;
+                    v.push(i(
+                        if chosen { g::CHECK } else { NONE },
+                        &format!("{} ({})", vm.name, vm.state.label()),
+                        Act::HyperVSelect(vm.name.clone()),
+                    ));
+                }
+                v.push(None);
+            }
+            v.push(i(g::ADD, tr("Quick create VM"), Act::HyperVCreateToggle));
+            v.push(i(g::SETTINGS, tr("Open Hyper-V Manager"), Act::HyperVManager));
+            v
+        }
+        Menu::HyperVActions(name) => {
+            use smooth_platform::hyperv::VmState as S;
+            let state = st.hyperv.status.vms.iter().find(|v| v.name == *name).map(|v| &v.state);
+            let mut v = vec![
+                i(g::WINDOW, tr("Connect console"), Act::HyperVConnect(name.clone())),
+                i(g::DISK, tr("Inspect disk"), Act::HyperVInspect(name.clone())),
+                None,
+            ];
+            match state {
+                Some(S::Running) => {
+                    v.push(i(g::RESTART, tr("Restart"), Act::HyperVAction(HyperVCmd::Restart, name.clone())));
+                    v.push(i(g::PAUSE, tr("Pause"), Act::HyperVAction(HyperVCmd::Pause, name.clone())));
+                    v.push(i(g::DOWNLOAD, tr("Save state"), Act::HyperVAction(HyperVCmd::Save, name.clone())));
+                    v.push(bad(g::STOP, tr("Force turn off"), Act::HyperVAction(HyperVCmd::TurnOff, name.clone())));
+                }
+                Some(S::Paused) => {
+                    v.push(i(g::PLAY, tr("Resume"), Act::HyperVAction(HyperVCmd::Resume, name.clone())));
+                    v.push(i(g::DOWNLOAD, tr("Save state"), Act::HyperVAction(HyperVCmd::Save, name.clone())));
+                    v.push(bad(g::STOP, tr("Force turn off"), Act::HyperVAction(HyperVCmd::TurnOff, name.clone())));
+                }
+                Some(S::Saved) => {
+                    v.push(i(g::PLAY, tr("Start"), Act::HyperVAction(HyperVCmd::Start, name.clone())));
+                    v.push(bad(g::STOP, tr("Force turn off"), Act::HyperVAction(HyperVCmd::TurnOff, name.clone())));
+                }
+                _ => {
+                    v.push(i(g::PLAY, tr("Start"), Act::HyperVAction(HyperVCmd::Start, name.clone())));
+                }
+            }
+            v.extend([
+                None,
+                i(g::SPEED, if st.hyperv.perf_open { tr("Hide performance graph") } else { tr("Performance graph") }, Act::HyperVTogglePerf),
+                i(g::CLOCK, tr("New checkpoint"), Act::HyperVAction(HyperVCmd::Checkpoint, name.clone())),
+            ]);
+            let ordered = st.hyperv.ordered_vms();
+            if ordered.len() > 1 {
+                if let Some(pos) = ordered.iter().position(|vm| vm.name == *name) {
+                    if pos > 0 {
+                        v.push(i(g::LEFT, tr("Move left in list"), Act::HyperVMove(name.clone(), -1)));
+                    }
+                    if pos + 1 < ordered.len() {
+                        v.push(i(g::RIGHT, tr("Move right in list"), Act::HyperVMove(name.clone(), 1)));
+                    }
+                }
+            }
+            v.extend([
+                i(g::ADD, tr("Quick create VM"), Act::HyperVCreateToggle),
+                i(g::SETTINGS, tr("Open Hyper-V Manager"), Act::HyperVManager),
+                None,
+                bad(g::DELETE, tr("Delete VM…"), Act::HyperVDeleteAsk(name.clone())),
+            ]);
+            v
+        }
         Menu::End(p) => {
             let lost = says(NOTE, tr("What is not saved in it is lost").into());
             vec![says(QUESTION, ending(st, p)), lost, None, bad(g::STOP, tr("End task"), Act::EndProgram(p.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
@@ -184,8 +272,21 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::Bar => bar_menu_items(st, None, &i),
-        Menu::Island(isl) => bar_menu_items(st, Some(*isl), &i),
+        Menu::Bar => bar_menu_items(st, None, &i, &sub),
+        Menu::Island(isl) => bar_menu_items(st, Some(*isl), &i, &sub),
+        Menu::SystemUtilities => {
+            let mem_label = if st.cleaning_memory { tr("Cleaning…") } else { tr("Clean memory") };
+            let mem_act = if st.cleaning_memory { Act::None } else { Act::CleanMemory };
+            vec![
+                i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
+                i(g::DELETE, tr("Clean Temp"), Act::CleanTemp),
+                i(g::MEMORY, mem_label, mem_act),
+                i(g::SCREEN, tr("Restart Graphics Driver"), Act::RestartGraphics),
+                i(g::NETWORK, tr("Get IP Address"), Act::GetIpAddress),
+                i(g::PICTURE, tr("Rebuild Icon & Thumbnail Cache"), Act::RebuildIconCache),
+                i(g::GLOBE, tr("Clean DNS Cache"), Act::FlushDns),
+            ]
+        }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {
@@ -385,7 +486,12 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
     }
 }
 
-fn bar_menu_items(st: &State, island: Option<smooth_core::config::Island>, i: &dyn Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
+fn bar_menu_items(
+    st: &State,
+    island: Option<smooth_core::config::Island>,
+    i: &dyn Fn(char, &str, Act) -> Option<Item>,
+    sub: &dyn Fn(char, &str, Act) -> Option<Item>,
+) -> Vec<Option<Item>> {
     let mut v = vec![];
     if st.update.newer().is_some() {
         v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
@@ -402,8 +508,8 @@ fn bar_menu_items(st: &State, island: Option<smooth_core::config::Island>, i: &d
         v.push(i(g::MEMORY, label, if st.cleaning_memory { Act::None } else { Act::CleanMemory }));
     }
     v.extend([
+        sub(g::MORE, tr("System utilities"), Act::Open(What::Menu(Menu::SystemUtilities))),
         i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
-        i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
         None,
         i(g::CLOSE, tr("Quit"), Act::Quit),
     ]);
@@ -471,7 +577,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let w = w.fold(if cols > 1 { 0.0 } else { 120.0 }, f32::max).min(if matches!(m, Menu::App(_)) { 400.0 } else { 320.0 });
     let first = &v[..v.len().div_ceil(cols)];
     let h = if scrolls(m) { height(&v, ROW).min(SEEN) } else { height(first, row_height(ctx, first)) };
-    let key = if v.iter().flatten().any(|i| i.key.is_some()) { KEY } else { 0.0 };
+    let key = if v.iter().flatten().any(|i| i.key.is_some() || i.arrow) { KEY } else { 0.0 };
     ((w.ceil() + 54.0 + key) * cols as f32 + 14.0, h + 14.0)
 }
 
@@ -522,6 +628,8 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
         q.cut_left(12.0);
         if let Some(l) = i.key {
             ui.right(l.encode_utf8(&mut [0; 4]), q.cut_right(KEY), 12.0, 400, c.dim);
+        } else if i.arrow {
+            ui.p.icon(g::RIGHT, q.cut_right(16.0), 12.0, c.dim);
         }
         ui.text(&i.label, q, 13.0, 400, col);
     }
@@ -590,5 +698,22 @@ mod tests {
         assert!(ai_items.iter().flatten().any(|it| matches!(it.act, Act::Open(What::Settings(Page::Ai)))));
         let desk_items = items(&st, ctx, &Menu::Desktops);
         assert!(desk_items.iter().flatten().any(|it| matches!(it.act, Act::Open(What::Settings(Page::Keys)))));
+    }
+
+    #[test]
+    fn bar_menu_opens_system_utilities_with_all_actions() {
+        let st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let has_sub = items(&st, ctx, &Menu::Bar).iter().flatten().any(|it| it.arrow && matches!(it.act, Act::Open(What::Menu(Menu::SystemUtilities))));
+        assert!(has_sub, "Bar menu exposes System utilities submenu");
+        let utils: Vec<Act> = items(&st, ctx, &Menu::SystemUtilities).into_iter().flatten().map(|it| it.act).collect();
+        assert_eq!(utils.len(), 7);
+        assert!(matches!(utils[0], Act::RestartExplorer));
+        assert!(matches!(utils[1], Act::CleanTemp));
+        assert!(matches!(utils[2], Act::CleanMemory));
+        assert!(matches!(utils[3], Act::RestartGraphics));
+        assert!(matches!(utils[4], Act::GetIpAddress));
+        assert!(matches!(utils[5], Act::RebuildIconCache));
+        assert!(matches!(utils[6], Act::FlushDns));
     }
 }

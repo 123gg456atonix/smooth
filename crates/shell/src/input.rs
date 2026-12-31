@@ -71,6 +71,21 @@ pub enum Grab {
     Beside,
     /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
     Sheet((f32, f32), (f32, f32)),
+    /// Touch keyboard being dragged along the bottom edge or lifted to float freely.
+    TouchKeyboard {
+        gx: f32,
+        gy: f32,
+        sx: f32,
+        sy: f32,
+    },
+    /// Spacebar trackpad: tap inserts space, horizontal drag moves cursor.
+    SpaceTrackpad {
+        start_x: f32,
+        anchor_x: f32,
+        active: bool,
+        slot: Slot,
+        from: Rect,
+    },
 }
 
 /// Where something from another program can go when it rests on something of the bar.
@@ -307,6 +322,64 @@ impl App {
                 let by = (was.0 + x - from.0, was.1 + y - from.1);
                 self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, by);
             }
+            Grab::TouchKeyboard { gx, gy, sx, sy } => {
+                let (mut gx, gy, sx, sy) = (*gx, *gy, *sx, *sy);
+                let s = &self.screens[n];
+                let full_h = s.m.h as f32 / s.scale;
+                let full_ctx = crate::ui::Ctx { h: full_h, ..s.ctx };
+                let away = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { sy - y } else { y - sy };
+                if !self.st.touch_kb.floating {
+                    if away > 48.0 {
+                        let old_w = crate::views::touch_kb::size(&self.st, full_ctx).0.max(1.0);
+                        let ratio = (gx / old_w).clamp(0.15, 0.85);
+                        self.st.touch_kb.floating = true;
+                        let new_w = crate::views::touch_kb::size(&self.st, full_ctx).0;
+                        gx = new_w * ratio;
+                        self.grab = Grab::TouchKeyboard { gx, gy, sx, sy };
+                        self.st.touch_kb.dragging = true;
+                        self.st.touch_kb.pos = Some((x - gx, y - gy));
+                        self.dirty |= topic::KEYBOARD | topic::VIEW;
+                    } else if (x - sx).abs() > 40.0 {
+                        let next = if x < full_ctx.w * 0.36 {
+                            TouchKbDock::Left
+                        } else if x > full_ctx.w * 0.64 {
+                            TouchKbDock::Right
+                        } else {
+                            TouchKbDock::Full
+                        };
+                        if self.st.touch_kb.dock != next {
+                            self.st.touch_kb.dock = next;
+                            self.dirty |= topic::KEYBOARD | topic::VIEW;
+                        }
+                        self.st.touch_kb.dragging = true;
+                    }
+                } else {
+                    self.st.touch_kb.dragging = true;
+                    self.st.touch_kb.pos = Some((x - gx, y - gy));
+                    self.dirty |= topic::KEYBOARD | topic::VIEW;
+                }
+            }
+            Grab::SpaceTrackpad { start_x, anchor_x, active, slot, from } => {
+                let (start_x, mut anchor_x, mut active, slot, from) = (*start_x, *anchor_x, *active, *slot, *from);
+                if !active && (x - start_x).abs() >= 10.0 {
+                    active = true;
+                    anchor_x = x;
+                    self.st.touch_kb.trackpad = true;
+                    self.dirty |= topic::KEYBOARD;
+                }
+                if active {
+                    let ctrl = self.st.touch_kb.ctrl;
+                    while x - anchor_x >= 14.0 {
+                        keys::send_vk(0x27, ctrl, false, false);
+                        anchor_x += 14.0;
+                    }
+                    while anchor_x - x >= 14.0 {
+                        keys::send_vk(0x25, ctrl, false, false);
+                        anchor_x -= 14.0;
+                    }
+                }
+                self.grab = Grab::SpaceTrackpad { start_x, anchor_x, active, slot, from };
+            }
         }
     }
 
@@ -398,7 +471,7 @@ impl App {
 
     fn modal_allows(&self, slot: Slot) -> bool {
         if self.shown.menu.is_some() {
-            slot == Slot::Menu
+            matches!(slot, Slot::Menu | Slot::Submenu)
         } else {
             self.st.start_folder.is_none() || slot == Slot::Sheet
         }
@@ -463,7 +536,24 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
         }
-        self.previews(hit, spot.map(|s| (s.act, s.tip)));
+        self.previews(hit, spot.as_ref().map(|s| (s.act.clone(), s.tip.clone())));
+        if let Some(mon) = self.shown.menu.as_ref().map(|m| m.monitor) {
+            match hit {
+                Some((_, Slot::Menu, Some(place))) => {
+                    if let Some(sub) = spot.as_ref().and_then(|s| crate::views::menu::submenu_of(&s.act)) {
+                        if let (Some(parent), Some((_, row_r))) = (self.screens[n].surface(Slot::Menu), self.screens[n].spot(Slot::Menu, place)) {
+                            let anchor = rect(parent.rect.x, row_r.y, parent.rect.w, row_r.h);
+                            self.open_submenu(What::Menu(sub), mon, anchor);
+                        }
+                    } else if self.shown.submenu.is_some() {
+                        self.close_submenu();
+                    }
+                }
+                // Keep the submenu open while hovering it or crossing the small gap beside its parent.
+                Some((_, Slot::Submenu, _)) => {}
+                _ => {}
+            }
+        }
         match peek_change(self.peeked, self.peek_target().map(|t| t.0), self.peek_panel_hovered()) {
             Peek::Wait => self.after(Tick::Peek, 400),
             Peek::Switch => self.peek_now(),
@@ -545,7 +635,7 @@ impl App {
         };
         // The pictures of its windows are what one points at an app for.
         let rest = if calling { 1000 } else { [450, 250][windows.is_some() as usize] };
-        if self.soft {
+        if self.soft && self.panel() != Some(&What::TouchKeyboard) {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.panel().and_then(crate::overlay::panel_owner) == Some(i)));
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
@@ -614,7 +704,7 @@ impl App {
             return;
         }
         if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
-            if self.st.previewed(id, mon) {
+            if self.st.previewed(id, mon) && self.panel() != Some(&What::TouchKeyboard) {
                 if self.soft || self.shown.panel.is_none() {
                     self.open_soft(What::Windows(id.clone()), mon, r);
                 }
@@ -635,7 +725,7 @@ impl App {
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             // One inside it leaves it open, or nobody could reach its buttons.
-            if self.soft && slot != Slot::Pop {
+            if self.soft && slot != Slot::Pop && self.panel() != Some(&What::TouchKeyboard) {
                 self.close(false);
             }
             self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
@@ -658,7 +748,7 @@ impl App {
         self.end_peek();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
-        if let Some(menu) = self.shown.menu.as_ref().filter(|_| !matches!(hit, Some((Slot::Menu, _)))) {
+        if let Some(menu) = self.shown.menu.as_ref().filter(|_| !matches!(hit, Some((Slot::Menu | Slot::Submenu, _)))) {
             let open = match &menu.what {
                 What::Menu(Menu::App(id)) => Some(id.as_str()),
                 _ => None,
@@ -707,6 +797,12 @@ impl App {
             return self.scroll_to(n, slot, y - d);
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            if button == Button::Left && matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::TouchKeyboard)) {
+                let kb_rect = self.screens[n].surface(slot).map(|s| s.rect).unwrap_or_default();
+                win::capture(Some(h));
+                self.grab = Grab::TouchKeyboard { gx: x - kb_rect.x, gy: y - kb_rect.y, sx: x, sy: y };
+                return;
+            }
             if slot == Slot::Sheet && button == Button::Left && matches!(self.screens[n].surface(Slot::Sheet).map(|s| &s.what), Some(What::Settings(_))) {
                 self.resume_tray_input(h);
                 self.set_field(None);
@@ -756,6 +852,11 @@ impl App {
                 self.pick_accent_wheel(r, x, y);
                 Grab::Wheel(r)
             }
+            (Act::KeyDrag, Button::Left) => {
+                let kb_rect = self.screens[n].surface(slot).map(|s| s.rect).unwrap_or(r);
+                Grab::TouchKeyboard { gx: x - kb_rect.x, gy: y - kb_rect.y, sx: x, sy: y }
+            }
+            (Act::KeyTap(smooth_core::touch_kb::KeyAction::Space), Button::Left) => Grab::SpaceTrackpad { start_x: x, anchor_x: x, active: false, slot, from: r },
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
@@ -766,6 +867,16 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
+                if button == Button::Left {
+                    if let Act::KeyTap(ka) = spot.act {
+                        let holdable =
+                            matches!(ka, smooth_core::touch_kb::KeyAction::Backspace) || matches!(ka, smooth_core::touch_kb::KeyAction::Char(ch) if smooth_core::touch_kb::accents_for(ch).is_some());
+                        if holdable {
+                            self.key_hold = Some((ka, false));
+                            self.after(Tick::KeyHold, 350);
+                        }
+                    }
+                }
                 // Next to its icons the island of the tray is taken itself. What is below them is the edge of the screen and counts as the icon.
                 let beside = slot == Slot::Bar(Island::Tray) && r.contains(x, y) && !r.center(24.0, 24.0).contains(x, y);
                 let drag = spot.drag.clone().filter(|_| !beside);
@@ -808,6 +919,8 @@ impl App {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
+        let held_consumed = self.key_hold.take().is_some_and(|(_, consumed)| consumed);
+        self.cancel(Tick::KeyHold);
         let monitor = self.screens[n].m.id;
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
@@ -827,6 +940,9 @@ impl App {
                 let at = At { monitor, slot, from, x, y };
                 match button {
                     Button::Left => {
+                        if held_consumed && matches!(spot.act, Act::KeyTap(_)) {
+                            return;
+                        }
                         let opens = matches!(spot.act, Act::Toggle(_));
                         self.act(spot.act.app().filter(|_| shift).cloned().map_or(spot.act, Act::NewWindow), at);
                         self.opened = opens.then(|| (self.pointer(), Instant::now()));
@@ -881,6 +997,45 @@ impl App {
             }
             Grab::Window => self.drop_window(),
             Grab::Tray => self.drop_tray(false),
+            Grab::TouchKeyboard { sy, .. } => {
+                let s = &self.screens[n];
+                let full_h = s.m.h as f32 / s.scale;
+                let full_ctx = crate::ui::Ctx { h: full_h, ..s.ctx };
+                let (kw, kh) = crate::views::touch_kb::size(&self.st, full_ctx);
+                let zone = |px: f32| {
+                    let cx = px + kw / 2.0;
+                    if cx < full_ctx.w * 0.36 {
+                        TouchKbDock::Left
+                    } else if cx > full_ctx.w * 0.64 {
+                        TouchKbDock::Right
+                    } else {
+                        TouchKbDock::Full
+                    }
+                };
+                self.st.touch_kb.dragging = false;
+                let down = if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { y - sy } else { sy - y };
+                if !self.st.touch_kb.floating && down > 36.0 {
+                    self.close(false);
+                } else if self.st.touch_kb.floating {
+                    let near_edge = self.st.touch_kb.pos.filter(|&(_, py)| if self.st.cfg.bar.edge == smooth_core::config::Edge::Bottom { py + kh >= full_h - 56.0 } else { py <= 56.0 });
+                    if let Some((px, _)) = near_edge {
+                        self.st.touch_kb.floating = false;
+                        self.st.touch_kb.dock = zone(px);
+                        self.st.touch_kb.pos = None;
+                    }
+                }
+                self.dirty |= topic::KEYBOARD | topic::VIEW;
+            }
+            Grab::SpaceTrackpad { active, slot, from, .. } => {
+                if self.st.touch_kb.trackpad {
+                    self.st.touch_kb.trackpad = false;
+                    self.dirty |= topic::KEYBOARD;
+                }
+                if !active {
+                    let at = At { monitor, slot, from, x, y };
+                    self.act(Act::KeyTap(smooth_core::touch_kb::KeyAction::Space), at);
+                }
+            }
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -890,6 +1045,8 @@ impl App {
     }
     /// The button was released where we could not see it.
     pub fn let_go(&mut self) {
+        self.key_hold = None;
+        self.cancel(Tick::KeyHold);
         match std::mem::replace(&mut self.grab, Grab::None) {
             Grab::None => {}
             Grab::Press { win, slot, place, .. } => {
@@ -921,6 +1078,16 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Tray => self.drop_tray(true),
+            Grab::TouchKeyboard { .. } => {
+                self.st.touch_kb.dragging = false;
+                self.dirty |= topic::KEYBOARD | topic::VIEW;
+            }
+            Grab::SpaceTrackpad { .. } => {
+                if self.st.touch_kb.trackpad {
+                    self.st.touch_kb.trackpad = false;
+                    self.dirty |= topic::KEYBOARD;
+                }
+            }
             Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside | Grab::Wheel(..) => {}
         }
     }
@@ -1648,7 +1815,7 @@ impl App {
     pub fn front(&self) -> Option<(usize, Slot)> {
         let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
-        let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
+        let slot = [Slot::Submenu, Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
@@ -1713,13 +1880,13 @@ impl App {
     }
     /// To the next entry of the menu that begins with a letter.
     fn menu_letter(&mut self, l: char) {
-        let Some((n, Slot::Menu)) = self.front() else { return };
-        let Some(s) = self.screens[n].surface(Slot::Menu) else { return };
+        let Some((n, slot @ (Slot::Menu | Slot::Submenu))) = self.front() else { return };
+        let Some(s) = self.screens[n].surface(slot) else { return };
         let order = s.page.order();
-        let from = self.focus.filter(|f| f.1 == Slot::Menu).and_then(|f| order.iter().position(|p| *p == f.2)).map_or(0, |i| i + 1);
+        let from = self.focus.filter(|f| f.1 == slot).and_then(|f| order.iter().position(|p| *p == f.2)).map_or(0, |i| i + 1);
         let begins = |p: &&Place| s.page.spot(**p).is_some_and(|s| s.label.chars().next().is_some_and(|c| c.to_uppercase().next() == Some(l)));
         if let Some(p) = order[from..].iter().chain(&order[..from]).find(begins).copied() {
-            self.focus_on(n, Slot::Menu, p);
+            self.focus_on(n, slot, p);
         }
     }
     fn focus_on(&mut self, n: usize, slot: Slot, p: Place) {
@@ -2153,7 +2320,9 @@ impl App {
             self.at_the_edge(n);
             self.point(n, None);
             let on = self.screens[n].hit(&self.st, at.0, at.1);
-            let spot = on.and_then(|(s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| (matches!(s.act, Act::Slide(_)), s.take.is_some()));
+            let spot = on
+                .and_then(|(s, p)| self.screens[n].spot(s, p?))
+                .map(|(s, _)| (matches!(s.act, Act::Slide(_) | Act::KeyDrag | Act::KeyTap(smooth_core::touch_kb::KeyAction::Space)), s.take.is_some()));
             let under = match (on, spot) {
                 (Some((slot, _)), _) if self.pull(n, slot, at, Pull::Stop) => Under::Moving,
                 (_, Some((true, _))) => Under::Slider,
